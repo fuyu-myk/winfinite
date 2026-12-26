@@ -60,7 +60,7 @@ The installer isn't signed, so SmartScreen warns about an unknown publisher. Che
 gh attestation verify winfinite-0.1.0-x64-setup.exe --repo fuyu-myk/winfinite
 ```
 
-Uninstalling removes the programs, the service and its index. It asks before it removes your settings and undoes changes to Windows.
+Uninstalling removes the programs, the service and its index. Your settings, themes, history and any changes to Windows stay. To remove them too, first use the button at the end of Settings, General.
 
 ## Security
 
@@ -82,6 +82,7 @@ WinFinite never connects to the internet. The index stays in `%ProgramData%\WinF
 
 - Fixed NTFS drives only, unless you add others. FAT and exFAT drives have no change journal, so changes on them appear up to 10 minutes late.
 - A file with several hard links is listed under one of its names.
+- On drives without a change journal, permissions are checked by path. If a folder was replaced since the last listing, names from the old one can show until the next.
 - A USB drive that you add can't be ejected while the service runs.
 - Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.
 - With Everything as the source, full-width and half-width forms match only partly.

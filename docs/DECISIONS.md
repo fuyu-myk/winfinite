@@ -37,3 +37,36 @@ machine:
 
 Windows writes the file table with a delay, so a scan also repeats the last 16 MB of the change
 journal. The folder walk is only used for drives without a change journal.
+
+## Renderer
+
+The software renderer is the default. The GPU renderer is a build option (`--features gpu`).
+Measured hidden in the background on Windows Server 2025:
+
+| Renderer | Private memory | Working set |
+| --- | --- | --- |
+| Software | 14 MB | 45 MB |
+| GPU | 62 MB | 87 MB |
+
+The target is 60 MB. Both open equally fast on a machine without a graphics card.
+
+## Who sees which results
+
+The service asks Windows to open every folder above a result as the person who searches. It opens
+them by file id on a drive handle of its own. A path could lead somewhere else for that person, or
+belong to another folder by now. Drives without a change journal have no usable ids, so they are
+checked by path, without following links.
+
+Folders found to be hidden are left out of the next pass, and only visible results decide whether
+to look for similar names.
+
+## Removing personal data
+
+The uninstaller runs as administrator and doesn't touch files that a user can change. The program
+itself deletes settings and undoes changes to Windows, with the rights of the person they belong to.
+
+## Releases
+
+A tag builds the installer on GitHub and creates a draft with checksums and a build attestation.
+Publishing it is a manual step. The page with third-party licences is made on a separate machine,
+because its generator is a program from someone else.
