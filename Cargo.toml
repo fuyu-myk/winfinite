@@ -21,11 +21,13 @@ undocumented_unsafe_blocks = "deny"
 winfinite-core = { path = "crates/winfinite-core" }
 winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
+winfinite-ntfs = { path = "crates/winfinite-ntfs" }
 
 anyhow = "1"
 bytemuck = "1.25"
 crc32fast = "1.5"
 criterion = "0.8"
+flate2 = "1"
 jiff = "0.2"
 memchr = "2.8"
 proptest = "1.12"
