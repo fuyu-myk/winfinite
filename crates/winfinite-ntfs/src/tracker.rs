@@ -35,11 +35,13 @@ pub trait NtfsVolume: FileLookup {
 
     fn journal(&self) -> Result<Journal, VolumeError>;
 
-    /// Lists every file as stored on disk, which can be slightly out of date.
+    /// Lists every file as stored on disk, which can be slightly out of date. `progress` receives a
+    /// percentage.
     fn read_files(
         &self,
         cancel: &CancelToken,
         visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
+        progress: &mut dyn FnMut(u8),
     ) -> Result<(), VolumeError>;
 
     /// Reads one batch of changes. Returns the position to continue from, which stays the same
@@ -53,7 +55,6 @@ pub struct Tracker<V> {
     position: JournalPosition,
 }
 
-const PROGRESS_STEP: u64 = 8192;
 /// Windows writes changes to the file table with a delay, so a scan repeats this much of the
 /// journal.
 const REPLAY_BYTES: i64 = 16 << 20;
@@ -80,7 +81,7 @@ impl<V: NtfsVolume> Tracker<V> {
     pub fn scan(
         volume: V,
         cancel: &CancelToken,
-        mut progress: impl FnMut(u64),
+        mut progress: impl FnMut(u8),
     ) -> Result<(Index, Tracker<V>), VolumeError> {
         let journal = volume.journal()?;
         let position = JournalPosition {
@@ -89,17 +90,13 @@ impl<V: NtfsVolume> Tracker<V> {
             next_usn: replay_start(journal),
         };
         let mut index = Index::new(crate::ROOT);
-        let mut seen = 0;
-        volume.read_files(cancel, &mut |file| {
-            seen += 1;
-            if seen % PROGRESS_STEP == 0 {
-                progress(seen);
-            }
+        let mut visit = |file: FileRecord| {
             if is_user_file(file.id, file.parent) {
                 index.upsert(&file)?;
             }
             Ok(())
-        })?;
+        };
+        volume.read_files(cancel, &mut visit, &mut progress)?;
         index.shrink_to_fit();
         Ok((index, Tracker { volume, position }))
     }

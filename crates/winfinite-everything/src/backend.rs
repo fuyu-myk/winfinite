@@ -1,6 +1,7 @@
 use crate::protocol::decode_reply;
 use crate::translate::{translate, translate_prefix};
 use crate::window::Everything;
+use jiff::tz::TimeZone;
 use std::path::Path;
 use std::time::Duration;
 use winfinite_core::{
@@ -77,7 +78,7 @@ impl SearchBackend for EverythingBackend {
             None => BackendStatus::Unavailable {
                 reason: missing_reason().into(),
             },
-            Some(Some(0)) => BackendStatus::Indexing { files_seen: 0 },
+            Some(Some(0)) => BackendStatus::Indexing { percent: None },
             Some(Some(_)) => BackendStatus::Ready,
             Some(None) => BackendStatus::Unavailable {
                 reason: "Everything isn't responding.".into(),
@@ -98,7 +99,8 @@ impl SearchBackend for EverythingBackend {
             return Ok(empty);
         }
         let everything = self.connect()?;
-        let Some(search) = translate(&request.query) else {
+        let zone = TimeZone::system();
+        let Some(search) = translate(&request.query, &zone) else {
             return Ok(empty);
         };
         let sort = match request.sort {
@@ -118,7 +120,7 @@ impl SearchBackend for EverythingBackend {
         let incomplete = all.total as usize > candidates.len();
         if incomplete
             && request.sort == Sort::Relevance
-            && let Some(prefix) = translate_prefix(&request.query)
+            && let Some(prefix) = translate_prefix(&request.query, &zone)
         {
             merge(&mut candidates, run(&prefix)?.hits);
         }

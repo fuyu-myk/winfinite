@@ -141,7 +141,7 @@ impl Seat {
     fn answer(&self, request: Request, client: &Pipe, verdicts: &mut Verdicts) -> Reply {
         let server = &self.server;
         server.touch();
-        let mut view = ClientView { client, verdicts };
+        let mut view = ClientView::new(client, verdicts);
         let catalog = server.board.catalog();
         let reply = answer(request, catalog, server.stop.token(), &mut view);
         server.touch();

@@ -1,0 +1,192 @@
+//! Collects the best results that a caller may see.
+
+use crate::catalog::{FolderRef, Visibility, Volume};
+use crate::index::{FileId, Index, Metadata, Parent};
+use crate::search::{Found, Pass, SearchLimits, SearchPlan};
+use std::cmp::{Ordering, Reverse};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+use winfinite_core::{BackendError, SearchHit, Sort, wtf8};
+
+const FIRST_PAGE: usize = 256;
+const LARGEST_PAGE: usize = 4096;
+
+pub(crate) struct Match {
+    volume: usize,
+    /// WTF-8.
+    path: Vec<u8>,
+    /// The folders above with the length of each one's path, from the root down.
+    folders: Vec<(FileId, usize)>,
+    name: Vec<u8>,
+    is_dir: bool,
+    metadata: Option<Metadata>,
+    score: i32,
+}
+
+/// What is known about the folders of one volume during a search.
+#[derive(Default)]
+struct Folders {
+    listable: HashSet<FileId>,
+    hidden: HashSet<FileId>,
+}
+
+pub(crate) struct Results<'a> {
+    volumes: &'a [Arc<Volume>],
+    plan: &'a SearchPlan<'a>,
+    limits: SearchLimits<'a>,
+    visibility: &'a mut dyn Visibility,
+    folders: Vec<Folders>,
+}
+
+impl<'a> Results<'a> {
+    pub fn new(
+        volumes: &'a [Arc<Volume>],
+        plan: &'a SearchPlan<'a>,
+        limits: SearchLimits<'a>,
+        visibility: &'a mut dyn Visibility,
+    ) -> Results<'a> {
+        Results {
+            volumes,
+            plan,
+            limits,
+            visibility,
+            folders: volumes.iter().map(|_| Folders::default()).collect(),
+        }
+    }
+
+    /// Up to `wanted` visible matches, best first. Everything below a folder that turns out to be
+    /// hidden is left out of the next scan, so each round gets further than the one before.
+    pub fn best(&mut self, pass: Pass, wanted: usize) -> Result<Vec<Match>, BackendError> {
+        let mut page = FIRST_PAGE.max(wanted);
+        loop {
+            let (matches, is_all) = self.find(pass, page)?;
+            let mut visible = Vec::new();
+            for found in matches {
+                self.limits.check()?;
+                if visible.len() < wanted && self.is_visible(&found) {
+                    visible.push(found);
+                }
+            }
+            if is_all || visible.len() == wanted {
+                return Ok(visible);
+            }
+            page = page.max(LARGEST_PAGE.min(page * 2));
+        }
+    }
+
+    /// The best `page` matches, and whether there are no others.
+    fn find(&self, pass: Pass, page: usize) -> Result<(Vec<Match>, bool), BackendError> {
+        let mut matches = Vec::new();
+        let mut matched = 0;
+        for (number, volume) in self.volumes.iter().enumerate() {
+            let hidden = &self.folders[number].hidden;
+            let state = volume.read();
+            let index = &state.index;
+            let found = self
+                .plan
+                .run(index, volume.root(), pass, page, hidden, self.limits)?;
+            matched += found.matched;
+            let described = found.items.into_iter();
+            matches
+                .extend(described.filter_map(|item| describe(number, volume.root(), index, item)));
+        }
+        self.sort(&mut matches);
+        matches.truncate(page);
+        Ok((matches, matched <= page))
+    }
+
+    pub fn sort(&self, matches: &mut [Match]) {
+        let sort = self.plan.sort();
+        matches.sort_unstable_by(|a, b| compare(sort, a, b));
+    }
+
+    fn is_visible(&mut self, found: &Match) -> bool {
+        found
+            .folders
+            .iter()
+            .all(|&(id, end)| self.may_list(found, id, end))
+    }
+
+    fn may_list(&mut self, found: &Match, id: FileId, end: usize) -> bool {
+        let known = &mut self.folders[found.volume];
+        if known.listable.contains(&id) || known.hidden.contains(&id) {
+            return known.listable.contains(&id);
+        }
+        let volume = &self.volumes[found.volume];
+        let allowed = wtf8::to_path(&found.path[..end]).is_ok_and(|path| {
+            self.visibility.may_list(&FolderRef {
+                volume: volume.root(),
+                lookup: volume.lookup(),
+                id,
+                path: &path,
+            })
+        });
+        match allowed {
+            true => known.listable.insert(id),
+            false => known.hidden.insert(id),
+        };
+        allowed
+    }
+}
+
+fn describe(volume: usize, root: &str, index: &Index, found: Found) -> Option<Match> {
+    let entry = found.entry as usize;
+    let separator = if root.contains('\\') { b'\\' } else { b'/' };
+    let mut path = root.as_bytes().to_vec();
+    if path.last() != Some(&separator) {
+        path.push(separator);
+    }
+    let root_end = path.len();
+    path.extend_from_slice(&index.relative_path(entry, separator)?);
+    let mut folders = Vec::new();
+    let mut end = path.len();
+    let mut current = entry;
+    while let Parent::Entry(parent) = index.parent_entry(current) {
+        end = root_end + memchr::memrchr(separator, &path[root_end..end])?;
+        folders.push((index.id(parent), end));
+        current = parent;
+    }
+    folders.push((index.root(), root_end));
+    folders.reverse();
+    Some(Match {
+        volume,
+        path,
+        folders,
+        name: index.folded_name(entry).to_vec(),
+        is_dir: index.is_dir(entry),
+        metadata: index.metadata(entry),
+        score: found.score,
+    })
+}
+
+fn compare(sort: Sort, a: &Match, b: &Match) -> Ordering {
+    let modified = |m: &Match| Reverse(m.metadata.map_or(0, |metadata| metadata.modified));
+    let size = |m: &Match| Reverse(m.metadata.map_or(0, |metadata| metadata.size));
+    let primary = match sort {
+        Sort::Relevance => Reverse(a.score)
+            .cmp(&Reverse(b.score))
+            .then_with(|| modified(a).cmp(&modified(b))),
+        Sort::Modified => modified(a).cmp(&modified(b)),
+        Sort::Size => size(a).cmp(&size(b)),
+        Sort::Name => Ordering::Equal,
+    };
+    primary
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+/// `None` when this system can't express the path.
+pub(crate) fn to_hit(found: Match) -> Option<SearchHit> {
+    Some(SearchHit {
+        path: wtf8::to_path(&found.path).ok()?,
+        is_dir: found.is_dir,
+        size: found
+            .metadata
+            .filter(|_| !found.is_dir)
+            .map(|metadata| metadata.size),
+        modified: found
+            .metadata
+            .map(|metadata| UNIX_EPOCH + Duration::from_secs(u64::from(metadata.modified))),
+    })
+}

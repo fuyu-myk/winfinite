@@ -1,14 +1,15 @@
 use crate::extensions::OTHER_EXTENSION;
-use crate::index::{DIRECTORY, HAS_METADATA, Index, Parent};
+use crate::index::{DIRECTORY, FileId, HAS_METADATA, Index, Parent};
 use crate::top::Top;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::atomic::{self, AtomicU64};
 use std::time::Instant;
 use winfinite_core::matcher::{TextMatcher, extension};
 use winfinite_core::query::{Filter, Query, Scope, SizeRange, TimeRange};
-use winfinite_core::rank::{FUZZY_BELOW, Placement, is_noisy_folder, place_score, score};
+use winfinite_core::rank::{Placement, is_noisy_folder, place_score, score};
 use winfinite_core::{BackendError, CancelToken, Kind, Sort, fold};
 
 const CHUNK: usize = 32 * 1024;
@@ -44,6 +45,14 @@ pub(crate) struct Found {
     pub score: i32,
 }
 
+/// Fuzzy matches are only wanted when there are few exact ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pass {
+    Exact,
+    Fuzzy,
+}
+
+#[derive(Default)]
 pub(crate) struct FoundPage {
     pub items: Vec<Found>,
     /// How many entries matched, before the page limit.
@@ -52,10 +61,13 @@ pub(crate) struct FoundPage {
 
 impl<'a> SearchPlan<'a> {
     pub fn new(query: &'a Query, sort: Sort) -> Result<SearchPlan<'a>, BackendError> {
-        let folders = query
+        let folders: usize = query
             .filters()
-            .filter(|(filter, _)| matches!(filter, Filter::In(_)))
-            .count();
+            .map(|(filter, _)| match filter {
+                Filter::In(scopes) => scopes.len().max(1),
+                _ => 0,
+            })
+            .sum();
         if folders > MAX_FOLDER_FILTERS {
             return Err(BackendError::Failed("too many folder filters".into()));
         }
@@ -71,37 +83,43 @@ impl<'a> SearchPlan<'a> {
         self.sort
     }
 
-    /// The best `limit` matches on one volume, best first.
+    pub(crate) fn has_text(&self) -> bool {
+        self.text.has_required()
+    }
+
+    /// The best `limit` matches of one volume that aren't below a hidden folder, best first.
     pub(crate) fn run(
         &self,
         index: &Index,
         root: &str,
+        pass: Pass,
         limit: usize,
+        hidden: &HashSet<FileId>,
         limits: SearchLimits<'_>,
     ) -> Result<FoundPage, BackendError> {
+        if hidden.contains(&index.root()) {
+            return Ok(FoundPage::default());
+        }
         let volume = VolumeSearch {
             plan: self,
             index,
-            filters: self.compile_filters(index, root),
+            filters: self.compile_filters(index, root, limits)?,
             folders: FolderCache::new(index.slots()),
+            hidden,
             limits,
         };
-        let page = volume.scan(limit, |chunk, top| volume.exact_chunk(chunk, top))?;
-        if page.matched >= FUZZY_BELOW.min(limit) || !self.text.has_required() {
-            return Ok(page);
-        }
-        let fuzzy = volume.scan(limit, |chunk, top| volume.fuzzy_chunk(chunk, top))?;
-        let mut items = page.items;
-        items.extend(fuzzy.items);
-        items.sort_unstable_by(|a, b| compare(index, self.sort, a, b));
-        items.truncate(limit);
-        Ok(FoundPage {
-            items,
-            matched: page.matched + fuzzy.matched,
+        volume.scan(limit, |chunk, emit| match pass {
+            Pass::Exact => volume.exact_chunk(chunk, emit),
+            Pass::Fuzzy => volume.fuzzy_chunk(chunk, emit),
         })
     }
 
-    fn compile_filters(&self, index: &Index, root: &str) -> Vec<(CompiledFilter<'a>, bool)> {
+    fn compile_filters(
+        &self,
+        index: &Index,
+        root: &str,
+        limits: SearchLimits<'_>,
+    ) -> Result<Vec<(CompiledFilter<'a>, bool)>, BackendError> {
         let mut folder_bit = 0;
         self.query
             .filters()
@@ -122,11 +140,11 @@ impl<'a> SearchPlan<'a> {
                         folder_bit += 1;
                         CompiledFilter::Folder {
                             bit,
-                            scope: ResolvedScope::new(index, root, scopes),
+                            scope: ResolvedScope::new(index, root, scopes, limits)?,
                         }
                     }
                 };
-                (compiled, negated)
+                Ok((compiled, negated))
             })
             .collect()
     }
@@ -188,7 +206,12 @@ struct ResolvedScope {
 }
 
 impl ResolvedScope {
-    fn new(index: &Index, root: &str, scopes: &[Scope]) -> ResolvedScope {
+    fn new(
+        index: &Index,
+        root: &str,
+        scopes: &[Scope],
+        limits: SearchLimits<'_>,
+    ) -> Result<ResolvedScope, BackendError> {
         let root = fold::fold(root.as_bytes());
         let root = trim_separator(&root);
         let mut resolved = ResolvedScope {
@@ -196,6 +219,7 @@ impl ResolvedScope {
             entries: Vec::new(),
         };
         for scope in scopes {
+            limits.check()?;
             let path = fold::fold(scope.path.as_bytes());
             let path = trim_separator(&path);
             if starts_with_folder(root, path) {
@@ -208,7 +232,7 @@ impl ResolvedScope {
                 resolved.entries.extend(find_folders(index, &parts));
             }
         }
-        resolved
+        Ok(resolved)
     }
 }
 
@@ -263,6 +287,7 @@ struct VolumeSearch<'a, 'q> {
     index: &'a Index,
     filters: Vec<(CompiledFilter<'q>, bool)>,
     folders: FolderCache,
+    hidden: &'a HashSet<FileId>,
     limits: SearchLimits<'a>,
 }
 
@@ -368,7 +393,7 @@ impl VolumeSearch<'_, '_> {
             })
     }
 
-    /// Checks folder filters and that every ancestor exists.
+    /// Checks folder filters and that every ancestor exists and isn't hidden.
     fn place(&self, entry: usize) -> Option<Placement> {
         let above = self.above(entry)?;
         for (filter, negated) in &self.filters {
@@ -386,7 +411,8 @@ impl VolumeSearch<'_, '_> {
         })
     }
 
-    /// Facts inherited from the folders above an entry. `None` if one of them is missing.
+    /// Facts inherited from the folders above an entry. `None` if one of them is
+    /// missing or hidden.
     fn above(&self, entry: usize) -> Option<FolderFacts> {
         let mut pending = Vec::new();
         let mut current = entry;
@@ -407,13 +433,16 @@ impl VolumeSearch<'_, '_> {
             }
         };
         for folder in pending.into_iter().rev() {
-            facts = facts.map(|above| self.enter(above, folder));
+            facts = facts.and_then(|above| self.enter(above, folder));
             self.folders.set(folder, facts);
         }
         facts
     }
 
-    fn enter(&self, above: FolderFacts, folder: usize) -> FolderFacts {
+    fn enter(&self, above: FolderFacts, folder: usize) -> Option<FolderFacts> {
+        if !self.hidden.is_empty() && self.hidden.contains(&self.index.id(folder)) {
+            return None;
+        }
         let scopes = self
             .filters
             .iter()
@@ -425,11 +454,11 @@ impl VolumeSearch<'_, '_> {
             })
             .fold(above.scopes, |all, bit| all | bit);
         let name = self.index.folded_name(folder);
-        FolderFacts {
+        Some(FolderFacts {
             depth: above.depth.saturating_add(1),
             noisy: above.noisy || is_noisy_folder(name, above.depth == 0),
             scopes,
-        }
+        })
     }
 }
 

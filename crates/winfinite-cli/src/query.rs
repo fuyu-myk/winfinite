@@ -96,7 +96,7 @@ pub fn run(args: &Args) -> Result<()> {
 fn backend(args: &Args) -> Result<Box<dyn SearchBackend>> {
     if let Some(folder) = &args.folder {
         let root = std::path::absolute(folder)?;
-        let index = walk::walk(&root, &CancelToken::new(), |_| {})?;
+        let index = walk::walk(&root, &CancelToken::new())?;
         let root = root.to_str().context("the folder name isn't valid text")?;
         let catalog = Catalog::new();
         catalog.insert(Volume::new(root, index).into());
@@ -150,7 +150,10 @@ pub fn describe(status: &BackendStatus) -> String {
         BackendStatus::Ready => "ready".to_owned(),
         BackendStatus::Starting => "starting".to_owned(),
         BackendStatus::CatchingUp => "catching up with recent changes".to_owned(),
-        BackendStatus::Indexing { files_seen } => format!("indexing, {files_seen} files so far"),
+        BackendStatus::Indexing { percent: None } => "indexing".to_owned(),
+        BackendStatus::Indexing {
+            percent: Some(percent),
+        } => format!("indexing, {percent} % done"),
         BackendStatus::Unavailable { reason } => reason.clone(),
     }
 }

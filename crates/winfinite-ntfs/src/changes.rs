@@ -87,6 +87,7 @@ mod tests {
             name: Some(Name {
                 parent,
                 text: name.as_bytes().to_vec(),
+                is_dos: false,
             }),
             size: Some(size),
             modified: Some(1000),

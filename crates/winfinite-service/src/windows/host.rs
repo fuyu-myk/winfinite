@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use super::server::Server;
-use super::setup::data_folder;
+use super::setup::{SetupError, check_folder, data_folder};
 use crate::worker::{Source, VolumeWorker};
 use crate::{Board, CONFIG_FILE, LOG_FILE, Log, ServiceConfig, Stop};
 use std::ffi::OsString;
@@ -20,7 +20,7 @@ use windows_service::service_control_handler::{
 use windows_service::{define_windows_service, service_dispatcher};
 use winfinite_ipc::pipe::{Event, PipeListener};
 use winfinite_ipc::{PIPE_NAME, SERVICE_NAME};
-use winfinite_ntfs::volume::{Drive, Volume, drives};
+use winfinite_ntfs::volume::{Drive, Volume, drive_serial, drives};
 
 const POLL_JOURNAL: Duration = Duration::from_millis(1000);
 const CHECK_IDLE: Duration = Duration::from_secs(1);
@@ -88,6 +88,8 @@ enum HostError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Service(#[from] windows_service::Error),
+    #[error(transparent)]
+    Setup(#[from] SetupError),
 }
 
 fn host(
@@ -95,6 +97,7 @@ fn host(
     stop_requested: &mpsc::Receiver<()>,
 ) -> Result<(), HostError> {
     let folder = data_folder()?;
+    check_folder(&folder)?;
     let log = Arc::new(Log::open(&folder.join(LOG_FILE))?);
     log.line(format_args!(
         "started version {}",
@@ -215,6 +218,7 @@ impl Volumes<'_> {
             source,
             snapshot: self.folder.join(format!("{letter}.index")),
             open: move || Volume::open(&volume_root),
+            serial: drive_serial,
             poll_every: POLL_JOURNAL,
             board: Arc::clone(self.board),
             log: Arc::clone(self.log),

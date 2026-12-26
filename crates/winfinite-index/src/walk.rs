@@ -30,12 +30,8 @@ struct Listed {
 }
 
 /// Indexes everything below `root`. Links are recorded but not followed, and folders that can't be
-/// read are skipped. `progress` receives the number of entries so far.
-pub fn walk(
-    root: &Path,
-    cancel: &CancelToken,
-    mut progress: impl FnMut(u64),
-) -> Result<Index, WalkError> {
+/// read are skipped.
+pub fn walk(root: &Path, cancel: &CancelToken) -> Result<Index, WalkError> {
     fs::read_dir(root).map_err(WalkError::Unreadable)?;
     let mut index = Index::new(ROOT);
     let mut next_record = 1;
@@ -66,7 +62,6 @@ pub fn walk(
                     }
                 }
             }
-            progress(index.len() as u64);
         }
         level = below;
     }
@@ -115,7 +110,7 @@ mod tests {
         fs::write(root.path().join("a/b/file.txt"), b"hello").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.path().join("a"), root.path().join("link")).unwrap();
-        let index = walk(root.path(), &CancelToken::new(), |_| {}).unwrap();
+        let index = walk(root.path(), &CancelToken::new()).unwrap();
         let mut paths: Vec<_> = index
             .paths(b'/')
             .map(|path| String::from_utf8(path).unwrap())
@@ -130,12 +125,12 @@ mod tests {
     #[test]
     fn missing_folders_and_cancellation_are_errors() {
         let root = tempfile::tempdir().unwrap();
-        let missing = walk(&root.path().join("none"), &CancelToken::new(), |_| {});
+        let missing = walk(&root.path().join("none"), &CancelToken::new());
         assert!(matches!(missing, Err(WalkError::Unreadable(_))));
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(matches!(
-            walk(root.path(), &cancel, |_| {}),
+            walk(root.path(), &cancel),
             Err(WalkError::Cancelled)
         ));
     }

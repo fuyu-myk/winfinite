@@ -37,7 +37,7 @@ fn catch_up(index: &mut Index, tracker: &mut Tracker<Volume>) -> usize {
 }
 
 fn assert_matches_walk(index: &Index, root: &Path) {
-    let walked = listing(&walk::walk(root, &CancelToken::new(), |_| {}).unwrap());
+    let walked = listing(&walk::walk(root, &CancelToken::new()).unwrap());
     let indexed = listing(index);
     let missing: Vec<_> = walked
         .keys()

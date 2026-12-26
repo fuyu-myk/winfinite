@@ -276,7 +276,7 @@ fn apply_access(path: &HSTRING, access: &SecurityDescriptor) -> Result<(), Setup
 }
 
 /// Any user can create folders in `ProgramData`, so one that is already there may be a trap.
-fn check_folder(folder: &Path) -> Result<(), SetupError> {
+pub(super) fn check_folder(folder: &Path) -> Result<(), SetupError> {
     let untrusted = || SetupError::UntrustedFolder(folder.to_owned());
     let found = fs::symlink_metadata(folder)?;
     if !found.is_dir() || found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

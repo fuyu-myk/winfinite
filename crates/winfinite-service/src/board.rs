@@ -6,7 +6,7 @@ use winfinite_index::{Catalog, Volume};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VolumeStatus {
     Loading,
-    Scanning { files_seen: u64 },
+    Scanning { percent: Option<u8> },
     CatchingUp,
     Ready,
     Failed { reason: String },
@@ -64,12 +64,12 @@ fn overall(volumes: &BTreeMap<String, VolumeStatus>) -> BackendStatus {
     let scanned = volumes
         .values()
         .filter_map(|status| match status {
-            VolumeStatus::Scanning { files_seen } => Some(*files_seen),
+            VolumeStatus::Scanning { percent } => Some(*percent),
             _ => None,
         })
-        .reduce(|a, b| a + b);
-    if let Some(files_seen) = scanned {
-        BackendStatus::Indexing { files_seen }
+        .min();
+    if let Some(percent) = scanned {
+        BackendStatus::Indexing { percent }
     } else if any(&VolumeStatus::Loading) || volumes.is_empty() {
         BackendStatus::Starting
     } else if any(&VolumeStatus::CatchingUp) {
@@ -104,13 +104,13 @@ mod tests {
             ("C", VolumeStatus::CatchingUp, BackendStatus::CatchingUp),
             (
                 "E",
-                VolumeStatus::Scanning { files_seen: 4 },
-                BackendStatus::Indexing { files_seen: 4 },
+                VolumeStatus::Scanning { percent: Some(40) },
+                BackendStatus::Indexing { percent: Some(40) },
             ),
             (
                 "C",
-                VolumeStatus::Scanning { files_seen: 3 },
-                BackendStatus::Indexing { files_seen: 7 },
+                VolumeStatus::Scanning { percent: Some(3) },
+                BackendStatus::Indexing { percent: Some(3) },
             ),
         ];
         for (root, status, expected) in steps {

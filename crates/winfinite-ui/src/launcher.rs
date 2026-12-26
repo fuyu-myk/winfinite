@@ -155,16 +155,26 @@ impl Launcher {
         }
         self.is_waiting = false;
         self.error = None;
-        let chosen = self.current().map(Item::key);
-        self.hits = response.hits;
-        self.arrange(context);
-        // Someone who already moved to a row should not lose it.
-        let kept = chosen
-            .filter(|_| self.selected > 0)
-            .and_then(|key| self.items.iter().position(|item| item.key() == key));
-        self.selected = kept.unwrap_or(0);
-        self.first = self.first.min(self.selected);
+        if response.hits != self.hits {
+            self.hits = response.hits;
+            self.refresh(context);
+        }
         true
+    }
+
+    /// Shows changed files, apps or history. Someone who already moved to a row or scrolled stays
+    /// there.
+    pub fn refresh(&mut self, context: &Context<'_>) {
+        let before = self.selected;
+        let chosen = self.current().filter(|_| before > 0).map(Item::key);
+        self.arrange(context);
+        let kept = chosen.and_then(|key| self.items.iter().position(|item| item.key() == key));
+        self.first = match kept {
+            Some(row) => (self.first + row).saturating_sub(before),
+            None if before > 0 => 0,
+            None => self.first.min(self.items.len().saturating_sub(1)),
+        };
+        self.selected = kept.unwrap_or(0);
     }
 
     pub fn fail(&mut self, generation: u64, message: String) {
@@ -271,28 +281,19 @@ impl Launcher {
             }),
             BackendStatus::Starting => plain("Starting file search"),
             BackendStatus::CatchingUp => plain("Catching up with recent changes to files"),
-            BackendStatus::Indexing { files_seen } => plain(&format!(
-                "Reading file names for the first time: {} so far",
-                grouped(*files_seen)
-            )),
+            BackendStatus::Indexing { percent } => {
+                let done = percent.map(|percent| format!(": {percent} % done"));
+                plain(&format!(
+                    "Reading file names for the first time{}",
+                    done.unwrap_or_default()
+                ))
+            }
             BackendStatus::Ready if self.items.is_empty() && !self.is_waiting => {
                 plain("Nothing found")
             }
             BackendStatus::Ready => None,
         }
     }
-}
-
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -388,6 +389,36 @@ mod tests {
     }
 
     #[test]
+    fn late_news_moves_neither_the_selection_nor_the_list() {
+        let mut fixture = Fixture::new();
+        let mut launcher = Launcher::new(Capabilities::ALL);
+        let files: Vec<String> = (0..20).map(|i| format!("report {i:02}")).collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let request = launcher.search("report".to_owned(), &fixture.context());
+        let request = request.unwrap();
+        launcher.receive(response(&request, &files), &fixture.context());
+        launcher.scrolled_to(6);
+        launcher.receive(response(&request, &files), &fixture.context());
+        assert_eq!((launcher.selected(), launcher.first()), (0, 6));
+
+        launcher.select(8, 4);
+        let chosen = launcher.current().cloned();
+        let (row, first) = (launcher.selected(), launcher.first());
+        fixture.apps.push(App {
+            name: "Report".to_owned(),
+            id: "new".to_owned(),
+        });
+        launcher.show_error("It broke".to_owned());
+        launcher.refresh(&fixture.context());
+        assert_eq!(launcher.current().cloned(), chosen);
+        assert_eq!(
+            (launcher.selected(), launcher.first()),
+            (row + 1, first + 1)
+        );
+        assert!(launcher.note().unwrap().is_error);
+    }
+
+    #[test]
     fn the_selection_stays_in_view_and_wraps() {
         let fixture = Fixture::new();
         let context = fixture.context();
@@ -436,10 +467,8 @@ mod tests {
         let request = launcher.search("zzz".to_owned(), &context).unwrap();
         let text = |launcher: &Launcher| launcher.note().map(|note| note.text);
         assert_eq!(text(&launcher).unwrap(), "Starting file search");
-        launcher.set_status(BackendStatus::Indexing {
-            files_seen: 1_234_567,
-        });
-        assert!(text(&launcher).unwrap().contains("1,234,567"));
+        launcher.set_status(BackendStatus::Indexing { percent: Some(45) });
+        assert!(text(&launcher).unwrap().contains("45 %"));
         launcher.set_status(BackendStatus::Ready);
         assert_eq!(text(&launcher), None);
         launcher.receive(response(&request, &[]), &context);

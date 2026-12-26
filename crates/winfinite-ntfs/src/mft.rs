@@ -139,15 +139,19 @@ impl<R: ReadAt> Mft<R> {
         Ok(())
     }
 
-    /// Visits every file once, joining attributes that spilled into extension records.
+    /// Visits every file once, joining attributes that spilled into extension records. `progress`
+    /// receives the percentage of the table that has been read.
     pub fn for_each_file(
         &self,
         cancel: &CancelToken,
         mut visit: impl FnMut(MftRecord),
+        mut progress: impl FnMut(u8),
     ) -> Result<(), MftError> {
+        let total = self.record_count().max(1);
         let mut extensions: HashMap<FileId, Vec<MftRecord>> = HashMap::new();
         let mut waiting = Vec::new();
-        self.for_each_batch(cancel, |records, _| {
+        self.for_each_batch(cancel, |records, read| {
+            progress((read.min(total) * 100 / total) as u8);
             for record in records {
                 match record.base {
                     Some(base) => extensions.entry(base).or_default().push(record),
@@ -167,7 +171,8 @@ impl<R: ReadAt> Mft<R> {
 
     pub fn files(&self, cancel: &CancelToken) -> Result<Vec<FileRecord>, MftError> {
         let mut files = Vec::new();
-        self.for_each_file(cancel, |record| files.extend(record.to_file_record()))?;
+        let visit = |record: MftRecord| files.extend(record.to_file_record());
+        self.for_each_file(cancel, visit, |_| {})?;
         Ok(files)
     }
 
@@ -230,8 +235,9 @@ impl<R: ReadAt> Mft<R> {
 
 impl MftRecord {
     pub(crate) fn absorb(&mut self, part: MftRecord) {
-        if self.name.is_none() {
-            self.name = part.name;
+        // The long name may be in another record than the short one.
+        if self.name.as_ref().is_none_or(|name| name.is_dos) {
+            self.name = part.name.or(self.name.take());
         }
         self.size = self.size.or(part.size);
         self.modified = self.modified.or(part.modified);

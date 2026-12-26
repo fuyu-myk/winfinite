@@ -1,6 +1,8 @@
 use jiff::Zoned;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use winfinite_core::query::{Filter, Term};
 use winfinite_core::{
     BackendError, BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend,
     SearchRequest, Sort, parse,
@@ -55,22 +57,37 @@ fn two_users() -> Catalog {
     catalog
 }
 
-struct Only(&'static str);
+/// Lets a user list everything except the folders of others.
+struct Only {
+    user: &'static str,
+    asked: Vec<PathBuf>,
+}
 
-impl Visibility for Only {
-    fn is_visible(&mut self, folder: &FolderRef<'_>) -> bool {
-        folder.path.to_str().unwrap().ends_with(self.0)
+impl Only {
+    fn new(user: &'static str) -> Only {
+        Only {
+            user,
+            asked: Vec::new(),
+        }
     }
 }
 
-fn search_as(catalog: &Catalog, user: &'static str, limit: usize) -> (Vec<String>, bool) {
+impl Visibility for Only {
+    fn may_list(&mut self, folder: &FolderRef<'_>) -> bool {
+        self.asked.push(folder.path.to_owned());
+        let path = folder.path.to_str().unwrap();
+        !["alice", "bob"].iter().any(|owner| path.ends_with(owner)) || path.ends_with(self.user)
+    }
+}
+
+fn search_as(catalog: &Catalog, view: &mut Only, text: &str, limit: usize) -> (Vec<String>, bool) {
     let cancel = CancelToken::new();
     let limits = SearchLimits {
         cancel: &cancel,
         deadline: None,
     };
     let response = catalog
-        .search_visible(&request("secret", limit), limits, &mut Only(user))
+        .search_visible(&request(text, limit), limits, view)
         .unwrap();
     let paths = response
         .hits
@@ -83,12 +100,100 @@ fn search_as(catalog: &Catalog, user: &'static str, limit: usize) -> (Vec<String
 #[test]
 fn hidden_results_leave_no_trace() {
     let catalog = two_users();
-    let (paths, truncated) = search_as(&catalog, "bob", 50);
+    let search = |user, limit| search_as(&catalog, &mut Only::new(user), "secret", limit);
+    let (paths, truncated) = search("bob", 50);
     assert_eq!(paths.len(), 10);
     assert!(paths.iter().all(|path| path.starts_with("C:\\bob\\")));
     assert!(!truncated);
-    assert!(search_as(&catalog, "bob", 5).1);
-    assert_eq!(search_as(&catalog, "nobody", 50), (Vec::new(), false));
+    assert!(search("bob", 5).1);
+    assert_eq!(search("nobody", 50), (Vec::new(), false));
+}
+
+#[test]
+fn hidden_matches_do_not_change_how_the_rest_is_searched() {
+    let with_owner = |owner: &str| {
+        let mut index = Index::new(ROOT);
+        let folder = file(30, ROOT, owner, true);
+        index.upsert(&folder).unwrap();
+        for i in 0..20 {
+            let name = format!("report {i}.txt");
+            index
+                .upsert(&file(100 + i, folder.id, &name, false))
+                .unwrap();
+        }
+        index
+            .upsert(&file(200, ROOT, "r-e-p-o-r-t.txt", false))
+            .unwrap();
+        let catalog = Catalog::new();
+        catalog.insert(Arc::new(Volume::new("C:\\", index)));
+        search_as(&catalog, &mut Only::new("bob"), "report", 10).0
+    };
+    assert_eq!(with_owner("alice"), ["C:\\r-e-p-o-r-t.txt"]);
+    assert_eq!(with_owner("bob").len(), 10);
+}
+
+#[test]
+fn a_readable_folder_inside_a_hidden_one_stays_hidden() {
+    let mut index = Index::new(ROOT);
+    let alice = file(30, ROOT, "alice", true);
+    let open = file(31, alice.id, "open", true);
+    index.upsert(&alice).unwrap();
+    index.upsert(&open).unwrap();
+    index.upsert(&file(32, open.id, "secret", false)).unwrap();
+    let catalog = Catalog::new();
+    catalog.insert(Arc::new(Volume::new("C:\\", index)));
+    let mut view = Only::new("bob");
+    assert_eq!(search_as(&catalog, &mut view, "secret", 5).0, [""; 0]);
+    assert_eq!(
+        view.asked,
+        [PathBuf::from("C:\\"), PathBuf::from("C:\\alice")]
+    );
+}
+
+#[test]
+fn each_folder_is_asked_about_once() {
+    let catalog = two_users();
+    let mut view = Only::new("bob");
+    search_as(&catalog, &mut view, "secret", 50);
+    let asked = view.asked.len();
+    view.asked.sort();
+    view.asked.dedup();
+    assert_eq!((asked, view.asked.len()), (3, 3));
+}
+
+#[test]
+fn a_hidden_root_hides_the_drive() {
+    struct Nothing;
+    impl Visibility for Nothing {
+        fn may_list(&mut self, _: &FolderRef<'_>) -> bool {
+            false
+        }
+    }
+    let cancel = CancelToken::new();
+    let limits = SearchLimits {
+        cancel: &cancel,
+        deadline: None,
+    };
+    let response = two_users()
+        .search_visible(&request("secret", 5), limits, &mut Nothing)
+        .unwrap();
+    assert!(response.hits.is_empty() && !response.truncated);
+}
+
+#[test]
+fn too_many_folder_filters_are_refused() {
+    let folders = |count| vec!["in:C:\\alice"; count].join(" ");
+    let catalog = two_users();
+    let search = |count| catalog.search(&request(&folders(count), 5), &CancelToken::new());
+    assert!(search(3).is_ok());
+    let mut greedy = request("in:C:\\alice", 5);
+    for node in &mut greedy.query.nodes {
+        if let Term::Filter(Filter::In(scopes)) = &mut node.term {
+            *scopes = vec![scopes[0].clone(); 33];
+        }
+    }
+    let refused = catalog.search(&greedy, &CancelToken::new());
+    assert!(matches!(refused, Err(BackendError::Failed(_))));
 }
 
 #[test]
@@ -116,7 +221,7 @@ fn expired_deadline_and_cancellation_stop_a_search() {
         cancel: &cancel,
         deadline: Some(Instant::now()),
     };
-    let run = |limits| catalog.search_visible(&request("a", 5), limits, &mut Only(""));
+    let run = |limits| catalog.search_visible(&request("a", 5), limits, &mut Only::new(""));
     assert_eq!(run(limits), Err(BackendError::TimedOut));
     cancel.cancel();
     assert_eq!(run(limits), Err(BackendError::Cancelled));

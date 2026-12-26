@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +17,8 @@ use winfinite_ntfs::tracker::{Journal, NtfsVolume, VolumeError};
 use winfinite_ntfs::usn::{REASON_FILE_CREATE, UsnRecord};
 use winfinite_service::{Board, Log, Source, Stop, VolumeWorker, answer};
 
+static SERIAL: AtomicU64 = AtomicU64::new(7);
+
 #[derive(Default)]
 struct Disk {
     journal_id: u64,
@@ -24,6 +27,8 @@ struct Disk {
     files: BTreeMap<u32, UsnRecord>,
     scans: u32,
     without_journal: bool,
+    /// Can't be continued from, although it is within the journal.
+    bad_usn: Option<i64>,
     broken: bool,
 }
 
@@ -85,6 +90,7 @@ impl NtfsVolume for FakeVolume {
         &self,
         _: &CancelToken,
         visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
+        _: &mut dyn FnMut(u8),
     ) -> Result<(), VolumeError> {
         let files: Vec<UsnRecord> = {
             let mut disk = self.disk();
@@ -99,7 +105,7 @@ impl NtfsVolume for FakeVolume {
 
     fn read_journal(&self, id: u64, from: i64) -> Result<(i64, Vec<UsnRecord>), VolumeError> {
         let disk = self.disk();
-        if id != disk.journal_id || from < disk.first_usn {
+        if id != disk.journal_id || from < disk.first_usn || disk.bad_usn == Some(from) {
             return Err(VolumeError::JournalGap);
         }
         let batch: Vec<_> = disk.journal.iter().skip(from as usize).cloned().collect();
@@ -128,6 +134,7 @@ impl Running {
                 }
                 Ok(volume.clone())
             },
+            serial: |_| Ok(SERIAL.load(Ordering::Relaxed)),
             poll_every: Duration::from_millis(1),
             board: Arc::clone(&board),
             log: Arc::new(Log::none()),
@@ -230,6 +237,44 @@ fn a_reset_journal_or_damaged_snapshot_means_a_new_scan() {
 }
 
 #[test]
+fn a_position_that_cannot_be_continued_leads_to_a_scan() {
+    let folder = tempfile::tempdir().unwrap();
+    let volume = FakeVolume::default();
+    volume.create(120, "file.txt");
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("scan finishes", || !running.found("file").is_empty());
+    running.finish();
+    volume.disk().bad_usn = Some(1);
+    volume.create(121, "later.txt");
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("rescan", || !running.found("later").is_empty());
+    running.finish();
+    assert_eq!(volume.disk().scans, 2);
+}
+
+#[test]
+fn a_saved_listing_is_only_used_for_the_same_drive() {
+    let folder = tempfile::tempdir().unwrap();
+    let volume = FakeVolume::default();
+    volume.disk().without_journal = true;
+    let first = tempfile::tempdir().unwrap();
+    std::fs::write(first.path().join("walked.txt"), b"x").unwrap();
+    let root = first.path().to_str().unwrap().to_owned();
+    let running = Running::start(&volume, &root, folder.path());
+    eventually("walk finishes", || !running.found("walked").is_empty());
+    running.finish();
+
+    std::fs::remove_file(first.path().join("walked.txt")).unwrap();
+    SERIAL.store(8, Ordering::Relaxed);
+    let running = Running::start(&volume, &root, folder.path());
+    eventually("walk finishes", || {
+        assert_eq!(running.found("walked"), [""; 0]);
+        running.board.catalog().status() == BackendStatus::Ready
+    });
+    running.finish();
+}
+
+#[test]
 fn a_volume_without_a_journal_is_walked() {
     let folder = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -265,7 +310,7 @@ fn an_unreadable_volume_is_reported_and_stops_promptly() {
 struct Hidden(&'static str);
 
 impl Visibility for Hidden {
-    fn is_visible(&mut self, folder: &FolderRef<'_>) -> bool {
+    fn may_list(&mut self, folder: &FolderRef<'_>) -> bool {
         folder.volume != self.0
     }
 }

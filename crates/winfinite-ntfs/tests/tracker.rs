@@ -78,6 +78,7 @@ impl NtfsVolume for &FakeVolume {
         &self,
         _: &CancelToken,
         visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
+        _: &mut dyn FnMut(u8),
     ) -> Result<(), VolumeError> {
         let files: BTreeMap<u32, UsnRecord> = {
             let disk = self.disk.borrow();

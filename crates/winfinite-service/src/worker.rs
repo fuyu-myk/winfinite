@@ -30,6 +30,8 @@ pub struct VolumeWorker<O> {
     pub snapshot: PathBuf,
     /// Opens the volume for reading.
     pub open: O,
+    /// Reads the drive's serial number, which tells apart what is plugged in under one letter.
+    pub serial: fn(&str) -> io::Result<u64>,
     pub poll_every: Duration,
     pub board: Arc<Board>,
     pub log: Arc<Log>,
@@ -57,6 +59,7 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
                 Ok(()) | Err(VolumeError::Cancelled) => {}
                 Err(VolumeError::JournalGap) => {
                     self.note("the change journal moved on, scanning again");
+                    self.forget_snapshot();
                     stop.wait(RESCAN_AFTER);
                 }
                 Err(error) => {
@@ -126,9 +129,13 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
 
     fn scan(&self, stop: &Stop) -> Result<Session<V>, VolumeError> {
         let started = Instant::now();
-        self.set(VolumeStatus::Scanning { files_seen: 0 });
-        let (index, tracker) = Tracker::scan((self.open)()?, stop.token(), |files_seen| {
-            self.set(VolumeStatus::Scanning { files_seen });
+        let mut last = None;
+        let (index, tracker) = Tracker::scan((self.open)()?, stop.token(), |percent| {
+            let percent = Some(percent);
+            if percent != last {
+                self.set(VolumeStatus::Scanning { percent });
+                last = percent;
+            }
         })?;
         self.note(format_args!(
             "scanned {} files in {} ms",
@@ -180,34 +187,56 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
         }
     }
 
+    /// A position that can't be continued from would fail again after every restart.
+    fn forget_snapshot(&self) {
+        match std::fs::remove_file(&self.snapshot) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                self.note(format_args!("can't delete the saved index: {e}"));
+            }
+            _ => {}
+        }
+    }
+
     fn walk_repeatedly(&self, stop: &Stop) -> Result<(), VolumeError> {
-        let position = JournalPosition::default();
-        let saved = self.load().filter(|saved| saved.position == position);
-        let known = saved.is_some();
-        if let Some(saved) = saved {
-            let volume = Arc::new(Volume::new(&self.root, saved.index));
+        let saved = self.load();
+        let mut known = None;
+        if let Some(saved) = saved
+            && saved.position == walked_position((self.serial)(&self.root)?)
+        {
+            let serial = saved.position.volume_serial;
+            let volume = Arc::new(Volume::walked(&self.root, saved.index, serial));
             self.board.publish(volume, VolumeStatus::CatchingUp);
+            known = Some(serial);
         }
         loop {
             let started = Instant::now();
-            let index = walk(Path::new(&self.root), stop.token(), |files_seen| {
-                if !known {
-                    self.set(VolumeStatus::Scanning { files_seen });
-                }
-            })
-            .map_err(walk_error)?;
+            let serial = (self.serial)(&self.root)?;
+            if known != Some(serial) {
+                self.board.catalog().remove(&self.root);
+                self.set(VolumeStatus::Scanning { percent: None });
+            }
+            let index = walk(Path::new(&self.root), stop.token()).map_err(walk_error)?;
             self.note(format_args!(
                 "listed {} files in {} ms",
                 index.len(),
                 started.elapsed().as_millis()
             ));
-            let volume = Arc::new(Volume::new(&self.root, index));
+            let volume = Arc::new(Volume::walked(&self.root, index, serial));
             self.board.publish(Arc::clone(&volume), VolumeStatus::Ready);
-            self.save_at(&volume, position);
+            self.save_at(&volume, walked_position(serial));
+            known = Some(serial);
             if stop.wait(WALK_AGAIN_AFTER) {
                 return Ok(());
             }
         }
+    }
+}
+
+/// A listing has no journal to continue from.
+fn walked_position(serial: u64) -> JournalPosition {
+    JournalPosition {
+        volume_serial: serial,
+        ..JournalPosition::default()
     }
 }
 

@@ -67,6 +67,24 @@ fn file_system(root: &HSTRING) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..len]))
 }
 
+/// Tells drives apart that use the same letter.
+pub fn drive_serial(root: &str) -> io::Result<u64> {
+    let mut serial = 0;
+    // SAFETY: the path is null-terminated and the output is writable.
+    unsafe {
+        GetVolumeInformationW(
+            &HSTRING::from(root),
+            None,
+            Some(&raw mut serial),
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(to_io_error)?;
+    Ok(u64::from(serial))
+}
+
 /// A volume opened for reading only.
 struct Device(File);
 
@@ -197,15 +215,17 @@ impl NtfsVolume for Volume {
         &self,
         cancel: &CancelToken,
         visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
+        progress: &mut dyn FnMut(u8),
     ) -> Result<(), VolumeError> {
         let mut result = Ok(());
-        self.mft.for_each_file(cancel, |record| {
+        let visit = |record: MftRecord| {
             if result.is_ok()
                 && let Some(file) = record.to_file_record()
             {
                 result = visit(file);
             }
-        })?;
+        };
+        self.mft.for_each_file(cancel, visit, progress)?;
         result
     }
 

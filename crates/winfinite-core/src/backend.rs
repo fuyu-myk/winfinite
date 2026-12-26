@@ -76,7 +76,7 @@ pub enum BackendStatus {
     Ready,
     Starting,
     CatchingUp,
-    Indexing { files_seen: u64 },
+    Indexing { percent: Option<u8> },
     Unavailable { reason: String },
 }
 

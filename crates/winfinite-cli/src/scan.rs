@@ -17,7 +17,7 @@ pub fn run(args: &Args) -> Result<()> {
     let started = Instant::now();
     let index = match volume_index(args)? {
         Some(index) => index,
-        None => walk::walk(&args.path, &CancelToken::new(), |_| {})?,
+        None => walk::walk(&args.path, &CancelToken::new())?,
     };
     println!(
         "{} files and folders in {:.1} s, {:.1} MB in memory",

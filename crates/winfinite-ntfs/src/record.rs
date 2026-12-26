@@ -38,6 +38,8 @@ pub struct Name {
     pub parent: FileId,
     /// WTF-8.
     pub text: Vec<u8>,
+    /// A short name such as `LONGFI~1.TXT`, made for old programs.
+    pub is_dos: bool,
 }
 
 /// Part of an attribute's location on disk, in clusters.
@@ -136,7 +138,6 @@ pub fn parse(number: u32, bytes: &[u8]) -> Option<MftRecord> {
     };
     let used = (bytes.u32_at(24)? as usize).min(bytes.len());
     let mut offset = usize::from(bytes.u16_at(20)?);
-    let mut name_is_dos = true;
     for _ in 0..MAX_ATTRIBUTES {
         let Some(kind) = bytes[..used].u32_at(offset).filter(|&kind| kind != END) else {
             break;
@@ -153,13 +154,10 @@ pub fn parse(number: u32, bytes: &[u8]) -> Option<MftRecord> {
                     .and_then(|value| value.u64_at(8))
                     .map(unix_from_filetime);
             }
-            FILE_NAME if name_is_dos => {
-                if let Some((name, is_dos)) = resident(attribute).and_then(parse_name)
-                    && (record.name.is_none() || !is_dos)
-                {
-                    record.name = Some(name);
-                    name_is_dos = is_dos;
-                }
+            FILE_NAME if record.name.as_ref().is_none_or(|name| name.is_dos) => {
+                record.name = resident(attribute)
+                    .and_then(parse_name)
+                    .or(record.name.take());
             }
             DATA if unnamed => {
                 if let Some(value) = resident(attribute) {
@@ -196,13 +194,13 @@ fn resident(attribute: &[u8]) -> Option<&[u8]> {
     attribute.slice_at(usize::from(attribute.u16_at(20)?), len)
 }
 
-fn parse_name(value: &[u8]) -> Option<(Name, bool)> {
+fn parse_name(value: &[u8]) -> Option<Name> {
     let units = usize::from(value.u8_at(64)?);
-    let name = Name {
+    Some(Name {
         parent: file_id(value.u64_at(0)?)?,
         text: utf16_to_wtf8(value.slice_at(66, units * 2)?),
-    };
-    Some((name, value.u8_at(65)? == DOS_NAME))
+        is_dos: value.u8_at(65)? == DOS_NAME,
+    })
 }
 
 /// Decodes the mapping pairs of a non-resident attribute.

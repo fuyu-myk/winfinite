@@ -1,22 +1,21 @@
-use crate::index::{Change, FileId, Index, IndexError, Metadata};
-use crate::search::{Found, SearchLimits, SearchPlan};
+use crate::index::{Change, FileId, Index, IndexError};
+use crate::results::{Results, to_hit};
+use crate::search::{Pass, SearchLimits, SearchPlan};
 use crate::snapshot::{JournalPosition, Snapshot, SnapshotError};
-use std::cmp::{Ordering, Reverse};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, UNIX_EPOCH};
+use winfinite_core::rank::FUZZY_BELOW;
 use winfinite_core::{
-    BackendError, BackendStatus, CancelToken, Capabilities, SearchBackend, SearchHit,
-    SearchRequest, SearchResponse, Sort, wtf8,
+    BackendError, BackendStatus, CancelToken, Capabilities, SearchBackend, SearchRequest,
+    SearchResponse,
 };
 
 const CHANGES_PER_LOCK: usize = 512;
-const PAGE_GROWTH: usize = 8;
-const MIN_FILTERED_PAGE: usize = 256;
 
 /// One searchable volume or folder tree.
 pub struct Volume {
     root: String,
+    lookup: Lookup,
     state: RwLock<VolumeState>,
 }
 
@@ -25,16 +24,31 @@ pub struct VolumeState {
 }
 
 impl Volume {
-    /// `root` is the path prefix of every entry, such as `C:\`.
+    /// `root` is the path prefix of every entry, such as `C:\`. The index has to use the ids of the
+    /// file system.
     pub fn new(root: impl Into<String>, index: Index) -> Volume {
+        Volume::with_lookup(root, index, Lookup::Id)
+    }
+
+    /// For an index with made-up ids of the drive with this serial number.
+    pub fn walked(root: impl Into<String>, index: Index, serial: u64) -> Volume {
+        Volume::with_lookup(root, index, Lookup::Path { serial })
+    }
+
+    fn with_lookup(root: impl Into<String>, index: Index, lookup: Lookup) -> Volume {
         Volume {
             root: root.into(),
+            lookup,
             state: RwLock::new(VolumeState { index }),
         }
     }
 
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    pub fn lookup(&self) -> Lookup {
+        self.lookup
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, VolumeState> {
@@ -66,22 +80,33 @@ impl Volume {
     }
 }
 
-/// A folder that contains a search result.
+/// How the folders of a volume can be found on the disk again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// By id, because the index uses those of the file system.
+    Id,
+    /// By path, on the drive with this serial number.
+    Path { serial: u64 },
+}
+
+/// A folder above a search result.
 pub struct FolderRef<'a> {
     pub volume: &'a str,
+    pub lookup: Lookup,
     pub id: FileId,
     pub path: &'a Path,
 }
 
-/// Decides which results a caller may see. Asked once per result, so implementations should cache.
+/// Decides which folders a caller may list. Asked about all folders above a result, from the root
+/// down, and once per folder in each search.
 pub trait Visibility {
-    fn is_visible(&mut self, folder: &FolderRef<'_>) -> bool;
+    fn may_list(&mut self, folder: &FolderRef<'_>) -> bool;
 }
 
 struct Everyone;
 
 impl Visibility for Everyone {
-    fn is_visible(&mut self, _: &FolderRef<'_>) -> bool {
+    fn may_list(&mut self, _: &FolderRef<'_>) -> bool {
         true
     }
 }
@@ -91,17 +116,6 @@ impl Visibility for Everyone {
 pub struct Catalog {
     volumes: RwLock<Vec<Arc<Volume>>>,
     status: RwLock<Option<BackendStatus>>,
-}
-
-struct Match {
-    volume: usize,
-    folder: FileId,
-    folder_path: PathBuf,
-    path: PathBuf,
-    name: Vec<u8>,
-    is_dir: bool,
-    metadata: Option<Metadata>,
-    score: i32,
 }
 
 impl Catalog {
@@ -143,16 +157,6 @@ impl Catalog {
         limits: SearchLimits<'_>,
         visibility: &mut dyn Visibility,
     ) -> Result<SearchResponse, BackendError> {
-        self.search_paged(request, limits, visibility, MIN_FILTERED_PAGE)
-    }
-
-    fn search_paged(
-        &self,
-        request: &SearchRequest,
-        limits: SearchLimits<'_>,
-        visibility: &mut dyn Visibility,
-        min_page: usize,
-    ) -> Result<SearchResponse, BackendError> {
         let mut response = SearchResponse {
             generation: request.generation,
             ..SearchResponse::default()
@@ -165,112 +169,18 @@ impl Catalog {
             return Err(BackendError::NotReady(self.status()));
         }
         let plan = SearchPlan::new(&request.query, request.sort)?;
-        let mut page = min_page.max(request.limit + 1);
-        loop {
-            let (matches, matched) = find(&volumes, &plan, page, limits)?;
-            let exhausted = matched <= page;
-            let mut hits = Vec::new();
-            let mut more = false;
-            for found in matches {
-                limits.check()?;
-                let visible = visibility.is_visible(&FolderRef {
-                    volume: &volumes[found.volume].root,
-                    id: found.folder,
-                    path: &found.folder_path,
-                });
-                if visible && hits.len() == request.limit {
-                    more = true;
-                    break;
-                }
-                if visible {
-                    hits.push(to_hit(found));
-                }
-            }
-            if more || exhausted {
-                response.hits = hits;
-                response.truncated = more;
-                return Ok(response);
-            }
-            page = page.saturating_mul(PAGE_GROWTH);
+        let mut results = Results::new(&volumes, &plan, limits, visibility);
+        let wanted = request.limit + 1;
+        let mut found = results.best(Pass::Exact, wanted)?;
+        // Only visible matches count, or the switch would tell that there are hidden ones.
+        if found.len() < FUZZY_BELOW.min(request.limit) && plan.has_text() {
+            found.extend(results.best(Pass::Fuzzy, wanted)?);
+            results.sort(&mut found);
         }
-    }
-}
-
-fn find(
-    volumes: &[Arc<Volume>],
-    plan: &SearchPlan<'_>,
-    page: usize,
-    limits: SearchLimits<'_>,
-) -> Result<(Vec<Match>, usize), BackendError> {
-    let mut matches = Vec::new();
-    let mut matched = 0;
-    for (number, volume) in volumes.iter().enumerate() {
-        let state = volume.read();
-        let found = plan.run(&state.index, &volume.root, page, limits)?;
-        matched += found.matched;
-        matches.extend(
-            found
-                .items
-                .into_iter()
-                .filter_map(|item| describe(number, &volume.root, &state.index, item)),
-        );
-    }
-    let sort = plan.sort();
-    matches.sort_unstable_by(|a, b| compare(sort, a, b));
-    matches.truncate(page);
-    Ok((matches, matched))
-}
-
-fn describe(volume: usize, root: &str, index: &Index, found: Found) -> Option<Match> {
-    let entry = found.entry as usize;
-    let separator = if root.contains('\\') { b'\\' } else { b'/' };
-    let relative = index.relative_path(entry, separator)?;
-    let mut path = root.as_bytes().to_vec();
-    if path.last() != Some(&separator) {
-        path.push(separator);
-    }
-    let prefix = path.len();
-    path.extend_from_slice(&relative);
-    let folder_end = memchr::memrchr(separator, &path[prefix..]).map_or(prefix, |at| prefix + at);
-    Some(Match {
-        volume,
-        folder: index.parent_id(entry),
-        folder_path: wtf8::to_path(&path[..folder_end]).ok()?,
-        path: wtf8::to_path(&path).ok()?,
-        name: index.folded_name(entry).to_vec(),
-        is_dir: index.is_dir(entry),
-        metadata: index.metadata(entry),
-        score: found.score,
-    })
-}
-
-fn compare(sort: Sort, a: &Match, b: &Match) -> Ordering {
-    let modified = |m: &Match| Reverse(m.metadata.map_or(0, |metadata| metadata.modified));
-    let size = |m: &Match| Reverse(m.metadata.map_or(0, |metadata| metadata.size));
-    let primary = match sort {
-        Sort::Relevance => Reverse(a.score)
-            .cmp(&Reverse(b.score))
-            .then_with(|| modified(a).cmp(&modified(b))),
-        Sort::Modified => modified(a).cmp(&modified(b)),
-        Sort::Size => size(a).cmp(&size(b)),
-        Sort::Name => Ordering::Equal,
-    };
-    primary
-        .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.path.cmp(&b.path))
-}
-
-fn to_hit(found: Match) -> SearchHit {
-    SearchHit {
-        path: found.path,
-        is_dir: found.is_dir,
-        size: found
-            .metadata
-            .filter(|_| !found.is_dir)
-            .map(|metadata| metadata.size),
-        modified: found
-            .metadata
-            .map(|metadata| UNIX_EPOCH + Duration::from_secs(u64::from(metadata.modified))),
+        response.truncated = found.len() > request.limit;
+        found.truncate(request.limit);
+        response.hits = found.into_iter().filter_map(to_hit).collect();
+        Ok(response)
     }
 }
 
@@ -296,6 +206,6 @@ impl SearchBackend for Catalog {
             cancel,
             deadline: None,
         };
-        self.search_paged(request, limits, &mut Everyone, 0)
+        self.search_visible(request, limits, &mut Everyone)
     }
 }
