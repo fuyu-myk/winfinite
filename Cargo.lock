@@ -1324,6 +1324,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
+dependencies = [
+ "windows-link 0.101.0",
+ "windows-result",
+ "windows-strings",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1474,8 +1485,14 @@ dependencies = [
 name = "winfinite-platform"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
  "windows",
+ "windows-registry",
  "winfinite-core",
+ "winfinite-theme",
 ]
 
 [[package]]

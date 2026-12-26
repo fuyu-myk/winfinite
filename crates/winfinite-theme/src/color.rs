@@ -39,13 +39,7 @@ impl Color {
 
     /// Paints this colour over an opaque one.
     pub fn over(self, below: Color) -> Color {
-        below.mix(
-            Color {
-                alpha: 255,
-                ..self
-            },
-            self.opacity(),
-        )
+        below.mix(Color { alpha: 255, ..self }, self.opacity())
     }
 
     /// Moves towards `other`. 0 is this colour and 1 the other.

@@ -96,7 +96,9 @@ impl Library {
             })
             .collect();
         for id in self.files() {
-            let name = self.load(&id).map_or_else(|_| id.clone(), |theme| theme.name);
+            let name = self
+                .load(&id)
+                .map_or_else(|_| id.clone(), |theme| theme.name);
             themes.retain(|theme| theme.id != id);
             themes.push(ThemeInfo {
                 id,

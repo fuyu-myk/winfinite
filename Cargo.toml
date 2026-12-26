@@ -43,6 +43,7 @@ tempfile = "3"
 toml = "1"
 thiserror = "2"
 windows = "0.101"
+windows-registry = "0.101"
 windows-service = "0.8"
 
 [profile.test]

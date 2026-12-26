@@ -201,7 +201,12 @@ impl Theme {
             ("layout.padding", layout.padding, 0.0, 40.0),
             ("layout.gap", layout.gap, 0.0, 40.0),
             ("layout.icon", layout.icon, 0.0, 64.0),
-            ("motion.milliseconds", f32::from(self.motion.milliseconds), 0.0, 1000.0),
+            (
+                "motion.milliseconds",
+                f32::from(self.motion.milliseconds),
+                0.0,
+                1000.0,
+            ),
         ] {
             if !(min..=max).contains(&value) {
                 return Err(ThemeError::OutOfRange { name, min, max });

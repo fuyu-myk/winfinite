@@ -75,7 +75,10 @@ fn a_theme_overrides_only_what_it_mentions() {
 fn mistakes_are_explained() {
     let message = |text: &str| Theme::parse(text).unwrap_err().to_string();
     let bad_color = message("base = \"midnight\"\n[colors]\ntext = \"red\"");
-    assert!(bad_color.contains("line 3") && bad_color.contains("#1a2b3c"), "{bad_color}");
+    assert!(
+        bad_color.contains("line 3") && bad_color.contains("#1a2b3c"),
+        "{bad_color}"
+    );
     assert!(message("base = \"midnight\"\nradious = 3").contains("radious"));
     assert!(message("name = \"Incomplete\"").contains("missing field"));
     assert_eq!(
@@ -120,7 +123,15 @@ fn import_and_export_round_trip() {
 #[test]
 fn ids_stay_inside_the_library() {
     let (_dir, library) = library();
-    for id in ["../../evil", "C:\\evil", "/etc/evil", "..", "", "nul", "com1"] {
+    for id in [
+        "../../evil",
+        "C:\\evil",
+        "/etc/evil",
+        "..",
+        "",
+        "nul",
+        "com1",
+    ] {
         let path = library.path(id);
         assert_eq!(path.parent(), Some(library.folder()), "{id}");
         assert!(!["nul", "com1", ".."].contains(&path.file_stem().unwrap().to_str().unwrap()));
