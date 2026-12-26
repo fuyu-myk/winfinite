@@ -318,7 +318,6 @@ mod system {
                             self.is_lost.set(false);
                         }
                         self.follow_foreground();
-                        self.update_hook();
                     }
                     Command::Stop => {
                         // SAFETY: the window belongs to this thread and is destroyed once.
@@ -334,10 +333,12 @@ mod system {
             let previous = self.hotkey.replace(Some(hotkey));
             let result = self.register();
             if result.is_err() {
-                self.hotkey.set(previous);
+                // Without another one, this one is taken as soon as it is free. The caller already
+                // tells about it.
+                self.is_lost.set(previous.is_none());
+                self.hotkey.set(previous.or(Some(hotkey)));
             }
             self.follow_foreground();
-            self.update_hook();
             result
         }
 
@@ -376,6 +377,8 @@ mod system {
             } else {
                 self.reclaim();
             }
+            // A lost hotkey may be free again once another window is in front.
+            self.set_hook(self.is_lost.get() || !self.paused_apps.borrow().is_empty());
         }
 
         /// Reports a lost hotkey once, although it is tried again with every window change.
@@ -387,11 +390,6 @@ mod system {
                 }
                 Err(_) => {}
             }
-        }
-
-        /// A lost hotkey may be free again once another window is in front.
-        fn update_hook(&self) {
-            self.set_hook(self.is_lost.get() || !self.paused_apps.borrow().is_empty());
         }
 
         /// Watches which window is in front. This only receives notifications and doesn't load
@@ -588,6 +586,27 @@ mod system {
                 second.set_hotkey(unusual).is_ok()
             });
             assert!(freed);
+        }
+
+        #[test]
+        fn a_hotkey_that_was_taken_at_the_start_is_used_once_it_is_free() {
+            let wanted: Hotkey = "Ctrl+Alt+Shift+F21".parse().unwrap();
+            let [first, second, third] = [(); 3].map(|()| Desktop::start(|_| {}).unwrap());
+            assert_eq!(first.set_hotkey(wanted), Ok(()));
+            assert_eq!(second.set_hotkey(wanted), Err(HotkeyError::Taken(wanted)));
+            drop(first);
+            // Makes it look again, as another window in front does.
+            second.pause_in(Vec::new());
+            // Commands are handled in order, and this one changes nothing.
+            let reserved = Hotkey {
+                key: Key::Function(4),
+                ..Hotkey::default()
+            };
+            assert_eq!(
+                second.set_hotkey(reserved),
+                Err(HotkeyError::Reserved(reserved))
+            );
+            assert_eq!(third.set_hotkey(wanted), Err(HotkeyError::Taken(wanted)));
         }
     }
 }

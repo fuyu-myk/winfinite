@@ -1,5 +1,5 @@
 use crate::extensions::OTHER_EXTENSION;
-use crate::index::{DIRECTORY, FileId, HAS_METADATA, Index, Parent};
+use crate::index::{DIRECTORY, FileId, HAS_METADATA, Index, MAX_DEPTH, MAX_PATH, Parent};
 use crate::top::Top;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
@@ -14,7 +14,6 @@ use winfinite_core::{BackendError, CancelToken, Kind, Sort, fold};
 
 const CHUNK: usize = 32 * 1024;
 const MAX_FOLDER_FILTERS: usize = 32;
-const MAX_FOLDER_DEPTH: usize = 1024;
 const MAX_USER_FOLDERS: usize = 512;
 
 /// A query prepared once and run against every volume.
@@ -423,9 +422,13 @@ impl VolumeSearch<'_, '_> {
             })
     }
 
-    /// Checks folder filters and that every ancestor exists and isn't hidden.
+    /// Checks folder filters and that every ancestor exists and isn't hidden. Only accepts what
+    /// [`Index::relative_path`] has a path for.
     fn place(&self, entry: usize) -> Option<Placement> {
         let above = self.above(entry)?;
+        if usize::from(above.path) + self.index.name(entry).len() >= MAX_PATH {
+            return None;
+        }
         for (filter, negated) in &self.filters {
             if let CompiledFilter::Folder { bit, scope } = filter {
                 let inside =
@@ -442,10 +445,11 @@ impl VolumeSearch<'_, '_> {
     }
 
     /// Facts inherited from the folders above an entry. `None` if one of them is
-    /// missing or hidden.
+    /// missing, hidden or too deep.
     fn above(&self, entry: usize) -> Option<FolderFacts> {
         let mut pending = Vec::new();
         let mut current = entry;
+        let mut passed = entry;
         let mut facts = loop {
             match self.index.parent_entry(current) {
                 Parent::Root => break Some(FolderFacts::default()),
@@ -454,8 +458,12 @@ impl VolumeSearch<'_, '_> {
                     if let Some(cached) = self.folders.get(folder) {
                         break cached;
                     }
-                    if pending.len() == MAX_FOLDER_DEPTH {
+                    // Folders that seem to be inside each other never lead to the root.
+                    if folder == passed {
                         break None;
+                    }
+                    if pending.len().is_power_of_two() {
+                        passed = folder;
                     }
                     pending.push(folder);
                     current = folder;
@@ -483,9 +491,11 @@ impl VolumeSearch<'_, '_> {
                 _ => None,
             })
             .fold(above.scopes, |all, bit| all | bit);
+        let path = usize::from(above.path) + self.index.name(folder).len() + 1;
         let name = self.index.folded_name(folder);
         Some(FolderFacts {
-            depth: above.depth.saturating_add(1),
+            depth: above.depth.checked_add(1)?,
+            path: u16::try_from(path).ok().filter(|_| path < MAX_PATH)?,
             noisy: above.noisy || is_noisy_folder(name, above.depth == 0),
             scopes,
         })
@@ -505,13 +515,18 @@ fn gallop(starts: &[u32], position: u32) -> usize {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct FolderFacts {
+    /// Up to [`MAX_DEPTH`].
     depth: u8,
+    /// Length of the path up to what is in the folder.
+    path: u16,
     noisy: bool,
     scopes: u32,
 }
 
 /// Memoizes [`FolderFacts`] per folder for one search. Racing writers store equal values.
 struct FolderCache(Vec<AtomicU64>);
+
+const _: () = assert!(MAX_DEPTH == u8::MAX as usize && MAX_PATH <= u16::MAX as usize);
 
 const KNOWN: u64 = 1;
 const REACHABLE: u64 = 1 << 1;
@@ -527,6 +542,7 @@ impl FolderCache {
         (bits & KNOWN != 0).then(|| {
             (bits & REACHABLE != 0).then_some(FolderFacts {
                 depth: (bits >> 8) as u8,
+                path: (bits >> 16) as u16,
                 noisy: bits & NOISY != 0,
                 scopes: (bits >> 32) as u32,
             })
@@ -539,6 +555,7 @@ impl FolderCache {
                 | REACHABLE
                 | if facts.noisy { NOISY } else { 0 }
                 | u64::from(facts.depth) << 8
+                | u64::from(facts.path) << 16
                 | u64::from(facts.scopes) << 32
         });
         self.0[folder].store(bits, atomic::Ordering::Relaxed);

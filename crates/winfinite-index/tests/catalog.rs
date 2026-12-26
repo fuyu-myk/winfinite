@@ -204,6 +204,53 @@ fn paths_that_no_system_could_open_are_left_out() {
 }
 
 #[test]
+fn files_too_deep_to_open_do_not_hold_up_a_search() {
+    for (folders, name) in [(140, "x".repeat(255)), (1500, "x".to_owned())] {
+        let mut index = Index::new(ROOT);
+        index.upsert(&file(20, ROOT, "note", false)).unwrap();
+        let mut parent = ROOT;
+        for record in 30..30 + folders {
+            let folder = file(record, parent, &name, true);
+            index.upsert(&folder).unwrap();
+            parent = folder.id;
+        }
+        for record in 0..5000 {
+            let hidden = file(2000 + record, parent, "note", false);
+            index.upsert(&hidden).unwrap();
+        }
+        let catalog = Catalog::new();
+        catalog.insert(Arc::new(Volume::new("C:\\", index)));
+        let cancel = CancelToken::new();
+        let limits = SearchLimits {
+            cancel: &cancel,
+            deadline: Some(Instant::now() + Duration::from_secs(1)),
+        };
+        let mut view = Only::new("nobody");
+        let found = catalog.search_visible(&request("note", 10), limits, &mut view);
+        let found = found.unwrap();
+        assert_eq!((found.hits.len(), found.truncated), (1, false));
+    }
+}
+
+#[test]
+fn folders_inside_each_other_are_left_out() {
+    let mut index = Index::new(ROOT);
+    let id = |record| FileId {
+        record,
+        sequence: 1,
+    };
+    for record in 30..40 {
+        let parent = id(if record == 30 { 39 } else { record - 1 });
+        index.upsert(&file(record, parent, "note", true)).unwrap();
+    }
+    assert_eq!(index.paths(b'\\').count(), 0);
+    let catalog = Catalog::new();
+    catalog.insert(Arc::new(Volume::new("C:\\", index)));
+    let mut view = Only::new("nobody");
+    assert_eq!(search_as(&catalog, &mut view, "note", 10).0, [""; 0]);
+}
+
+#[test]
 fn hidden_results_leave_no_trace() {
     let catalog = two_users();
     let search = |user, limit| search_as(&catalog, &mut Only::new(user), "secret", limit);

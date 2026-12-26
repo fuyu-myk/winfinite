@@ -79,7 +79,7 @@ Measured on GitHub's Windows Server 2025 machines, which have no graphics card, 
 
 Showing results misses its goal there. Looking at the screen takes 15 to 30 ms on such a machine and is included in that number.
 
-The first index of the 1.4 million files takes 8 to 14 s. Searching a million names in memory takes 0.5 to 7 ms on an Apple M-series Mac (goal: 20 ms).
+The first index of the 1.4 million files takes 8 to 14 s. Searching a million names in memory takes 0.5 to 8 ms on an Apple M-series Mac (goal: 20 ms).
 
 ## Security
 

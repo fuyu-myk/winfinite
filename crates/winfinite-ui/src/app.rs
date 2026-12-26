@@ -24,6 +24,7 @@ use winfinite_core::{BackendStatus, Capabilities, DISPLAY_NAME, SearchBackend};
 use winfinite_platform::apps::{self, App as InstalledApp};
 use winfinite_platform::desktop::{Desktop, DesktopEvent};
 use winfinite_platform::folders::{known_folder, settings_folder};
+use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::icons::Icon;
 use winfinite_platform::preferences::{self, Preferences};
 use winfinite_platform::shell::{self, ShellError};
@@ -159,7 +160,7 @@ impl App {
             settings_error,
             usage_error,
             theme_error.map(|e| e.to_string()),
-            app.start_desktop().err(),
+            app.start_desktop(app.settings.hotkey).err(),
         ];
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
@@ -193,12 +194,12 @@ impl App {
         }
     }
 
-    fn start_desktop(&mut self) -> Result<(), String> {
+    fn start_desktop(&mut self, hotkey: Hotkey) -> Result<(), String> {
         let mailbox = self.mailbox.clone();
         let desktop = Desktop::start(move |event| mailbox.send(Message::Desktop(event)))
             .map_err(|e| format!("The hotkey and tray icon can't be used: {e}"))?;
         desktop.pause_in(self.settings.paused_apps.clone());
-        let result = desktop.set_hotkey(self.settings.hotkey);
+        let result = desktop.set_hotkey(hotkey);
         self.desktop = Some(desktop);
         result.map_err(|e| format!("Choose another hotkey: {e}."))
     }

@@ -6,6 +6,7 @@ use crate::page::{self, Page};
 use crate::{cleanup, system};
 use iced::{Size, Task, window};
 use std::{io, thread};
+use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::shell::{self, ShellError};
 use winfinite_platform::window::set_app_icon;
 use winfinite_theme::resolve;
@@ -92,7 +93,8 @@ impl App {
                     self.searcher
                         .set_backend(system::backend(self.settings.backend));
                 }
-                let is_other = self.theme_id() != theme;
+                let now = self.theme_id();
+                let is_other = now != theme && now != self.page.draft.id;
                 if effect == Effect::ThemeSaved || is_other {
                     self.load_theme();
                 }
@@ -137,10 +139,10 @@ impl App {
         Task::none()
     }
 
-    fn set_hotkey(&mut self, hotkey: winfinite_platform::hotkey::Hotkey) {
+    fn set_hotkey(&mut self, hotkey: Hotkey) {
         let result = match &self.desktop {
             Some(desktop) => desktop.set_hotkey(hotkey).map_err(|e| e.to_string()),
-            None => self.start_desktop(),
+            None => self.start_desktop(hotkey),
         };
         match result {
             Ok(()) => {

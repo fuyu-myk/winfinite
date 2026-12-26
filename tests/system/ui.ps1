@@ -21,6 +21,10 @@ public static class Desk {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     public struct Rect { public int Left, Top, Right, Bottom; }
 
     static Desk() { SetProcessDPIAware(); }
@@ -82,6 +86,13 @@ public static class Desk {
         while (watch.ElapsedMilliseconds < 5000)
             if (GetPixel(Screen, place.Left + 6, place.Top + below) != before) return watch.Elapsed.TotalMilliseconds;
         return -1;
+    }
+    public static bool TakeHotkey() { return RegisterHotKey(IntPtr.Zero, 1, 1, 0x20); }
+    public static bool FreeHotkey() { return UnregisterHotKey(IntPtr.Zero, 1); }
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
     public static int Height(IntPtr window) { var rect = Place(window); return rect.Bottom - rect.Top; }
     public static void Press(params byte[] keys) {
@@ -261,6 +272,20 @@ Send-Text '%{F4}'
 Check 'closing the settings keeps the launcher' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -eq [IntPtr]::Zero })
 Check 'and the hotkey still works' ((Show-Launcher $window) -ge 0)
 Stop-Process $ui
+
+Write-Host '--- a hotkey that is taken'
+Check 'this script takes the hotkey' ([Desk]::TakeHotkey())
+$ui = Start-Launcher 'midnight'
+$window = [Desk]::Find($ui.Id, 'WinFinite')
+Check 'the settings open' (Wait-Until 10 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero })
+Save-Picture 'taken hotkey'
+Check 'the hotkey is given up' ([Desk]::FreeHotkey())
+# Puts another window in front.
+[Desk]::Click(5, 5)
+Start-Sleep 1
+Check 'the launcher uses it now' ((Show-Launcher $window) -ge 0)
+Stop-Process $ui
+$ui.WaitForExit()
 
 Write-Host '--- pictures'
 foreach ($theme in 'midnight', 'daylight', 'slate', 'paper', 'terminal') {

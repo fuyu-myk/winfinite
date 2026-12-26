@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +7,7 @@ use winfinite_core::{
     BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend, SearchRequest, Sort,
     parse,
 };
-use winfinite_index::walk::ByPath;
+use winfinite_index::walk::{ByPath, Folders, Listed};
 use winfinite_index::{FileId, FileRecord, FolderRef, Lookup, Visibility};
 use winfinite_ipc::protocol::{Failure, Reply, Request};
 use winfinite_ntfs::ROOT;
@@ -17,8 +16,6 @@ use winfinite_ntfs::record::MftRecord;
 use winfinite_ntfs::tracker::{Journal, NtfsVolume, VolumeError};
 use winfinite_ntfs::usn::{REASON_FILE_CREATE, UsnRecord};
 use winfinite_service::{Board, Log, Source, Stop, VolumeWorker, answer};
-
-static SERIAL: AtomicU32 = AtomicU32::new(7);
 
 #[derive(Default)]
 struct Disk {
@@ -31,10 +28,12 @@ struct Disk {
     /// Can't be continued from, although it is within the journal.
     bad_usn: Option<i64>,
     broken: bool,
-    /// Reading the journal waits while this is set.
+    /// Reading the journal or a folder waits while this is set.
     is_slow: bool,
     /// Somebody writes another file whenever the journal is read.
     is_restless: bool,
+    /// Of the drive that is listed.
+    serial: u32,
 }
 
 /// A volume whose journal position is the number of records written.
@@ -44,6 +43,12 @@ struct FakeVolume(Arc<Mutex<Disk>>);
 impl FakeVolume {
     fn disk(&self) -> MutexGuard<'_, Disk> {
         self.0.lock().unwrap()
+    }
+
+    fn wait(&self) {
+        while self.disk().is_slow {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn create(&self, record: u32, name: &str) {
@@ -109,9 +114,7 @@ impl NtfsVolume for FakeVolume {
     }
 
     fn read_journal(&self, id: u64, from: i64) -> Result<(i64, Vec<UsnRecord>), VolumeError> {
-        while self.disk().is_slow {
-            thread::sleep(Duration::from_millis(1));
-        }
+        self.wait();
         let mut disk = self.disk();
         if id != disk.journal_id || from < disk.first_usn || disk.bad_usn == Some(from) {
             return Err(VolumeError::JournalGap);
@@ -125,6 +128,20 @@ impl NtfsVolume for FakeVolume {
     }
 }
 
+/// Lists real folders as slowly as the volume.
+struct SlowFolders(FakeVolume, ByPath);
+
+impl Folders for SlowFolders {
+    fn root(&self) -> FileId {
+        self.1.root()
+    }
+
+    fn list(&self, folder: FileId, path: &Path) -> std::io::Result<Vec<Listed>> {
+        self.0.wait();
+        self.1.list(folder, path)
+    }
+}
+
 struct Running {
     board: Arc<Board>,
     stop: Arc<Stop>,
@@ -135,7 +152,7 @@ impl Running {
     fn start(volume: &FakeVolume, root: &str, folder: &Path) -> Running {
         let board = Arc::new(Board::new());
         let stop = Arc::new(Stop::new());
-        let volume = volume.clone();
+        let [volume, listed] = [volume.clone(), volume.clone()];
         let worker = VolumeWorker {
             root: root.to_owned(),
             source: Source::Journal,
@@ -146,12 +163,12 @@ impl Running {
                 }
                 Ok(volume.clone())
             },
-            list: || {
+            list: move || {
                 let lookup = Lookup::Path {
-                    serial: SERIAL.load(Ordering::Relaxed),
+                    serial: listed.disk().serial,
                     has_ids: false,
                 };
-                Ok((lookup, ByPath::default()))
+                Ok((lookup, SlowFolders(listed.clone(), ByPath::default())))
             },
             poll_every: Duration::from_millis(1),
             board: Arc::clone(&board),
@@ -313,13 +330,32 @@ fn a_saved_listing_is_only_used_for_the_same_drive() {
     eventually("walk finishes", || !running.found("walked").is_empty());
     running.finish();
 
-    std::fs::remove_file(first.path().join("walked.txt")).unwrap();
-    SERIAL.store(8, Ordering::Relaxed);
-    let running = Running::start(&volume, &root, folder.path());
-    eventually("walk finishes", || {
-        assert_eq!(running.found("walked"), [""; 0]);
-        running.board.catalog().status() == BackendStatus::Ready
-    });
+    volume.disk().is_slow = true;
+    for (serial, found) in [(0, 1), (8, 0)] {
+        volume.disk().serial = serial;
+        let running = Running::start(&volume, &root, folder.path());
+        eventually("listing starts", || match found {
+            0 => running.board.catalog().status() == BackendStatus::Indexing { percent: None },
+            _ => running.board.catalog().status() == BackendStatus::CatchingUp,
+        });
+        assert_eq!(running.found("walked").len(), found);
+        running.stop.set();
+        volume.disk().is_slow = false;
+        running.finish();
+        volume.disk().is_slow = true;
+    }
+}
+
+#[test]
+fn a_drive_that_has_to_be_scanned_again_is_not_called_ready() {
+    let folder = tempfile::tempdir().unwrap();
+    let volume = FakeVolume::default();
+    volume.create(120, "file.txt");
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("scan finishes", || !running.found("file").is_empty());
+    volume.disk().journal_id = 1;
+    eventually("the gap is noticed", || running.found("file").is_empty());
+    assert_ne!(running.board.catalog().status(), BackendStatus::Ready);
     running.finish();
 }
 

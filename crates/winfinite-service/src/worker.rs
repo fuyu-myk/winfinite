@@ -65,6 +65,7 @@ where
                 Ok(()) | Err(VolumeError::Cancelled) => {}
                 Err(VolumeError::JournalGap) => {
                     self.note("the change journal moved on, scanning again");
+                    self.set(VolumeStatus::Loading);
                     self.board.catalog().remove(&self.root);
                     self.forget_snapshot();
                     stop.wait(RESCAN_AFTER);
