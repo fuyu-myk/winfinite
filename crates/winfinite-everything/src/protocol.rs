@@ -67,7 +67,9 @@ pub fn decode_reply(bytes: &[u8]) -> Result<Reply, MalformedReply> {
         .and_then(|rest| rest.get(..count.checked_mul(ITEM_LEN)?))
         .ok_or(MalformedReply)?;
     let hits = items
-        .chunks_exact(ITEM_LEN)
+        .as_chunks::<ITEM_LEN>()
+        .0
+        .iter()
         .map(|item| {
             let is_dir = u32_at(item, 0)? & ITEM_IS_FOLDER != 0;
             decode_item(bytes, u32_at(item, 4)? as usize, flags, is_dir)
@@ -91,8 +93,10 @@ fn decode_item(
     let units: Vec<u16> = bytes
         .get(start..end)
         .ok_or(MalformedReply)?
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let mut next = end + 2;
     let mut field = |flag| {

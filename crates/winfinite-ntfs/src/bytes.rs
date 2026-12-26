@@ -37,8 +37,10 @@ impl Bytes for [u8] {
 
 pub(crate) fn utf16_to_wtf8(bytes: &[u8]) -> Vec<u8> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let mut name = Vec::with_capacity(units.len());
     winfinite_core::wtf8::encode_wide(&units, &mut name);
