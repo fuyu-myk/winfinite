@@ -37,7 +37,7 @@ Only names are searched, never the contents of files.
 
 ## Themes
 
-![The theme editor](docs/images/themes.png)
+![The same search in the themes Daylight, Slate, Paper and Terminal](docs/images/themes.png)
 
 A theme is one TOML file with a surface (acrylic, mica, transparent or flat), colours, corners, text and layout. Change it on the settings page with a live preview, or save the file while the launcher is open. Themes live in `%LOCALAPPDATA%\WinFinite\themes`. Colours and opacity are adjusted where text would be hard to read.
 
