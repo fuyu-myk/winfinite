@@ -88,7 +88,7 @@ fn finds_every_file_with_its_size_and_date() {
     );
 
     let mut checked = 0;
-    for (path, file) in index.paths(b'/').zip(index.file_records()) {
+    for (path, file) in index.entries(b'/') {
         let listed = &listing[std::str::from_utf8(&path).unwrap()];
         let metadata = file.metadata.unwrap();
         assert_eq!(file.is_dir, listed.kind == "d");

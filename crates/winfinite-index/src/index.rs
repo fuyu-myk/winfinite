@@ -227,7 +227,12 @@ impl Index {
             + 8 * self.size.capacity()
     }
 
-    /// Paths of all reachable entries relative to the root, as WTF-8 joined by `separator`.
+    /// All reachable entries with their path relative to the root, as WTF-8 joined by `separator`.
+    pub fn entries(&self, separator: u8) -> impl Iterator<Item = (Vec<u8>, FileRecord)> {
+        self.live_entries()
+            .filter_map(move |e| Some((self.relative_path(e, separator)?, self.file_record(e))))
+    }
+
     pub fn paths(&self, separator: u8) -> impl Iterator<Item = Vec<u8>> {
         self.live_entries()
             .filter_map(move |entry| self.relative_path(entry, separator))

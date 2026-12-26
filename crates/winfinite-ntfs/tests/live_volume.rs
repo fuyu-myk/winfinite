@@ -16,9 +16,8 @@ type Listing = BTreeMap<String, (bool, Option<Metadata>)>;
 
 fn listing(index: &Index) -> Listing {
     index
-        .file_records()
-        .zip(index.paths(b'\\'))
-        .map(|(file, path)| {
+        .entries(b'\\')
+        .map(|(path, file)| {
             let path = String::from_utf8_lossy(&path).into_owned();
             (path, (file.is_dir, file.metadata.filter(|_| !file.is_dir)))
         })
