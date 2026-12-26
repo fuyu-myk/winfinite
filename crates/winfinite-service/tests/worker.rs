@@ -33,6 +33,8 @@ struct Disk {
     broken: bool,
     /// Reading the journal waits while this is set.
     is_slow: bool,
+    /// Somebody writes another file whenever the journal is read.
+    is_restless: bool,
 }
 
 /// A volume whose journal position is the number of records written.
@@ -110,11 +112,15 @@ impl NtfsVolume for FakeVolume {
         while self.disk().is_slow {
             thread::sleep(Duration::from_millis(1));
         }
-        let disk = self.disk();
+        let mut disk = self.disk();
         if id != disk.journal_id || from < disk.first_usn || disk.bad_usn == Some(from) {
             return Err(VolumeError::JournalGap);
         }
         let batch: Vec<_> = disk.journal.iter().skip(from as usize).cloned().collect();
+        if disk.is_restless {
+            let next = disk.journal[0].clone();
+            disk.journal.push(next);
+        }
         Ok((from + batch.len() as i64, batch))
     }
 }
@@ -140,7 +146,7 @@ impl Running {
                 }
                 Ok(volume.clone())
             },
-            list: |_| {
+            list: || {
                 let lookup = Lookup::Path {
                     serial: SERIAL.load(Ordering::Relaxed),
                     has_ids: false,
@@ -244,6 +250,17 @@ fn a_saved_index_is_not_searched_before_it_caught_up() {
     assert_eq!(running.found("moved"), [""; 0]);
     volume.disk().is_slow = false;
     eventually("caught up", || !running.found("moved").is_empty());
+    running.finish();
+}
+
+#[test]
+fn a_journal_that_never_rests_does_not_keep_files_from_being_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let volume = FakeVolume::default();
+    volume.create(120, "file.txt");
+    volume.disk().is_restless = true;
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("files are found", || !running.found("file").is_empty());
     running.finish();
 }
 

@@ -1,7 +1,6 @@
 //! Opens and lists folders in ways that nobody can redirect.
 #![allow(unsafe_code)]
 
-use crate::worker::Source;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -29,6 +28,7 @@ use windows::core::PWSTR;
 use winfinite_index::walk::{Folders, Listed, MadeUpIds};
 use winfinite_index::{FileId, Lookup};
 use winfinite_ntfs::listing::{Layout, entries};
+use winfinite_ntfs::tracker::VolumeError;
 use winfinite_ntfs::{ROOT, file_id};
 
 const BUFFER: usize = 64 * 1024;
@@ -49,6 +49,16 @@ pub fn serial_number(file: &File) -> io::Result<u32> {
         GetVolumeInformationByHandleW(handle, None, Some(&raw mut serial), None, None, None)
     }?;
     Ok(serial)
+}
+
+/// For example `NTFS`.
+fn file_system(file: &File) -> io::Result<String> {
+    let mut name = [0; 32];
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: the handle is open and the output is writable.
+    unsafe { GetVolumeInformationByHandleW(handle, None, None, None, None, Some(&mut name)) }?;
+    let len = name.iter().position(|&unit| unit == 0);
+    Ok(String::from_utf16_lossy(&name[..len.unwrap_or(name.len())]))
 }
 
 /// Opens a folder by id, wherever it is now.
@@ -128,9 +138,19 @@ pub struct DriveFolders {
 }
 
 impl DriveFolders {
-    pub fn open(path: &str, source: Source) -> io::Result<(Lookup, DriveFolders)> {
+    /// Going by path is only safe on file systems without permissions, where nothing is private.
+    /// Others, such as ReFS, need ids that don't fit here.
+    pub fn open(path: &str) -> Result<(Lookup, DriveFolders), VolumeError> {
         let root = open_root(path)?;
-        let has_ids = source == Source::Journal;
+        let has_ids = match file_system(&root)?.as_str() {
+            "NTFS" => true,
+            "FAT" | "FAT32" | "exFAT" => false,
+            other => return Err(VolumeError::FileSystem(other.to_owned())),
+        };
+        Ok(DriveFolders::new(root, path, has_ids)?)
+    }
+
+    pub(super) fn new(root: File, path: &str, has_ids: bool) -> io::Result<(Lookup, DriveFolders)> {
         let lookup = Lookup::Path {
             serial: serial_number(&root)?,
             has_ids,

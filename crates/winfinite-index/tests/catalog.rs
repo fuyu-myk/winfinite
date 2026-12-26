@@ -1,7 +1,8 @@
 use jiff::Zoned;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 use winfinite_core::query::{Filter, Term};
 use winfinite_core::{
     BackendError, BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend,
@@ -95,6 +96,111 @@ fn search_as(catalog: &Catalog, view: &mut Only, text: &str, limit: usize) -> (V
         .map(|hit| hit.path.to_str().unwrap().to_owned())
         .collect();
     (paths, response.truncated)
+}
+
+/// Takes longer than the search may for everything but the first folder.
+struct Slow {
+    deadline: Instant,
+    asked: usize,
+}
+
+impl Visibility for Slow {
+    fn may_list(&mut self, _: &FolderRef<'_>) -> bool {
+        self.asked += 1;
+        if self.asked > 1 {
+            thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
+        }
+        true
+    }
+}
+
+#[test]
+fn running_out_of_time_keeps_what_was_found() {
+    let mut index = Index::new(ROOT);
+    let folder = file(30, ROOT, "folder", true);
+    for item in [
+        &folder,
+        &file(31, ROOT, "note", false),
+        &file(32, folder.id, "my other notebook", false),
+        &file(33, folder.id, "my third notebook", false),
+    ] {
+        index.upsert(item).unwrap();
+    }
+    let catalog = Catalog::new();
+    catalog.insert(Arc::new(Volume::new("C:\\", index)));
+    let cancel = CancelToken::new();
+    let search = |text: &str, wait: Duration| {
+        let deadline = Instant::now() + wait;
+        let limits = SearchLimits {
+            cancel: &cancel,
+            deadline: Some(deadline),
+        };
+        let mut view = Slow { deadline, asked: 0 };
+        catalog.search_visible(&request(text, 10), limits, &mut view)
+    };
+    let response = search("note", Duration::from_secs(1)).unwrap();
+    assert!(response.truncated);
+    assert_eq!(response.hits[0].path, PathBuf::from("C:\\note"));
+    assert!(response.hits.len() < 3);
+    let nothing = search("note", Duration::ZERO);
+    assert!(matches!(nothing, Err(BackendError::TimedOut)));
+}
+
+/// Adds a better match while the first page is checked.
+struct Growing<'a>(&'a Volume, bool);
+
+impl Visibility for Growing<'_> {
+    fn may_list(&mut self, folder: &FolderRef<'_>) -> bool {
+        let Growing(volume, has_grown) = self;
+        if !std::mem::replace(has_grown, true) {
+            let better = file(9000, ROOT, "secret", false);
+            volume.apply(vec![Change::Upsert(better)]).unwrap();
+        }
+        !folder.path.to_str().unwrap().ends_with("alice")
+    }
+}
+
+#[test]
+fn files_that_appear_during_a_search_are_not_listed_twice() {
+    let mut index = Index::new(ROOT);
+    let alice = file(30, ROOT, "alice", true);
+    index.upsert(&alice).unwrap();
+    index.upsert(&file(31, ROOT, "secret a", false)).unwrap();
+    for i in 0..600 {
+        let name = format!("secret {i:03}");
+        index
+            .upsert(&file(100 + i, alice.id, &name, false))
+            .unwrap();
+    }
+    index.upsert(&file(32, ROOT, "secret z", false)).unwrap();
+    let volume = Arc::new(Volume::new("C:\\", index));
+    let catalog = Catalog::new();
+    catalog.insert(Arc::clone(&volume));
+    let cancel = CancelToken::new();
+    let limits = SearchLimits {
+        cancel: &cancel,
+        deadline: None,
+    };
+    let mut view = Growing(&volume, false);
+    let found = catalog.search_visible(&request("secret", 10), limits, &mut view);
+    let hits = found.unwrap().hits;
+    let mut paths: Vec<_> = hits.iter().map(|hit| hit.path.to_str().unwrap()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["C:\\secret", "C:\\secret a", "C:\\secret z"]);
+}
+
+#[test]
+fn paths_that_no_system_could_open_are_left_out() {
+    let mut index = Index::new(ROOT);
+    let name = "x".repeat(255);
+    let mut parent = ROOT;
+    for record in 30..200 {
+        let folder = file(record, parent, &name, true);
+        index.upsert(&folder).unwrap();
+        parent = folder.id;
+    }
+    let longest = index.paths(b'\\').map(|path| path.len()).max();
+    assert_eq!(longest, Some(128 * 256 - 1));
 }
 
 #[test]

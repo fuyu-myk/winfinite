@@ -195,10 +195,13 @@ impl Catalog {
         let mut found = results.best(Pass::Exact, wanted)?;
         // Only visible matches count, or the switch would tell that there are hidden ones.
         if found.len() < FUZZY_BELOW.min(request.limit) && plan.has_text() {
-            found.extend(results.best(Pass::Fuzzy, wanted)?);
+            match results.best(Pass::Fuzzy, wanted) {
+                Err(BackendError::TimedOut) if !found.is_empty() => results.is_cut_short = true,
+                more => found.extend(more?),
+            }
             results.sort(&mut found);
         }
-        response.truncated = found.len() > request.limit;
+        response.truncated = results.is_cut_short || found.len() > request.limit;
         found.truncate(request.limit);
         response.hits = found.into_iter().filter_map(to_hit).collect();
         Ok(response)

@@ -10,6 +10,8 @@ use winfinite_index::{Change, FileRecord, Index, IndexError, JournalPosition};
 pub enum VolumeError {
     #[error("the volume can't be read")]
     Io(#[from] io::Error),
+    #[error("the file system {0} isn't supported")]
+    FileSystem(String),
     #[error("the volume has no change journal")]
     NoJournal,
     #[error("the change journal no longer covers the needed period")]

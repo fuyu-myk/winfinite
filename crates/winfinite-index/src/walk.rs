@@ -2,7 +2,7 @@
 
 use crate::index::{FileId, FileRecord, Index, IndexError, Metadata};
 use rayon::prelude::*;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::UNIX_EPOCH;
 use std::{fs, io};
@@ -71,17 +71,20 @@ pub fn walk_folders(
     let top = top.map_err(WalkError::Unreadable)?;
     let mut index = Index::new(folders.root());
     let mut level = Vec::new();
-    add(&mut index, folders.root(), root, top, &mut level)?;
+    add(&mut index, folders.root(), top, &mut level)?;
     while !level.is_empty() {
         let mut below = Vec::new();
         for batch in level.chunks(1024) {
             if cancel.is_cancelled() {
                 return Err(WalkError::Cancelled);
             }
-            let list = |(id, path): &(FileId, PathBuf)| folders.list(*id, path);
+            let list = |&id: &FileId| {
+                let path = root.join(path_below(&index, id)?);
+                folders.list(id, &path).ok()
+            };
             let listings: Vec<_> = batch.par_iter().map(list).collect();
-            for ((id, path), items) in batch.iter().zip(listings) {
-                add(&mut index, *id, path, items.unwrap_or_default(), &mut below)?;
+            for (&id, items) in batch.iter().zip(listings) {
+                add(&mut index, id, items.unwrap_or_default(), &mut below)?;
             }
         }
         level = below;
@@ -90,21 +93,23 @@ pub fn walk_folders(
     Ok(index)
 }
 
+/// Only made for the folders being listed, because all of them could take a lot of memory.
+fn path_below(index: &Index, folder: FileId) -> Option<PathBuf> {
+    let separator = u8::try_from(MAIN_SEPARATOR).ok()?;
+    let path = index.relative_path(index.find(folder)?, separator)?;
+    wtf8::to_path(&path).ok()
+}
+
 fn add(
     index: &mut Index,
     parent: FileId,
-    path: &Path,
     items: Vec<Listed>,
-    below: &mut Vec<(FileId, PathBuf)>,
+    below: &mut Vec<FileId>,
 ) -> Result<(), IndexError> {
     for item in items {
         // Someone who keeps moving a folder ahead of the walk can't keep it going for ever.
-        let is_new = !index.contains(item.id);
-        if item.is_dir
-            && is_new
-            && let Ok(name) = wtf8::to_path(&item.name)
-        {
-            below.push((item.id, path.join(name)));
+        if item.is_dir && !index.contains(item.id) {
+            below.push(item.id);
         }
         index.upsert(&FileRecord {
             id: item.id,

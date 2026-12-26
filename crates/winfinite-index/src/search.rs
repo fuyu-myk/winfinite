@@ -15,7 +15,7 @@ use winfinite_core::{BackendError, CancelToken, Kind, Sort, fold};
 const CHUNK: usize = 32 * 1024;
 const MAX_FOLDER_FILTERS: usize = 32;
 const MAX_FOLDER_DEPTH: usize = 1024;
-const MAX_USER_FOLDERS: usize = 64;
+const MAX_USER_FOLDERS: usize = 512;
 
 /// A query prepared once and run against every volume.
 pub struct SearchPlan<'a> {

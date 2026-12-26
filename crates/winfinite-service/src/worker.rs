@@ -47,7 +47,7 @@ where
     V: NtfsVolume,
     F: Folders,
     O: Fn() -> Result<V, VolumeError>,
-    L: Fn(Source) -> io::Result<(Lookup, F)>,
+    L: Fn() -> Result<(Lookup, F), VolumeError>,
 {
     pub fn run(&self, stop: &Stop) {
         while !stop.is_set() {
@@ -163,13 +163,19 @@ where
         }
     }
 
+    /// Applies what is in the journal by now. Files may be written faster than this reads, so
+    /// newer changes wait for the next time.
     fn catch_up(&self, session: &mut Session<V>, stop: &Stop) -> Result<bool, VolumeError> {
+        let end = session.tracker.volume().journal()?.next_usn;
         let mut changed = false;
         while !stop.is_set()
             && let Some(changes) = session.tracker.poll()?
         {
             session.volume.apply(changes)?;
             changed = true;
+            if session.tracker.position().next_usn >= end {
+                break;
+            }
         }
         Ok(changed)
     }
@@ -216,7 +222,7 @@ where
         let mut known = None;
         loop {
             let started = Instant::now();
-            let (lookup, folders) = (self.list)(self.source)?;
+            let (lookup, folders) = (self.list)()?;
             if known != Some(lookup) {
                 self.show_saved_listing(lookup, folders.root());
             }

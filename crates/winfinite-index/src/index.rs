@@ -51,6 +51,8 @@ pub(crate) const MAX_RECORD: u32 = 1 << 28;
 /// Folding can at most triple a name.
 pub(crate) const MAX_FOLDED_GROWTH: usize = 3;
 const MAX_DEPTH: usize = 1024;
+/// In bytes. Windows can't open much longer paths, and somebody could make many to use up memory.
+const MAX_PATH: usize = 32 * 1024;
 const MIN_DELETED_TO_COMPACT: usize = 20_000;
 
 /// Names and metadata of every entry on one volume.
@@ -260,15 +262,20 @@ impl Index {
     pub(crate) fn relative_path(&self, entry: usize, separator: u8) -> Option<Vec<u8>> {
         let mut chain = vec![entry];
         let mut current = entry;
+        let mut len = self.name(entry).len();
         loop {
             match self.parent_entry(current) {
                 Parent::Root => break,
-                Parent::Entry(parent) if chain.len() < MAX_DEPTH => {
+                Parent::Entry(parent) if chain.len() < MAX_DEPTH && len < MAX_PATH => {
+                    len += 1 + self.name(parent).len();
                     chain.push(parent);
                     current = parent;
                 }
                 Parent::Entry(_) | Parent::Missing => return None,
             }
+        }
+        if len >= MAX_PATH {
+            return None;
         }
         let names: Vec<&[u8]> = chain.iter().rev().map(|&e| self.name(e)).collect();
         Some(names.join(&separator))

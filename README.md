@@ -80,7 +80,7 @@ WinFinite never connects to the internet. The index stays in `%ProgramData%\WinF
 
 ## Known limits
 
-- Fixed NTFS drives only, unless you add others. Drives without a change journal are listed every 10 minutes, so changes on them appear late. That goes for FAT, exFAT and many second drives.
+- Fixed NTFS drives only, unless you add others. Drives without a change journal are listed every 10 minutes, so changes on them appear late. That goes for FAT, exFAT and many second drives. ReFS drives (such as a Dev Drive) aren't supported.
 - A file with several hard links is listed under one of its names.
 - A USB drive that you add can't be ejected while the service runs.
 - Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.

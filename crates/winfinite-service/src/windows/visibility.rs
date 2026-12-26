@@ -106,7 +106,6 @@ fn can_list(root: &File, folder: &FolderRef<'_>) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::windows::folders::DriveFolders;
-    use crate::worker::Source;
     use std::fs;
     use std::path::Path;
     use std::process::Command;
@@ -139,6 +138,10 @@ mod tests {
 
         fn serial(&self) -> u32 {
             serial_number(&open_root(&self.root).unwrap()).unwrap()
+        }
+
+        fn folders(&self, has_ids: bool) -> (Lookup, DriveFolders) {
+            DriveFolders::new(open_root(&self.root).unwrap(), &self.root, has_ids).unwrap()
         }
 
         fn link(&self, link: &str, target: &str) {
@@ -234,14 +237,14 @@ mod tests {
             fs::write(fixture.path(&name), b"hello").unwrap();
         }
         let root = Path::new(&fixture.root);
-        let (_, folders) = DriveFolders::open(&fixture.root, Source::Walk).unwrap();
+        let (_, folders) = fixture.folders(false);
         let index = walk_folders(root, &folders, &CancelToken::new()).unwrap();
         let names = names(&index);
         assert_eq!(names.len(), 2004);
         assert_eq!(names[2], r"a\b\file with a long name 0000.txt");
 
         // By id the root is that of the real drive, so only one folder is listed.
-        let (_, folders) = DriveFolders::open(&fixture.root, Source::Journal).unwrap();
+        let (_, folders) = fixture.folders(true);
         let listed = folders
             .list(fixture.id(r"a\b"), Path::new("ignored"))
             .unwrap();
@@ -260,8 +263,8 @@ mod tests {
         fs::create_dir(fixture.path("mine")).unwrap();
         fs::write(fixture.path(r"mine\own.txt"), b"x").unwrap();
         let found = fixture.id("mine");
-        for source in [Source::Journal, Source::Walk] {
-            let (_, folders) = DriveFolders::open(&fixture.root, source).unwrap();
+        for has_ids in [true, false] {
+            let (_, folders) = fixture.folders(has_ids);
             let list = || {
                 let listed = folders.list(found, &fixture.path("mine"));
                 let names = listed.unwrap_or_default().into_iter().map(|item| item.name);
@@ -273,7 +276,7 @@ mod tests {
             let through_link = list();
             assert!(!through_link.contains(&b"secret.txt".to_vec()));
             // By id it is still the same folder.
-            assert_eq!(through_link.is_empty(), source == Source::Walk);
+            assert_eq!(through_link.is_empty(), !has_ids);
             fs::remove_dir(fixture.path("mine")).unwrap();
             fs::rename(fixture.path("moved"), fixture.path("mine")).unwrap();
         }

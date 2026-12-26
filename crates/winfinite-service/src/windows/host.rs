@@ -219,7 +219,7 @@ impl Volumes<'_> {
             source,
             snapshot: self.folder.join(format!("{letter}.index")),
             open: move || Volume::open(&volume_root),
-            list: move |source| DriveFolders::open(&listed_root, source),
+            list: move || DriveFolders::open(&listed_root),
             poll_every: POLL_JOURNAL,
             board: Arc::clone(self.board),
             log: Arc::clone(self.log),

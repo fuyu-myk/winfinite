@@ -41,6 +41,8 @@ pub(crate) struct Results<'a> {
     limits: SearchLimits<'a>,
     visibility: &'a mut dyn Visibility,
     folders: Vec<Folders>,
+    /// The time was up before everything was looked at.
+    pub is_cut_short: bool,
 }
 
 impl<'a> Results<'a> {
@@ -56,6 +58,7 @@ impl<'a> Results<'a> {
             limits,
             visibility,
             folders: volumes.iter().map(|_| Folders::default()).collect(),
+            is_cut_short: false,
         }
     }
 
@@ -84,23 +87,53 @@ impl<'a> Results<'a> {
     }
 
     /// Up to `wanted` visible matches, best first. Everything below a folder that turns out to be
-    /// hidden is left out of the next scan, so each round gets further than the one before.
+    /// hidden is left out of the next scan, so each round gets further than the one before. When
+    /// the time is up, whatever was found has to do.
     pub fn best(&mut self, pass: Pass, wanted: usize) -> Result<Vec<Match>, BackendError> {
         let mut page = FIRST_PAGE.max(wanted);
+        let mut best = Vec::new();
         loop {
-            let (matches, is_all) = self.find(pass, page)?;
-            let mut visible = Vec::new();
-            for found in matches {
-                self.limits.check()?;
-                if visible.len() < wanted && self.is_visible(&found.place) {
-                    visible.push(found);
+            match self.round(pass, page, wanted, &mut best) {
+                Ok(true) => return Ok(best),
+                Ok(false) => page = page.max(LARGEST_PAGE.min(page * 2)),
+                Err(BackendError::TimedOut) if !best.is_empty() => {
+                    self.is_cut_short = true;
+                    return Ok(best);
                 }
+                Err(error) => return Err(error),
             }
-            if is_all || visible.len() == wanted {
-                return Ok(visible);
-            }
-            page = page.max(LARGEST_PAGE.min(page * 2));
         }
+    }
+
+    /// Looks at one page of matches and returns whether that was enough. A page that wasn't finished
+    /// only counts if it still has more than the one before.
+    fn round(
+        &mut self,
+        pass: Pass,
+        page: usize,
+        wanted: usize,
+        best: &mut Vec<Match>,
+    ) -> Result<bool, BackendError> {
+        let (matches, is_all) = self.find(pass, page)?;
+        let mut visible = Vec::new();
+        let mut result = Ok(is_all);
+        for found in matches {
+            if let Err(error) = self.limits.check() {
+                result = Err(error);
+                break;
+            }
+            if self.is_visible(&found.place) {
+                visible.push(found);
+            }
+            if visible.len() == wanted {
+                result = Ok(true);
+                break;
+            }
+        }
+        if result.is_ok() || visible.len() > best.len() {
+            *best = visible;
+        }
+        result
     }
 
     /// The best `page` matches, and whether there are no others.

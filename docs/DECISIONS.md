@@ -60,7 +60,10 @@ each person.
 | --- | --- | --- |
 | NTFS with a change journal | File table | File id |
 | NTFS without one | File id | Path, and the folder there must have the id that was listed |
-| Others | Path | Path |
+| FAT, FAT32 and exFAT | Path | Path |
+
+FAT and exFAT have no permissions, so nothing on them is private. Every other file system is
+refused. ReFS has permissions, but its file ids are longer than the index can hold.
 
 Listing by id means that swapping a folder for a link while the service works shows nothing new.
 An index that was saved earlier is only searched after it caught up with the journal.
