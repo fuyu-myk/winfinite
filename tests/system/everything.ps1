@@ -66,8 +66,10 @@ $queries = @(
     , @("wfx", "$([char]0x5831)$([char]0x544A)")
 )
 foreach ($query in $queries) {
-    $ours = (Search (@('--') + $query)) -split "`n" | Sort-Object
-    $theirs = (Search (@('--everything', '--') + $query)) -split "`n" | Sort-Object
+    # With few results the index also offers similar names, which Everything doesn't know.
+    $ours, $theirs = @('--'), @('--everything', '--') | ForEach-Object {
+        , @((Search ($_ + $query)) -split "`n" | Where-Object { $_ -match [regex]::Escape($Files) } | Sort-Object)
+    }
     $count = @($ours | Where-Object { $_ -match 'wfx' }).Count
     Check "$($query -join ' ') ($count files)" ("$ours" -eq "$theirs" -and $count -gt 0) "`nindex:      $ours`nEverything: $theirs"
 }

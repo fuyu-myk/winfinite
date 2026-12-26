@@ -12,7 +12,24 @@ permissions:
   contents: read
 
 jobs:
+  # Runs a program from someone else, so it gets a machine of its own.
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo install --locked cargo-about --version 0.9.3 --features cli
+      - run: cargo about generate --locked --fail --workspace installer/licences.hbs -o THIRD-PARTY.html
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licences
+          path: THIRD-PARTY.html
+          if-no-files-found: error
+          retention-days: 7
+
   package:
+    needs: licences
     runs-on: windows-2025
     timeout-minutes: 40
     outputs:
@@ -31,8 +48,10 @@ jobs:
         env:
           # Keeps the paths of the build machine out of the programs.
           RUSTFLAGS: -C target-feature=+crt-static --remap-path-prefix=${{ github.workspace }}=winfinite
-      - run: cargo install --locked cargo-about --version 0.9.3 --features cli
-      - run: cargo about generate --locked --fail --workspace installer/licences.hbs -o target/THIRD-PARTY.html
+      - uses: actions/download-artifact@v8
+        with:
+          name: licences
+          path: target
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DVersion=${{ steps.version.outputs.version }} installer\winfinite.iss'
       - name: Write checksums
         run: |

@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 thiserror.workspace = true
 winfinite-core.workspace = true
 
@@ -25,5 +26,4 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-jiff.workspace = true
 proptest.workspace = true

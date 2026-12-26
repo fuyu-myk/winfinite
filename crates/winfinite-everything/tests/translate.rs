@@ -1,4 +1,5 @@
 use jiff::Zoned;
+use jiff::tz::{TimeZone, offset};
 use std::path::PathBuf;
 use winfinite_core::{KnownFolder, ParseContext, Query, parse};
 use winfinite_everything::translate::{translate, translate_prefix};
@@ -14,7 +15,7 @@ fn query(source: &str) -> Query {
 }
 
 fn translated(source: &str) -> String {
-    translate(&query(source)).unwrap()
+    translate(&query(source), &TimeZone::UTC).unwrap()
 }
 
 #[test]
@@ -33,7 +34,10 @@ fn text_is_always_quoted() {
         fold_kana: true,
         ..query("さくら")
     };
-    assert_eq!(translate(&kana).as_deref(), Some(r#"<"さくら"|"サクラ">"#));
+    assert_eq!(
+        translate(&kana, &TimeZone::UTC).as_deref(),
+        Some(r#"<"さくら"|"サクラ">"#)
+    );
 }
 
 #[test]
@@ -47,7 +51,7 @@ fn everything_syntax_in_user_text_is_never_passed_on() {
         r"\windows",
         "a\"b",
     ] {
-        assert_eq!(translate(&query(source)), None, "{source}");
+        assert_eq!(translate(&query(source), &TimeZone::UTC), None, "{source}");
     }
     assert_eq!(translated("report -a|b"), r#""report""#);
 }
@@ -70,7 +74,11 @@ fn filters() {
     assert_eq!(translated("-size:>=1kb"), "<folder:|!size:>=1024>");
     assert_eq!(
         translated("modified:1970-01-01"),
-        "<dm:>=116444736000000000 dm:<116445600000000000>"
+        "<dm:>=1970-01-01T00:00:00 dm:<1970-01-02T00:00:00>"
+    );
+    assert_eq!(
+        translate(&query("modified:1970-01-01"), &offset(9).to_time_zone()).unwrap(),
+        "<dm:>=1970-01-01T09:00:00 dm:<1970-01-02T09:00:00>"
     );
     assert!(translated("kind:archive,folder").ends_with("|folder:>"));
 }
@@ -78,8 +86,8 @@ fn filters() {
 #[test]
 fn prefix_search_uses_the_first_included_word() {
     assert_eq!(
-        translate_prefix(&query("-draft report annual")).as_deref(),
+        translate_prefix(&query("-draft report annual"), &TimeZone::UTC).as_deref(),
         Some(r#"startwith:"report" !"draft" "report" "annual""#)
     );
-    assert_eq!(translate_prefix(&query("ext:pdf")), None);
+    assert_eq!(translate_prefix(&query("ext:pdf"), &TimeZone::UTC), None);
 }

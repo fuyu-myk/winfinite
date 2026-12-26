@@ -82,14 +82,23 @@ begin
       '"' + ExpandConstant('{app}\winfinite.exe') + '" service install', mbError, MB_OK, IDOK);
 end;
 
+// Undoing changes and deleting settings needs the rights of the person they belong to, not those of
+// an administrator, so the program itself does it.
 function InitializeUninstall: Boolean;
 begin
+  Result := True;
+  if DirExists(ExpandConstant('{localappdata}\WinFinite')) then
+    Result := SuppressibleMsgBox('Your settings, themes and history will stay, and so will changes to Windows that you made in WinFinite.' + #13#10 + #13#10 +
+      'To remove them, choose No, open the settings of WinFinite and use the button at the end of the General tab.' + #13#10 + #13#10 +
+      'Uninstall now?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
   StopEverything;
-  Result := RunHidden('winfinite.exe', 'service uninstall');
-  if not Result then
-    Result := SuppressibleMsgBox('The index service could not be removed. Uninstall anyway?', mbError, MB_YESNO, IDNO) = IDYES;
-  if Result and (SuppressibleMsgBox('Remove your settings, themes and history too, and undo the changes to Windows that you made in WinFinite?',
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
-    if not RunHidden('winfinite-ui.exe', '--clean-up') then
-      SuppressibleMsgBox('Some of your settings could not be removed. They are in ' + ExpandConstant('{localappdata}\WinFinite'), mbError, MB_OK, IDOK);
+  if not RunHidden('winfinite.exe', 'service uninstall') then
+    SuppressibleMsgBox('The index service could not be removed. Run this in a terminal as administrator to remove it:' + #13#10 + #13#10 +
+      'sc.exe delete WinFiniteIndex', mbError, MB_OK, IDOK);
 end;

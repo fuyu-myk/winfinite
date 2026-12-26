@@ -1,16 +1,17 @@
 //! Turns a query into Everything's search syntax.
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::ops::RangeInclusive;
 use winfinite_core::fold::fold;
 use winfinite_core::query::{Filter, Query, SizeRange, Term, TimeRange};
-use winfinite_core::time::filetime_from_unix;
 
 /// Characters that never occur in a Windows file name. Without them, quoted text has no special
 /// meaning to Everything.
 const NOT_IN_NAMES: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
-/// `None` means that no file can match.
-pub fn translate(query: &Query) -> Option<String> {
+/// `None` means that no file can match. Everything reads dates in the time zone of this computer.
+pub fn translate(query: &Query, zone: &TimeZone) -> Option<String> {
     let mut parts = Vec::new();
     for node in &query.nodes {
         let part = match &node.term {
@@ -21,7 +22,7 @@ pub fn translate(query: &Query) -> Option<String> {
                 return None;
             }
             Term::Text { text, .. } => name_term(text, query.fold_kana),
-            Term::Filter(filter) => translate_filter(filter)?,
+            Term::Filter(filter) => translate_filter(filter, zone)?,
         };
         parts.push(match (&node.term, node.negated) {
             (_, false) => part,
@@ -35,9 +36,9 @@ pub fn translate(query: &Query) -> Option<String> {
 
 /// A narrower search for names that start with the first word, so that the best matches are found
 /// even when there are more results than Everything is asked for.
-pub fn translate_prefix(query: &Query) -> Option<String> {
+pub fn translate_prefix(query: &Query, zone: &TimeZone) -> Option<String> {
     let (first, _) = query.texts().find(|(_, negated)| !negated)?;
-    let all = translate(query)?;
+    let all = translate(query, zone)?;
     Some(format!("startwith:{} {all}", quote(first)))
 }
 
@@ -66,7 +67,7 @@ fn shift_kana(text: &str, from: RangeInclusive<char>, to: char) -> String {
         .collect()
 }
 
-fn translate_filter(filter: &Filter) -> Option<String> {
+fn translate_filter(filter: &Filter, zone: &TimeZone) -> Option<String> {
     Some(match filter {
         Filter::Ext(exts) => extensions(exts.iter().map(String::as_str))?,
         Filter::Kind(kinds) => {
@@ -83,7 +84,7 @@ fn translate_filter(filter: &Filter) -> Option<String> {
                 .map(|scope| format!("path:{}", quote(scope.path.trim_end_matches('\\')))),
         ),
         Filter::Size(ranges) => any_of(ranges.iter().map(size)),
-        Filter::Modified(ranges) => any_of(ranges.iter().map(modified)),
+        Filter::Modified(ranges) => any_of(ranges.iter().map(|range| modified(range, zone))),
     })
 }
 
@@ -107,10 +108,12 @@ fn size(range: &SizeRange) -> String {
     }
 }
 
-fn modified(range: &TimeRange) -> String {
-    let start = filetime_from_unix(range.start);
-    let end = filetime_from_unix(range.end);
-    format!("<dm:>={start} dm:<{end}>")
+fn modified(range: &TimeRange, zone: &TimeZone) -> String {
+    let date = |seconds: i64| {
+        let time = Timestamp::from_second(seconds.max(0)).unwrap_or(Timestamp::MAX);
+        time.to_zoned(zone.clone()).strftime("%Y-%m-%dT%H:%M:%S")
+    };
+    format!("<dm:>={} dm:<{}>", date(range.start), date(range.end))
 }
 
 fn any_of(parts: impl IntoIterator<Item = String>) -> String {
