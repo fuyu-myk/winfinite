@@ -1,0 +1,587 @@
+//! The hotkey, the tray icon and changes to system settings, handled on a thread of their own.
+
+use crate::hotkey::HotkeyError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopEvent {
+    /// The hotkey was pressed, the tray icon clicked or the program started again.
+    Show,
+    OpenSettings,
+    Quit,
+    /// The hotkey was free before but isn't any more.
+    HotkeyLost(HotkeyError),
+    /// Colours, contrast, animation or text size changed.
+    PreferencesChanged,
+}
+
+/// Whether the hotkey should stay away while this program is in front.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_paused_in(program: &str, paused_apps: &[String]) -> bool {
+    let plain = |name: &str| {
+        let name = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+        let name = name.to_lowercase();
+        name.strip_suffix(".exe")
+            .map_or(name.clone(), str::to_owned)
+    };
+    let program = plain(program);
+    !program.is_empty() && paused_apps.iter().any(|app| plain(app) == program)
+}
+
+pub use system::{Desktop, is_only_instance};
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod system {
+    use super::{DesktopEvent, is_paused_in};
+    use crate::hotkey::{Hotkey, HotkeyError, Key};
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::ffi::c_void;
+    use std::io;
+    use std::rc::Rc;
+    use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+    use std::thread;
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HANDLE,
+        HINSTANCE, HWND, LPARAM, LRESULT, POINT, WIN32_ERROR, WPARAM,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{
+        CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+        UnregisterHotKey, VK_F1, VK_OEM_3, VK_RETURN, VK_SPACE,
+    };
+    use windows::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowW,
+        GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
+        HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
+        MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+        SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU,
+        WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::{PCWSTR, PWSTR, w};
+    use winfinite_core::DISPLAY_NAME;
+
+    const CLASS: PCWSTR = w!("WinFiniteDesktop");
+    const MUTEX: PCWSTR = w!(r"Local\WinFinite");
+    const WM_COMMANDS: u32 = WM_APP + 1;
+    const WM_TRAY: u32 = WM_APP + 2;
+    const WM_SHOW: u32 = WM_APP + 3;
+    const HOTKEY_ID: i32 = 1;
+    const TRAY_ID: u32 = 1;
+    const APP_ICON: u16 = 1;
+
+    const MENU_OPEN: usize = 1;
+    const MENU_SETTINGS: usize = 2;
+    const MENU_QUIT: usize = 3;
+
+    /// Tells a copy that is already running to show itself. Returns whether this is the first one.
+    pub fn is_only_instance() -> bool {
+        // SAFETY: the name is a constant. The handle stays open until the process ends, which is
+        // what marks this instance as running.
+        unsafe {
+            if CreateMutexW(None, false, MUTEX).is_ok() && GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            if let Ok(window) = FindWindowW(CLASS, None) {
+                let mut process = 0;
+                GetWindowThreadProcessId(window, Some(&raw mut process));
+                // Without this the other copy may only flash in the taskbar.
+                AllowSetForegroundWindow(process).ok();
+                PostMessageW(Some(window), WM_SHOW, WPARAM(0), LPARAM(0)).ok();
+            }
+        }
+        false
+    }
+
+    enum Command {
+        SetHotkey(Hotkey, SyncSender<Result<(), HotkeyError>>),
+        PauseIn(Vec<String>),
+        Stop,
+    }
+
+    /// Controls the desktop thread. Dropping it removes the hotkey and the tray icon.
+    pub struct Desktop {
+        window: isize,
+        commands: Sender<Command>,
+    }
+
+    impl Desktop {
+        pub fn start(events: impl Fn(DesktopEvent) + Send + 'static) -> io::Result<Desktop> {
+            let (commands, received) = mpsc::channel();
+            let (ready, started) = mpsc::sync_channel(1);
+            thread::Builder::new().name("desktop".to_owned()).spawn(
+                move || match State::create(Box::new(events), received) {
+                    Ok(window) => {
+                        if ready.send(Ok(window.0 as isize)).is_ok() {
+                            run_messages();
+                        }
+                    }
+                    Err(e) => {
+                        // The caller only goes away together with the whole program.
+                        ready.send(Err(e)).ok();
+                    }
+                },
+            )?;
+            let window = started
+                .recv()
+                .map_err(|_| io::Error::other("the desktop thread ended early"))??;
+            Ok(Desktop { window, commands })
+        }
+
+        /// Replaces the hotkey. The old one stays in use if the new one is taken.
+        pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {
+            let (reply, answer) = mpsc::sync_channel(1);
+            self.send(Command::SetHotkey(hotkey, reply));
+            answer.recv().unwrap_or_else(|_| {
+                Err(HotkeyError::Failed(hotkey, "the program is closing".into()))
+            })
+        }
+
+        /// Gives the key back to these programs while they are in front.
+        pub fn pause_in(&self, apps: Vec<String>) {
+            self.send(Command::PauseIn(apps));
+        }
+
+        fn send(&self, command: Command) {
+            if self.commands.send(command).is_ok() {
+                let window = HWND(self.window as *mut c_void);
+                // SAFETY: posting to a window that no longer exists only returns an error.
+                unsafe { PostMessageW(Some(window), WM_COMMANDS, WPARAM(0), LPARAM(0)) }.ok();
+            }
+        }
+    }
+
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            self.send(Command::Stop);
+        }
+    }
+
+    thread_local! {
+        static STATE: OnceCell<Rc<State>> = const { OnceCell::new() };
+    }
+
+    /// Lives on the desktop thread. Menus run nested message loops, so nothing here may stay
+    /// borrowed while Windows is called.
+    struct State {
+        window: HWND,
+        events: Box<dyn Fn(DesktopEvent)>,
+        commands: Receiver<Command>,
+        taskbar_created: u32,
+        hotkey: Cell<Option<Hotkey>>,
+        is_registered: Cell<bool>,
+        paused_apps: RefCell<Vec<String>>,
+        hook: Cell<Option<HWINEVENTHOOK>>,
+    }
+
+    fn run_messages() {
+        let mut message = MSG::default();
+        // SAFETY: `message` is writable, and every message is passed on unchanged.
+        unsafe {
+            while GetMessageW(&raw mut message, None, 0, 0).0 > 0 {
+                DispatchMessageW(&raw const message);
+            }
+        }
+    }
+
+    impl State {
+        fn create(
+            events: Box<dyn Fn(DesktopEvent)>,
+            commands: Receiver<Command>,
+        ) -> io::Result<HWND> {
+            let instance = instance()?;
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(on_message),
+                hInstance: instance,
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            // SAFETY: the class and its procedure live as long as the program. The window is
+            // never shown. It isn't message-only, because those don't receive broadcasts.
+            let (window, taskbar_created) = unsafe {
+                RegisterClassW(&raw const class);
+                let window = CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    CLASS,
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    Some(instance),
+                    None,
+                )?;
+                (window, RegisterWindowMessageW(w!("TaskbarCreated")))
+            };
+            let state = Rc::new(State {
+                window,
+                events,
+                commands,
+                taskbar_created,
+                hotkey: Cell::new(None),
+                is_registered: Cell::new(false),
+                paused_apps: RefCell::default(),
+                hook: Cell::new(None),
+            });
+            state.add_tray_icon();
+            STATE.with(|slot| slot.set(state)).ok();
+            Ok(window)
+        }
+
+        fn handle(&self, message: u32, lparam: LPARAM) -> bool {
+            match message {
+                WM_HOTKEY | WM_SHOW => (self.events)(DesktopEvent::Show),
+                WM_COMMANDS => self.run_commands(),
+                WM_TRAY => match lparam.0 as u32 {
+                    WM_LBUTTONUP => (self.events)(DesktopEvent::Show),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => self.show_menu(),
+                    _ => {}
+                },
+                WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                    (self.events)(DesktopEvent::PreferencesChanged);
+                    return false;
+                }
+                WM_DESTROY => {
+                    self.unregister();
+                    self.set_hook(false);
+                    self.remove_tray_icon();
+                    // SAFETY: ends the message loop of this thread.
+                    unsafe { PostQuitMessage(0) };
+                }
+                // Explorer restarted and lost all tray icons.
+                _ if message == self.taskbar_created => self.add_tray_icon(),
+                _ => return false,
+            }
+            true
+        }
+
+        fn run_commands(&self) {
+            while let Ok(command) = self.commands.try_recv() {
+                match command {
+                    Command::SetHotkey(hotkey, reply) => {
+                        // A caller that stopped waiting doesn't need the answer.
+                        reply.send(self.set_hotkey(hotkey)).ok();
+                    }
+                    Command::PauseIn(apps) => {
+                        self.set_hook(!apps.is_empty());
+                        self.paused_apps.replace(apps);
+                        self.follow_foreground();
+                    }
+                    Command::Stop => {
+                        // SAFETY: the window belongs to this thread and is destroyed once.
+                        unsafe { DestroyWindow(self.window) }.ok();
+                    }
+                }
+            }
+        }
+
+        fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {
+            let hotkey = hotkey.checked()?;
+            self.unregister();
+            let previous = self.hotkey.replace(Some(hotkey));
+            let result = self.register();
+            if result.is_err() {
+                self.hotkey.set(previous);
+                // The previous key was free a moment ago, and losing it is reported below.
+                if previous.is_some()
+                    && let Err(lost) = self.register()
+                {
+                    (self.events)(DesktopEvent::HotkeyLost(lost));
+                }
+            }
+            self.follow_foreground();
+            result
+        }
+
+        fn register(&self) -> Result<(), HotkeyError> {
+            let Some(hotkey) = self.hotkey.get().filter(|_| !self.is_registered.get()) else {
+                return Ok(());
+            };
+            let (modifiers, key) = codes(hotkey);
+            // SAFETY: the window belongs to this thread.
+            unsafe { RegisterHotKey(Some(self.window), HOTKEY_ID, modifiers, key) }.map_err(
+                |e| match WIN32_ERROR::from_error(&e) {
+                    Some(ERROR_HOTKEY_ALREADY_REGISTERED) => HotkeyError::Taken(hotkey),
+                    _ => HotkeyError::Failed(hotkey, e.message()),
+                },
+            )?;
+            self.is_registered.set(true);
+            Ok(())
+        }
+
+        fn unregister(&self) {
+            if self.is_registered.replace(false) {
+                // SAFETY: this thread registered the hotkey for its own window.
+                unsafe { UnregisterHotKey(Some(self.window), HOTKEY_ID) }.ok();
+            }
+        }
+
+        /// Gives up the hotkey in front of a paused program and takes it back afterwards.
+        fn follow_foreground(&self) {
+            let is_paused = {
+                let apps = self.paused_apps.borrow();
+                !apps.is_empty()
+                    && foreground_program().is_some_and(|program| is_paused_in(&program, &apps))
+            };
+            if is_paused {
+                self.unregister();
+            } else if let Err(lost) = self.register() {
+                (self.events)(DesktopEvent::HotkeyLost(lost));
+            }
+        }
+
+        /// Watches which window is in front. This only receives notifications and doesn't load
+        /// anything into other programs.
+        fn set_hook(&self, wanted: bool) {
+            match (wanted, self.hook.get()) {
+                (true, None) => {
+                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                    let event = EVENT_SYSTEM_FOREGROUND;
+                    // SAFETY: the callback lives as long as the program and runs on this thread.
+                    let hook = unsafe {
+                        SetWinEventHook(event, event, None, Some(on_foreground), 0, 0, flags)
+                    };
+                    self.hook.set((!hook.is_invalid()).then_some(hook));
+                }
+                (false, Some(hook)) => {
+                    // SAFETY: installed by this thread and removed once.
+                    unsafe { UnhookWinEvent(hook) }.ok().ok();
+                    self.hook.set(None);
+                }
+                _ => {}
+            }
+        }
+
+        fn tray_data(&self) -> NOTIFYICONDATAW {
+            NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.window,
+                uID: TRAY_ID,
+                ..Default::default()
+            }
+        }
+
+        fn add_tray_icon(&self) {
+            let mut data = self.tray_data();
+            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            data.uCallbackMessage = WM_TRAY;
+            data.hIcon = app_icon();
+            for (unit, slot) in DISPLAY_NAME.encode_utf16().zip(&mut data.szTip) {
+                *slot = unit;
+            }
+            // SAFETY: `data` is initialized. Without a taskbar this fails, and the broadcast
+            // that announces a new one brings the icon back.
+            unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) }
+                .ok()
+                .ok();
+        }
+
+        fn remove_tray_icon(&self) {
+            let data = self.tray_data();
+            // SAFETY: `data` names the icon added above.
+            unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const data) }
+                .ok()
+                .ok();
+        }
+
+        fn show_menu(&self) {
+            match self.choose_from_menu() {
+                Some(MENU_OPEN) => (self.events)(DesktopEvent::Show),
+                Some(MENU_SETTINGS) => (self.events)(DesktopEvent::OpenSettings),
+                Some(MENU_QUIT) => (self.events)(DesktopEvent::Quit),
+                _ => {}
+            }
+        }
+
+        fn choose_from_menu(&self) -> Option<usize> {
+            let mut cursor = POINT::default();
+            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+            // SAFETY: the menu is created, shown and destroyed here. The window has to be in
+            // front, or the menu wouldn't close when the user clicks elsewhere.
+            unsafe {
+                let menu = CreatePopupMenu().ok()?;
+                AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Search")).ok()?;
+                AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings")).ok()?;
+                AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
+                AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit")).ok()?;
+                GetCursorPos(&raw mut cursor).ok()?;
+                SetForegroundWindow(self.window).ok().ok();
+                let chosen =
+                    TrackPopupMenu(menu, flags, cursor.x, cursor.y, None, self.window, None);
+                DestroyMenu(menu).ok()?;
+                usize::try_from(chosen.0).ok()
+            }
+        }
+    }
+
+    extern "system" fn on_message(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let state = STATE.with(|slot| slot.get().cloned());
+        if state.is_some_and(|state| state.handle(message, lparam)) {
+            return LRESULT(0);
+        }
+        // SAFETY: passes on exactly what Windows sent.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    extern "system" fn on_foreground(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if let Some(state) = STATE.with(|slot| slot.get().cloned()) {
+            state.follow_foreground();
+        }
+    }
+
+    fn instance() -> io::Result<HINSTANCE> {
+        // SAFETY: without a name this returns the program itself, which is never unloaded.
+        Ok(unsafe { GetModuleHandleW(None) }?.into())
+    }
+
+    fn app_icon() -> HICON {
+        let Ok(instance) = instance() else {
+            return HICON::default();
+        };
+        // SAFETY: resource ids are passed in place of a name, as Windows documents. Shared icons
+        // don't have to be destroyed.
+        unsafe {
+            let side = GetSystemMetrics(SM_CXSMICON);
+            let name = PCWSTR(APP_ICON as usize as *const u16);
+            LoadImageW(Some(instance), name, IMAGE_ICON, side, side, LR_SHARED)
+                .map(|icon| HICON(icon.0))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default()
+        }
+    }
+
+    fn foreground_program() -> Option<String> {
+        let mut process = 0;
+        let mut name = [0u16; 1024];
+        let mut len = name.len() as u32;
+        // SAFETY: the outputs are writable. The process is only opened to ask for its name.
+        unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut process));
+            let handle: HANDLE =
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+            let text = PWSTR(name.as_mut_ptr());
+            let result = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, text, &raw mut len);
+            CloseHandle(handle).ok()?;
+            result.ok()?;
+        }
+        Some(String::from_utf16_lossy(&name[..len as usize]))
+    }
+
+    fn codes(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, u32) {
+        let mut modifiers = MOD_NOREPEAT;
+        for (held, modifier) in [
+            (hotkey.control, MOD_CONTROL),
+            (hotkey.alt, MOD_ALT),
+            (hotkey.shift, MOD_SHIFT),
+            (hotkey.windows, MOD_WIN),
+        ] {
+            if held {
+                modifiers |= modifier;
+            }
+        }
+        let key = match hotkey.key {
+            Key::Space => u32::from(VK_SPACE.0),
+            Key::Enter => u32::from(VK_RETURN.0),
+            Key::Backquote => u32::from(VK_OEM_3.0),
+            // Letters and digits use their ASCII codes.
+            Key::Character(c) => u32::from(c),
+            Key::Function(number) => u32::from(VK_F1.0) + u32::from(number) - 1,
+        };
+        (modifiers, key)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        #[test]
+        fn a_taken_hotkey_is_reported_and_the_old_one_kept() {
+            let unusual: Hotkey = "Ctrl+Alt+Shift+F22".parse().unwrap();
+            let other: Hotkey = "Ctrl+Alt+Shift+F23".parse().unwrap();
+            let first = Desktop::start(|_| {}).unwrap();
+            let second = Desktop::start(|_| {}).unwrap();
+            assert_eq!(first.set_hotkey(unusual), Ok(()));
+            assert_eq!(second.set_hotkey(other), Ok(()));
+            assert_eq!(second.set_hotkey(unusual), Err(HotkeyError::Taken(unusual)));
+            assert_eq!(first.set_hotkey(other), Err(HotkeyError::Taken(other)));
+            drop(first);
+            let freed = (0..100).any(|_| {
+                thread::sleep(Duration::from_millis(20));
+                second.set_hotkey(unusual).is_ok()
+            });
+            assert!(freed);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod system {
+    use super::DesktopEvent;
+    use crate::hotkey::{Hotkey, HotkeyError};
+    use std::io;
+
+    /// Does nothing outside Windows.
+    pub struct Desktop;
+
+    impl Desktop {
+        pub fn start(_: impl Fn(DesktopEvent) + Send + 'static) -> io::Result<Desktop> {
+            Ok(Desktop)
+        }
+
+        pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {
+            hotkey.checked().map(drop)
+        }
+
+        pub fn pause_in(&self, _: Vec<String>) {}
+    }
+
+    pub fn is_only_instance() -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_programs_are_found_by_name() {
+        let paused = ["Ableton Live 12 Suite.exe".to_owned(), "discord".to_owned()];
+        for program in [
+            r"C:\Program Files\Ableton\ableton live 12 suite.exe",
+            r"C:\Users\me\Discord.exe",
+        ] {
+            assert!(is_paused_in(program, &paused), "{program}");
+        }
+        for program in ["", r"C:\Discord\other.exe", "discordish.exe"] {
+            assert!(!is_paused_in(program, &paused), "{program}");
+        }
+    }
+}

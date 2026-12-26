@@ -270,10 +270,13 @@ impl<R: Registry> Tweaks<R> {
 pub use current_user::CurrentUser;
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod current_user {
     use super::{RawValue, Registry};
     use std::io;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
+    use windows::core::HSTRING;
     use windows_registry::{CURRENT_USER, Type, Value};
 
     /// The registry of the person using this program.
@@ -312,13 +315,16 @@ mod current_user {
                     && key.values().map_err(to_io)?.next().is_none()
             };
             if is_empty {
-                CURRENT_USER.remove_key(key).map_err(to_io)?;
+                // SAFETY: the name is null-terminated. Windows refuses if there are subkeys.
+                unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(key)) }
+                    .ok()
+                    .map_err(to_io)?;
             }
             Ok(())
         }
     }
 
-    fn optional<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
+    fn optional<T>(result: windows::core::Result<T>) -> io::Result<Option<T>> {
         match result {
             Ok(found) => Ok(Some(found)),
             Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_FILE_NOT_FOUND) => Ok(None),
@@ -327,7 +333,7 @@ mod current_user {
     }
 
     /// Keeps the plain Win32 code, from which `io::Error` derives its kind.
-    fn to_io(error: windows_registry::Error) -> io::Error {
+    fn to_io(error: windows::core::Error) -> io::Error {
         match WIN32_ERROR::from_error(&error) {
             Some(code) => io::Error::from_raw_os_error(code.0 as i32),
             None => io::Error::other(error),
