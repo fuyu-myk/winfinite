@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, installer]
+        options: [all, ntfs, measure, service, tweaks, ui, installer, everything]
 
 permissions:
   contents: read
@@ -110,6 +110,21 @@ jobs:
           name: pictures-${{ matrix.os }}-${{ matrix.renderer }}
           path: pictures
           retention-days: 7
+
+  everything:
+    if: inputs.job == 'all' || inputs.job == 'everything'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system
+      - run: cargo build --release --locked -p winfinite-cli -p winfinite-service
+      - name: Compare with Everything
+        shell: pwsh
+        run: tests/system/everything.ps1
 
   package:
     if: inputs.job == 'all' || inputs.job == 'installer'
