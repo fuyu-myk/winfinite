@@ -22,11 +22,13 @@ winfinite-core = { path = "crates/winfinite-core" }
 winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
 winfinite-ipc = { path = "crates/winfinite-ipc" }
+winfinite-platform = { path = "crates/winfinite-platform" }
 winfinite-service = { path = "crates/winfinite-service" }
 winfinite-ntfs = { path = "crates/winfinite-ntfs" }
 
 anyhow = "1"
 bytemuck = "1.25"
+clap = { version = "4.6", features = ["derive"] }
 crc32fast = "1.5"
 criterion = "0.8"
 flate2 = "1"

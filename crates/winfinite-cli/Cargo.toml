@@ -1,0 +1,31 @@
+[package]
+name = "winfinite-cli"
+description = "Command-line search and maintenance for WinFinite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "winfinite"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+winfinite-core.workspace = true
+winfinite-everything.workspace = true
+winfinite-index.workspace = true
+winfinite-ipc.workspace = true
+winfinite-ntfs.workspace = true
+winfinite-platform.workspace = true
+winfinite-service.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

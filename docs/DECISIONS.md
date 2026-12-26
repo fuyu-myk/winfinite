@@ -25,14 +25,14 @@
 ## File names first, sizes and dates second
 
 Names come from the journal enumeration, sizes and dates from a second pass over the file table.
-Measured on a GitHub Windows Server 2025 runner with 1.39 million files on `C:`:
+Measured twice on GitHub Windows Server 2025 runners with 1.39 million files on `C:`:
 
 | Method | Time |
 | --- | --- |
-| Journal enumeration, names only | 8.6 s |
-| File table pass afterwards, sizes and dates | 6.0 s |
-| File table alone, everything at once | 11.9 s |
-| Folder walk | 323 s |
+| Journal enumeration, names only | 7.7 to 8.6 s |
+| File table pass afterwards, sizes and dates | 3.2 to 6.0 s |
+| File table alone, everything at once | 8.4 to 11.9 s |
+| Folder walk | 323 s (once) |
 
-Reading everything at once is 2.7 s faster in total, but makes the first search wait 3.3 s longer.
-The folder walk is only used for drives without a change journal.
+Two passes take about 2.5 s longer in total, but names can be searched up to 3.3 s sooner. The folder
+walk is only used for drives without a change journal.
