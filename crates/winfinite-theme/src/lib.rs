@@ -9,4 +9,7 @@ mod theme;
 pub use color::Color;
 pub use library::{Library, LibraryError, ThemeInfo};
 pub use resolve::{Environment, HighContrast, Palette, Resolved, resolve};
-pub use theme::{Colors, Layout, Motion, Shape, Surface, Text, Theme, ThemeError};
+pub use theme::{
+    COLOR_SLOTS, ColorSlot, Colors, Layout, Motion, NUMBERS, Number, Shape, Surface, Text, Theme,
+    ThemeError,
+};

@@ -1,0 +1,385 @@
+use crate::icon_store::IconStore;
+use crate::launcher::Launcher;
+use crate::look::Look;
+use crate::page::{Event, Page, Tab, TweakRow};
+use crate::settings::{Backend, Settings};
+use crate::view::launcher;
+use iced::widget::{
+    Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
+};
+use iced::{Border, Center, Element, Fill, FillPortion, Theme, border};
+use winfinite_platform::hotkey::Hotkey;
+use winfinite_platform::tweaks::{TweakState, WINDOWS_SEARCH_GUIDANCE};
+use winfinite_theme::{COLOR_SLOTS, NUMBERS, Surface};
+
+const TEXT: f32 = 14.0;
+const SMALL: f32 = 12.5;
+const GAP: f32 = 10.0;
+const MARGIN: f32 = 24.0;
+const LABEL_WIDTH: f32 = 170.0;
+
+/// A small launcher with example files that shows the theme being edited.
+pub struct Sample<'a> {
+    pub launcher: &'a Launcher,
+    pub icons: &'a IconStore,
+}
+
+pub fn view<'a>(
+    page: &'a Page,
+    settings: &'a Settings,
+    sample: &Sample<'a>,
+    look: &'a Look,
+) -> Element<'a, Event> {
+    let tabs = Tab::ALL.into_iter().map(|tab| {
+        let style = if tab == page.tab {
+            button::primary
+        } else {
+            button::text
+        };
+        button(text(tab.label()).size(TEXT))
+            .style(style)
+            .on_press(Event::Tab(tab))
+            .into()
+    });
+    let content = match page.tab {
+        Tab::General => general(page, settings),
+        Tab::Look => look_tab(page, settings),
+        Tab::Files => files(page, settings),
+        Tab::Windows => windows(page),
+    };
+    let mut all = column![row(tabs).spacing(GAP)]
+        .spacing(GAP * 1.5)
+        .padding(MARGIN);
+    if let Some(notice) = &page.notice {
+        let style = if notice.is_error {
+            text::danger
+        } else {
+            text::primary
+        };
+        all = all.push(text(&notice.text).size(TEXT).style(style));
+    }
+    if page.tab == Tab::Look {
+        all = all.push(preview(sample, look));
+    }
+    let content = container(content).padding(iced::Padding::default().right(MARGIN));
+    all = all.push(scrollable(content).height(Fill).width(Fill));
+    container(all).width(Fill).height(Fill).style(solid).into()
+}
+
+/// The windows themselves are transparent, so this one brings its own background.
+fn solid(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background)
+}
+
+fn heading<'a>(title: &'a str) -> Element<'a, Event> {
+    text(title).size(TEXT + 3.0).into()
+}
+
+fn small<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Event> {
+    text(content).size(SMALL).style(text::secondary).into()
+}
+
+fn action<'a>(label: &'a str, event: Event) -> Element<'a, Event> {
+    button(text(label).size(TEXT))
+        .style(button::secondary)
+        .on_press(event)
+        .into()
+}
+
+fn labelled<'a>(label: &'a str, control: impl Into<Element<'a, Event>>) -> Element<'a, Event> {
+    row![text(label).size(TEXT).width(LABEL_WIDTH), control.into()]
+        .spacing(GAP)
+        .align_y(Center)
+        .into()
+}
+
+fn switch<'a>(
+    label: &'a str,
+    is_on: bool,
+    event: impl Fn(bool) -> Event + 'a,
+) -> Element<'a, Event> {
+    toggler(is_on)
+        .label(label)
+        .text_size(TEXT)
+        .spacing(GAP)
+        .on_toggle(event)
+        .into()
+}
+
+fn general<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
+    let suggestions = Hotkey::suggestions().into_iter().map(|hotkey| {
+        button(text(hotkey.to_string()).size(SMALL))
+            .style(button::secondary)
+            .on_press(Event::HotkeyChosen(hotkey))
+            .into()
+    });
+    let paused = settings.paused_apps.iter().enumerate().map(|(index, app)| {
+        button(text(format!("{app}  \u{d7}")).size(SMALL))
+            .style(button::secondary)
+            .on_press(Event::PausedAppRemoved(index))
+            .into()
+    });
+    column![
+        heading("Hotkey"),
+        row![
+            text_input("Alt+Space", &page.hotkey)
+                .size(TEXT)
+                .width(220)
+                .on_input(Event::HotkeyTyped)
+                .on_submit(Event::HotkeySubmitted),
+            action("Use this", Event::HotkeySubmitted),
+        ]
+        .spacing(GAP),
+        row(suggestions).spacing(GAP / 2.0),
+        heading("Leave the hotkey to these programs"),
+        small("While one of them is in front, the hotkey belongs to it."),
+        row![
+            text_input("Program name, such as Discord", &page.paused_app)
+                .size(TEXT)
+                .width(280)
+                .on_input(Event::PausedAppTyped)
+                .on_submit(Event::PausedAppAdded),
+            action("Add", Event::PausedAppAdded),
+        ]
+        .spacing(GAP),
+        row(paused).spacing(GAP / 2.0).wrap(),
+        heading("Startup"),
+        switch(
+            "Start when I sign in",
+            page.starts_with_windows,
+            Event::StartWithWindows
+        ),
+        heading("History"),
+        switch(
+            "Show things I open often higher up",
+            settings.remember_opened,
+            Event::RememberOpened
+        ),
+        small("The history stays on this computer."),
+        action("Clear history", Event::ClearHistory),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn files<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
+    let service = &page.service;
+    let idle = row![
+        slider(1..=60, service.idle_minutes, Event::IdleMinutes).width(240),
+        text(format!("{} min", service.idle_minutes)).size(TEXT),
+    ]
+    .spacing(GAP)
+    .align_y(Center);
+    column![
+        heading("Where file results come from"),
+        pick_list(Backend::ALL, Some(settings.backend), Event::Backend).text_size(TEXT),
+        switch(
+            "Treat hiragana and katakana as the same",
+            settings.fold_kana,
+            Event::FoldKana
+        ),
+        heading("Index service"),
+        small(
+            "Reading the file table needs high privileges, so a separate service does it. It \
+             starts when you open the launcher and exits when you haven't searched for a while."
+        ),
+        labelled("Exit after", idle),
+        switch(
+            "Keep it running all the time",
+            service.always_on,
+            Event::AlwaysOn
+        ),
+        labelled(
+            "Also search these drives",
+            text_input("E:, F:", &service.extra_drives)
+                .size(TEXT)
+                .width(240)
+                .on_input(Event::ExtraDrives),
+        ),
+        small("Fixed NTFS drives are always included. USB drives can't be ejected while searched."),
+        action("Apply (asks for administrator rights)", Event::ApplyService),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn preview<'a>(sample: &Sample<'a>, look: &'a Look) -> Element<'a, Event> {
+    let size = launcher::size(sample.launcher, look);
+    let launcher = launcher::view(sample.launcher, sample.icons, look).map(|_| Event::Ignored);
+    let stage = container(container(launcher).width(size.width).height(size.height))
+        .padding(GAP)
+        .center_x(Fill)
+        .height(size.height.min(260.0) + 2.0 * GAP)
+        .clip(true)
+        .style(backdrop);
+    stage.into()
+}
+
+/// Stands for a wallpaper, so that translucency is visible.
+fn backdrop(_: &Theme) -> container::Style {
+    let gradient = iced::gradient::Linear::new(iced::Degrees(120.0))
+        .add_stop(0.0, iced::color!(0x5b6ee1))
+        .add_stop(0.5, iced::color!(0xb86fc6))
+        .add_stop(1.0, iced::color!(0xf2a65a));
+    container::Style {
+        background: Some(gradient.into()),
+        border: border::rounded(8),
+        ..container::Style::default()
+    }
+}
+
+fn look_tab<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
+    let chosen = |id: &str| page.themes.iter().find(|theme| theme.id == id).cloned();
+    let themes = page.themes.as_slice();
+    let mut choice = column![labelled(
+        "Theme",
+        pick_list(themes, chosen(&settings.theme), Event::Theme).text_size(TEXT),
+    )]
+    .spacing(GAP);
+    if settings.match_windows {
+        choice = choice.push(labelled(
+            "While Windows is light",
+            pick_list(themes, chosen(&settings.light_theme), Event::LightTheme).text_size(TEXT),
+        ));
+    }
+    column![
+        choice,
+        switch(
+            "Use a different theme while Windows is light",
+            settings.match_windows,
+            Event::MatchWindows
+        ),
+        row![
+            action("Import", Event::ImportTheme),
+            action("Export", Event::ExportTheme),
+        ]
+        .spacing(GAP),
+        editor(page),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn editor(page: &Page) -> Element<'_, Event> {
+    let theme = &page.draft.theme;
+    let numbers = NUMBERS.iter().enumerate().map(|(index, number)| {
+        let value = (number.get)(theme);
+        let digits = if number.step < 0.1 {
+            2
+        } else {
+            usize::from(number.step < 1.0)
+        };
+        row![
+            text(number.label).size(SMALL).width(110),
+            slider(number.min..=number.max, value, move |value| {
+                Event::Number(index, value)
+            })
+            .step(number.step)
+            .width(Fill),
+            text(format!("{value:.digits$}")).size(SMALL).width(44),
+        ]
+        .spacing(GAP)
+        .align_y(Center)
+        .into()
+    });
+    let colors = COLOR_SLOTS.iter().enumerate().map(|(index, slot)| {
+        let color = (slot.get)(&theme.colors);
+        let swatch = iced::Color::from_rgba8(color.red, color.green, color.blue, color.opacity());
+        let typed = page.draft.colors.get(index).map_or("", String::as_str);
+        row![
+            text(slot.label).size(SMALL).width(90),
+            container(Space::new().width(20).height(20)).style(move |theme: &Theme| {
+                container::background(swatch).border(Border {
+                    color: theme.palette().text,
+                    width: 1.0,
+                    radius: border::radius(4),
+                })
+            }),
+            text_input("#rrggbb", typed)
+                .size(SMALL)
+                .on_input(move |text| Event::Color(index, text)),
+        ]
+        .spacing(GAP)
+        .align_y(Center)
+        .into()
+    });
+    let mut buttons = row![].spacing(GAP);
+    if page.draft.is_changed {
+        buttons = buttons
+            .push(
+                button(text("Save theme").size(TEXT))
+                    .style(button::primary)
+                    .on_press(Event::SaveTheme),
+            )
+            .push(action("Undo changes", Event::RevertTheme));
+    }
+    column![
+        heading("Customise"),
+        labelled(
+            "Name",
+            text_input("Name", &theme.name)
+                .size(TEXT)
+                .on_input(Event::ThemeName),
+        ),
+        labelled(
+            "Font",
+            text_input("System font", &theme.text.font)
+                .size(TEXT)
+                .on_input(Event::ThemeFont),
+        ),
+        labelled(
+            "Background",
+            pick_list(Surface::ALL, Some(theme.surface), Event::Surface).text_size(TEXT),
+        ),
+        row![
+            column(numbers).spacing(GAP / 2.0).width(FillPortion(3)),
+            column(colors).spacing(GAP / 2.0).width(FillPortion(2)),
+        ]
+        .spacing(MARGIN),
+        small("Colours and opacity are adjusted where text would be hard to read."),
+        buttons,
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn windows(page: &Page) -> Element<'_, Event> {
+    let rows = page.tweaks.iter().map(|row| tweak_view(row, page.asking));
+    let mut content = column![
+        heading("Quieter Windows"),
+        small("Optional. Each change shows exactly what it does first and can be undone here."),
+    ]
+    .spacing(GAP);
+    if page.tweaks.is_empty() {
+        content = content.push(small("These are only available on Windows."));
+    }
+    content
+        .push(column(rows).spacing(GAP * 1.5))
+        .push(heading("Windows Search service"))
+        .push(small(WINDOWS_SEARCH_GUIDANCE))
+        .into()
+}
+
+fn tweak_view<'a>(row: &'a TweakRow, asking: Option<&str>) -> Element<'a, Event> {
+    let id = row.tweak.id;
+    let mut content = column![text(row.tweak.title).size(TEXT), small(row.tweak.note)].spacing(4);
+    let (state, preview) = match &row.state {
+        Ok(known) => known,
+        Err(reason) => {
+            let reason = text(reason).size(SMALL).style(text::danger);
+            return content.push(reason).into();
+        }
+    };
+    content = match state {
+        TweakState::On => content.push(action("Undo", Event::Tweak(id, false))),
+        TweakState::AlreadySet => content.push(small("Windows is already set up this way.")),
+        TweakState::Off if asking == Some(id) => content
+            .push(small(format!(
+                "Changes {} from {} to {}.",
+                preview.place, preview.before, preview.after
+            )))
+            .push(action("Make this change", Event::Tweak(id, true))),
+        TweakState::Off => content.push(action("Show the change", Event::ShowTweak(id))),
+    };
+    content.into()
+}

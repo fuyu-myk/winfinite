@@ -18,6 +18,64 @@ pub struct Settings {
     pub paused_apps: Vec<String>,
     /// Ranks things higher that were opened before.
     pub remember_opened: bool,
+    /// What was last chosen here. The service keeps its own copy, which only administrators can
+    /// change.
+    pub service: ServiceChoice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceChoice {
+    pub idle_minutes: u32,
+    pub always_on: bool,
+    /// Drives separated by commas, such as `E:, F:`.
+    pub extra_drives: String,
+}
+
+impl Default for ServiceChoice {
+    fn default() -> Self {
+        ServiceChoice {
+            idle_minutes: 5,
+            always_on: false,
+            extra_drives: String::new(),
+        }
+    }
+}
+
+impl ServiceChoice {
+    /// Arguments for `winfinite.exe` that make the service follow this choice.
+    pub fn arguments(&self) -> Result<Vec<String>, String> {
+        let mut drives = Vec::new();
+        for drive in self
+            .extra_drives
+            .split([',', ' '])
+            .filter(|part| !part.is_empty())
+        {
+            let letter = drive.trim_end_matches(['\\', ':']);
+            match letter.as_bytes() {
+                [letter] if letter.is_ascii_alphabetic() => {
+                    drives.push(format!("{}:", letter.to_ascii_uppercase() as char));
+                }
+                _ => return Err(format!("\"{drive}\" isn't a drive such as E:")),
+            }
+        }
+        let drives = if drives.is_empty() {
+            "none".to_owned()
+        } else {
+            drives.join(",")
+        };
+        let arguments = [
+            "service",
+            "configure",
+            "--idle-minutes",
+            &self.idle_minutes.to_string(),
+            "--always-on",
+            &self.always_on.to_string(),
+            "--extra-drives",
+            &drives,
+        ];
+        Ok(arguments.map(str::to_owned).to_vec())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +110,7 @@ impl Default for Settings {
             fold_kana: false,
             paused_apps: Vec::new(),
             remember_opened: true,
+            service: ServiceChoice::default(),
         }
     }
 }
@@ -87,6 +146,22 @@ mod tests {
         std::fs::write(&path, "theme = \"slate\"\nunknown = 1").unwrap();
         let (partial, error) = store::load::<Settings>(&path);
         assert_eq!((partial.theme.as_str(), error), ("slate", None));
+    }
+
+    #[test]
+    fn drives_are_checked_before_they_reach_the_service() {
+        let arguments = |drives: &str| {
+            let choice = ServiceChoice {
+                extra_drives: drives.to_owned(),
+                ..ServiceChoice::default()
+            };
+            choice.arguments().map(|list| list.last().unwrap().clone())
+        };
+        assert_eq!(arguments(""), Ok("none".to_owned()));
+        assert_eq!(arguments("e:, F:\\ g"), Ok("E:,F:,G:".to_owned()));
+        for wrong in ["EE:", "E:&calc", "1:", "\"", "\\\\server"] {
+            assert!(arguments(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

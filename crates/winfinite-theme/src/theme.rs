@@ -94,6 +94,80 @@ pub struct Motion {
     pub milliseconds: u16,
 }
 
+/// A number in a theme that can be adjusted, for checks and editors.
+#[derive(Debug, Clone, Copy)]
+pub struct Number {
+    /// Its place in the theme file.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub get: fn(&Theme) -> f32,
+    pub set: fn(&mut Theme, f32),
+}
+
+macro_rules! number {
+    ($label:literal, $($part:ident).+, $min:literal..=$max:literal, $step:literal) => {
+        Number {
+            name: stringify!($($part).+),
+            label: $label,
+            min: $min,
+            max: $max,
+            step: $step,
+            get: |theme| f32::from(theme.$($part).+),
+            set: |theme, value| theme.$($part).+ = value as _,
+        }
+    };
+}
+
+pub const NUMBERS: [Number; 15] = [
+    number!("Opacity", opacity, 0.0..=1.0, 0.01),
+    number!("Window corners", shape.radius, 0.0..=40.0, 1.0),
+    number!("Row corners", shape.row_radius, 0.0..=40.0, 1.0),
+    number!("Chip corners", shape.chip_radius, 0.0..=40.0, 1.0),
+    number!("Border", shape.border, 0.0..=6.0, 0.5),
+    number!("Search text", text.query, 10.0..=48.0, 0.5),
+    number!("Name text", text.name, 9.0..=32.0, 0.5),
+    number!("Small text", text.detail, 8.0..=28.0, 0.5),
+    number!("Window width", layout.width, 360.0..=1600.0, 10.0),
+    number!("Row height", layout.row_height, 24.0..=120.0, 1.0),
+    number!("Rows in view", layout.rows, 3.0..=20.0, 1.0),
+    number!("Padding", layout.padding, 0.0..=40.0, 1.0),
+    number!("Spacing", layout.gap, 0.0..=40.0, 1.0),
+    number!("Icon size", layout.icon, 0.0..=64.0, 1.0),
+    number!("Fade in (ms)", motion.milliseconds, 0.0..=1000.0, 10.0),
+];
+
+/// A colour in a theme, for editors.
+#[derive(Debug, Clone, Copy)]
+pub struct ColorSlot {
+    pub label: &'static str,
+    pub get: fn(&Colors) -> Color,
+    pub set: fn(&mut Colors, Color),
+}
+
+macro_rules! color_slot {
+    ($label:literal, $part:ident) => {
+        ColorSlot {
+            label: $label,
+            get: |colors| colors.$part,
+            set: |colors, color| colors.$part = color,
+        }
+    };
+}
+
+pub const COLOR_SLOTS: [ColorSlot; 8] = [
+    color_slot!("Background", background),
+    color_slot!("Text", text),
+    color_slot!("Muted text", muted),
+    color_slot!("Accent", accent),
+    color_slot!("Selection", selection),
+    color_slot!("Border", border),
+    color_slot!("Chips", chip),
+    color_slot!("Errors", error),
+];
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ThemeError {
     #[error("the theme file is too large")]
@@ -180,39 +254,24 @@ impl Theme {
         if !(1..=MAX_NAME_CHARS).contains(&name_chars) {
             return Err(ThemeError::Name);
         }
-        let Theme {
-            shape,
-            text,
-            layout,
-            ..
-        } = &self;
-        for (name, value, min, max) in [
-            ("opacity", self.opacity, 0.0, 1.0),
-            ("shape.radius", shape.radius, 0.0, 40.0),
-            ("shape.row_radius", shape.row_radius, 0.0, 40.0),
-            ("shape.chip_radius", shape.chip_radius, 0.0, 40.0),
-            ("shape.border", shape.border, 0.0, 6.0),
-            ("text.query", text.query, 10.0, 48.0),
-            ("text.name", text.name, 9.0, 32.0),
-            ("text.detail", text.detail, 8.0, 28.0),
-            ("layout.width", layout.width, 360.0, 1600.0),
-            ("layout.row_height", layout.row_height, 24.0, 120.0),
-            ("layout.rows", f32::from(layout.rows), 3.0, 20.0),
-            ("layout.padding", layout.padding, 0.0, 40.0),
-            ("layout.gap", layout.gap, 0.0, 40.0),
-            ("layout.icon", layout.icon, 0.0, 64.0),
-            (
-                "motion.milliseconds",
-                f32::from(self.motion.milliseconds),
-                0.0,
-                1000.0,
-            ),
-        ] {
-            if !(min..=max).contains(&value) {
+        for number in &NUMBERS {
+            let Number { name, min, max, .. } = *number;
+            if !(min..=max).contains(&(number.get)(&self)) {
                 return Err(ThemeError::OutOfRange { name, min, max });
             }
         }
         Ok(self)
+    }
+}
+
+impl std::fmt::Display for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Surface::Acrylic => "Acrylic (blurred)",
+            Surface::Mica => "Mica (wallpaper tint)",
+            Surface::Transparent => "Transparent (no blur)",
+            Surface::Flat => "Flat (solid)",
+        })
     }
 }
 

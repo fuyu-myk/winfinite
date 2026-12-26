@@ -216,3 +216,23 @@ proptest! {
         let _ = Theme::parse(&text);
     }
 }
+
+#[test]
+fn numbers_and_colours_can_be_edited_by_name() {
+    use winfinite_theme::{COLOR_SLOTS, NUMBERS};
+    let mut theme = Theme::default();
+    for number in &NUMBERS {
+        assert!((number.min..=number.max).contains(&(number.get)(&theme)));
+        (number.set)(&mut theme, number.max);
+        assert_eq!((number.get)(&theme), number.max, "{}", number.name);
+        assert!(theme.clone().checked().is_ok());
+        (number.set)(&mut theme, number.max + 1.0);
+        assert!(theme.clone().checked().is_err(), "{}", number.name);
+        (number.set)(&mut theme, number.min);
+    }
+    let red = "#ff0000".parse().unwrap();
+    for slot in &COLOR_SLOTS {
+        (slot.set)(&mut theme.colors, red);
+        assert_eq!((slot.get)(&theme.colors), red);
+    }
+}
