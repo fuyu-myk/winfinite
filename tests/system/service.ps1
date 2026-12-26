@@ -114,7 +114,8 @@ New-Item -ItemType Directory 'D:\wf-shared\mine' | Out-Null
 'x' | Set-Content 'D:\wf-shared\wfeveryone.txt'
 'x' | Set-Content 'D:\wf-shared\mine\wfdiary.txt'
 icacls 'D:\wf-shared' /grant 'Users:(OI)(CI)F' | Out-Null
-icacls 'D:\wf-shared\mine' /inheritance:r /grant 'SYSTEM:(OI)(CI)F' 'wfowner:(OI)(CI)F' | Out-Null
+# The other user may rename the folder, but not look inside.
+icacls 'D:\wf-shared\mine' /inheritance:r /grant 'SYSTEM:(OI)(CI)F' 'wfowner:(OI)(CI)F' 'wfother:(DE,RA,S)' | Out-Null
 net.exe stop WinFiniteIndex | Out-Null
 # The old listing is shown until the new one is ready.
 $listed = Wait-Until 60 { (Search $owner 'wfdiary') -match 'wfdiary' }
@@ -122,8 +123,11 @@ Check 'the owner finds a private file there' ($null -ne $listed)
 Check 'another user finds a shared one' ((Search $other 'wfeveryone') -match 'wfeveryone')
 $text = Search $other 'wfdiary'
 Check 'but not the private one' ($text -notmatch 'wfdiary.txt') $text
-Invoke-As $other 'ren D:\wf-shared\mine old & mkdir D:\wf-shared\mine' | Out-Null
-Check 'the private folder can be swapped' ((Test-Path 'D:\wf-shared\old\wfdiary.txt') -and (Test-Path 'D:\wf-shared\mine'))
+$text = Invoke-As $other 'dir /b D:\wf-shared\mine'
+Check 'which they cannot open either' ($text -notmatch 'wfdiary') $text
+$swap = Invoke-As $other '(ren D:\wf-shared\mine old && mkdir D:\wf-shared\mine && dir D:\wf-shared\mine && echo swapped)'
+$moved = Invoke-As $owner 'dir /b D:\wf-shared\old'
+Check 'the private folder can be swapped' ($swap -match 'swapped' -and $moved -match 'wfdiary') "$swap $moved"
 $text = Search $other 'wfdiary'
 Check 'nor after putting another folder in its place' ($text -notmatch 'wfdiary.txt') $text
 

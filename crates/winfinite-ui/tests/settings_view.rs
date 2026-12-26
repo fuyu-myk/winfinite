@@ -30,7 +30,7 @@ fn sample() -> Launcher {
     let mut launcher = Launcher::new(Capabilities::ALL);
     let request = launcher.search("report".to_owned(), &context).unwrap();
     let response = backend.search(&request, &CancelToken::new()).unwrap();
-    launcher.receive(response, &context);
+    launcher.receive(response, &context, usize::MAX);
     launcher.set_status(BackendStatus::Ready);
     launcher
 }

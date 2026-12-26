@@ -5,7 +5,7 @@ use crate::look::Look;
 use crate::page::{self, Page};
 use crate::{cleanup, system};
 use iced::{Size, Task, window};
-use std::thread;
+use std::{io, thread};
 use winfinite_platform::shell::{self, ShellError};
 use winfinite_platform::window::set_app_icon;
 use winfinite_theme::resolve;
@@ -43,9 +43,7 @@ impl App {
         }
         let draft = self.page.draft.clone();
         self.page = Page::new(&self.settings, &self.library, draft);
-        self.page.tweaks = system::tweaks(&self.folder);
-        self.page.starts_with_windows =
-            winfinite_platform::startup::is_enabled().unwrap_or_default();
+        self.read_system();
         self.watch.watch(Some(self.theme_file()));
         let (id, opened) = window::open(window::Settings {
             size: Size::new(820.0, 760.0),
@@ -58,6 +56,12 @@ impl App {
             .discard()
             .chain(with_handle(id, set_app_icon))
             .chain(window::gain_focus(id))
+    }
+
+    fn read_system(&mut self) {
+        self.page.tweaks = system::tweaks(&self.folder);
+        self.page.starts_with_windows =
+            winfinite_platform::startup::is_enabled().unwrap_or_default();
     }
 
     /// Edits that weren't saved are dropped.
@@ -74,6 +78,7 @@ impl App {
     pub(super) fn on_page(&mut self, event: page::Event) -> Task<Message> {
         use page::Effect;
         let backend = self.settings.backend;
+        let theme = self.theme_id().to_owned();
         let effect = self.page.update(event, &mut self.settings, &self.library);
         match effect {
             Effect::None => {}
@@ -87,7 +92,8 @@ impl App {
                     self.searcher
                         .set_backend(system::backend(self.settings.backend));
                 }
-                if effect == Effect::ThemeSaved || self.theme_id() != self.page.draft.id {
+                let is_other = self.theme_id() != theme;
+                if effect == Effect::ThemeSaved || is_other {
                     self.load_theme();
                 }
                 self.watch.watch(Some(self.theme_file()));
@@ -121,9 +127,11 @@ impl App {
             }
             Effect::CleanUp => match cleanup::run() {
                 Ok(()) => return iced::exit(),
-                Err(e) => self
-                    .page
-                    .complain(format!("Not everything was removed: {e}")),
+                Err(e) => {
+                    self.read_system();
+                    self.page
+                        .complain(format!("Not everything was removed: {e}"));
+                }
             },
         }
         Task::none()
@@ -149,15 +157,20 @@ impl App {
     /// Only administrators may change the service, so Windows asks for consent.
     fn configure_service(&mut self, arguments: Vec<String>) {
         let mailbox = self.mailbox.clone();
+        let choice = self.page.service.clone();
         thread::spawn(move || {
             let result = std::env::current_exe()
                 .map_err(ShellError::from)
                 .and_then(|program| {
                     shell::run_elevated(&program.with_file_name("winfinite.exe"), &arguments)
                 });
-            mailbox.send(Message::ServiceConfigured(
-                result.map_err(|e| e.to_string()),
-            ));
+            let result = result.map_err(|error| match error {
+                ShellError::Failed(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    "This takes longer than expected. The change may still happen.".to_owned()
+                }
+                error => format!("Nothing was changed: {error}."),
+            });
+            mailbox.send(Message::ServiceConfigured(choice, result));
         });
     }
 }

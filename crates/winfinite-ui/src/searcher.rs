@@ -16,8 +16,8 @@ pub enum Found {
         generation: u64,
         message: String,
     },
-    /// What the backend can do may depend on whether it runs.
-    Status(BackendStatus, Capabilities),
+    /// Only a backend that is ready can say what it can do.
+    Status(BackendStatus, Option<Capabilities>),
 }
 
 type SharedBackend = Arc<dyn SearchBackend>;
@@ -100,7 +100,7 @@ impl Shared {
     }
 
     fn run(&self, found: &impl Fn(Found)) {
-        let mut reported: Option<(SharedBackend, BackendStatus)> = None;
+        let mut reported = None;
         loop {
             let (backend, request, cancel) = {
                 let idle = |state: &mut State| {
@@ -123,18 +123,17 @@ impl Shared {
             if cancel.is_cancelled() {
                 continue;
             }
-            let is_known = reported
-                .as_ref()
-                .is_some_and(|(of, known)| Arc::ptr_eq(of, &backend) && *known == status);
-            if !is_known {
-                found(Found::Status(status.clone(), backend.capabilities()));
-                reported = Some((Arc::clone(&backend), status.clone()));
+            let is_ready = status == BackendStatus::Ready;
+            let news = (status, is_ready.then(|| backend.capabilities()));
+            if reported.as_ref() != Some(&news) {
+                found(Found::Status(news.0.clone(), news.1));
+                reported = Some(news);
             }
             let answered = match request {
                 Some(request) => answer(&*backend, &request, &cancel, found),
                 None => true,
             };
-            self.finish(&cancel, answered && status == BackendStatus::Ready);
+            self.finish(&cancel, answered && is_ready);
         }
     }
 
@@ -239,7 +238,10 @@ mod tests {
         backend.set_status(BackendStatus::Starting);
         searcher.wake();
         let first = found.recv_timeout(Duration::from_secs(5)).unwrap();
-        let status = |status| Found::Status(status, Capabilities::ALL);
+        let status = |status: BackendStatus| {
+            let is_ready = status == BackendStatus::Ready;
+            Found::Status(status, is_ready.then_some(Capabilities::ALL))
+        };
         assert_eq!(first, status(BackendStatus::Starting));
         searcher.search(request(1, "budget"));
         assert!(found.recv_timeout(Duration::from_millis(100)).is_err());
@@ -247,10 +249,5 @@ mod tests {
         let ready = found.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(ready, status(BackendStatus::Ready));
         assert_eq!(next_files(&found).hits.len(), 1);
-
-        searcher.set_backend(Arc::new(MockBackend::sample(SystemTime::now())));
-        searcher.wake();
-        let other = found.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(other, status(BackendStatus::Ready));
     }
 }

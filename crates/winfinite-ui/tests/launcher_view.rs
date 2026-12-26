@@ -32,7 +32,7 @@ fn searched(text: &str) -> Launcher {
     if let Some(request) = launcher.search(text.to_owned(), &context) {
         let backend = MockBackend::sample(SystemTime::now());
         let response = backend.search(&request, &CancelToken::new()).unwrap();
-        launcher.receive(response, &context);
+        launcher.receive(response, &context, usize::MAX);
     }
     launcher
 }

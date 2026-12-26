@@ -22,6 +22,7 @@ pub struct Context<'a> {
 pub struct Launcher {
     text: String,
     parsed: Parsed,
+    /// What was chosen, even while the backend can't do it.
     sort: Sort,
     generation: u64,
     is_waiting: bool,
@@ -32,7 +33,9 @@ pub struct Launcher {
     first: usize,
     status: BackendStatus,
     capabilities: Capabilities,
+    /// About something other than the search. Goes away with the next letter.
     error: Option<String>,
+    search_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +68,7 @@ impl Launcher {
             status: BackendStatus::Starting,
             capabilities,
             error: None,
+            search_error: None,
         }
     }
 
@@ -73,7 +77,11 @@ impl Launcher {
     }
 
     pub fn sort(&self) -> Sort {
-        self.sort
+        if self.capabilities.sorts.contains(&self.sort) {
+            self.sort
+        } else {
+            Sort::default()
+        }
     }
 
     pub fn items(&self) -> &[Item] {
@@ -96,11 +104,18 @@ impl Launcher {
         self.capabilities
     }
 
-    pub fn set_capabilities(&mut self, capabilities: Capabilities) {
+    /// Returns what to ask again if this changes the order of the results.
+    pub fn set_capabilities(
+        &mut self,
+        capabilities: Capabilities,
+        context: &Context<'_>,
+    ) -> Option<SearchRequest> {
+        let before = self.sort();
         self.capabilities = capabilities;
-        if !capabilities.sorts.contains(&self.sort) {
-            self.sort = Sort::default();
+        if self.sort() == before {
+            return None;
         }
+        self.search(self.text.clone(), context)
     }
 
     pub fn chips(&self) -> Vec<Chip> {
@@ -124,10 +139,11 @@ impl Launcher {
         );
         self.generation += 1;
         self.error = None;
+        self.search_error = None;
         self.is_waiting = !self.parsed.query.is_empty();
         let known = std::mem::take(&mut self.hits);
         if self.is_waiting {
-            self.hits = refine(&self.parsed.query, known, self.sort, MAX_FILES).0;
+            self.hits = refine(&self.parsed.query, known, self.sort(), MAX_FILES).0;
         }
         self.arrange(context);
         self.select(0, 1);
@@ -143,44 +159,50 @@ impl Launcher {
         self.is_waiting.then(|| SearchRequest {
             generation: self.generation,
             query: self.parsed.query.clone(),
-            sort: self.sort,
+            sort: self.sort(),
             limit: MAX_FILES,
         })
     }
 
     /// Takes a backend's answer. Returns whether it belongs to the current search.
-    pub fn receive(&mut self, response: SearchResponse, context: &Context<'_>) -> bool {
+    pub fn receive(
+        &mut self,
+        response: SearchResponse,
+        context: &Context<'_>,
+        visible: usize,
+    ) -> bool {
         if response.generation != self.generation {
             return false;
         }
         self.is_waiting = false;
-        self.error = None;
+        self.search_error = None;
         if response.hits != self.hits {
             self.hits = response.hits;
-            self.refresh(context);
+            self.refresh(context, visible);
         }
         true
     }
 
     /// Shows changed files, apps or history. Someone who already moved to a row or scrolled stays
     /// there.
-    pub fn refresh(&mut self, context: &Context<'_>) {
+    pub fn refresh(&mut self, context: &Context<'_>, visible: usize) {
         let before = self.selected;
         let chosen = self.current().filter(|_| before > 0).map(Item::key);
         self.arrange(context);
         let kept = chosen.and_then(|key| self.items.iter().position(|item| item.key() == key));
-        self.first = match kept {
+        let first = match kept {
             Some(row) => (self.first + row).saturating_sub(before),
             None if before > 0 => 0,
-            None => self.first.min(self.items.len().saturating_sub(1)),
+            None => self.first,
         };
+        self.first = first.min(self.items.len().saturating_sub(visible));
         self.selected = kept.unwrap_or(0);
     }
 
     pub fn fail(&mut self, generation: u64, message: String) {
         if generation == self.generation {
             self.is_waiting = false;
-            self.error = Some(message);
+            self.search_error = Some(message);
         }
     }
 
@@ -196,7 +218,12 @@ impl Launcher {
         self.items = if self.text.trim().is_empty() {
             recent(&context.ranking, MAX_RECENT)
         } else {
-            merge(&self.parsed.query, &self.hits, self.sort, &context.ranking)
+            merge(
+                &self.parsed.query,
+                &self.hits,
+                self.sort(),
+                &context.ranking,
+            )
         };
     }
 
@@ -262,7 +289,7 @@ impl Launcher {
                 is_error: false,
             })
         };
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().or(self.search_error.as_ref()) {
             return Some(Note {
                 text: error.clone(),
                 is_error: true,
@@ -358,15 +385,15 @@ mod tests {
         let first = launcher.search("rep".to_owned(), &context).unwrap();
         assert_eq!(names(&launcher), ["Report Builder"]);
         let files = ["report.txt", "reply.txt"];
-        assert!(launcher.receive(response(&first, &files), &context));
+        assert!(launcher.receive(response(&first, &files), &context, 4));
         assert_eq!(launcher.items().len(), 3);
 
         let second = launcher.search("report".to_owned(), &context).unwrap();
         assert_eq!(names(&launcher), ["report.txt", "Report Builder"]);
-        assert!(!launcher.receive(response(&first, &files), &context));
+        assert!(!launcher.receive(response(&first, &files), &context, 4));
         assert_eq!(launcher.items().len(), 2);
         launcher.fail(first.generation, "late".to_owned());
-        assert!(launcher.receive(response(&second, &["report.txt", "a report"]), &context));
+        assert!(launcher.receive(response(&second, &["report.txt", "a report"]), &context, 4));
         assert_eq!(launcher.items().len(), 3);
         assert_eq!(launcher.search(String::new(), &context), None);
         assert!(launcher.items().is_empty());
@@ -378,13 +405,13 @@ mod tests {
         let context = fixture.context();
         let mut launcher = Launcher::new(Capabilities::ALL);
         let request = launcher.search("file".to_owned(), &context).unwrap();
-        launcher.receive(response(&request, &["file 1", "file 2"]), &context);
+        launcher.receive(response(&request, &["file 1", "file 2"]), &context, 4);
         launcher.step(true, 8);
         let files = ["file 0", "file 1", "file 2"];
-        launcher.receive(response(&request, &files), &context);
+        launcher.receive(response(&request, &files), &context, 4);
         assert_eq!(launcher.current().unwrap().name(), "file 2");
         launcher.select(0, 8);
-        launcher.receive(response(&request, &["file 9", "file 0"]), &context);
+        launcher.receive(response(&request, &["file 9", "file 0"]), &context, 4);
         assert_eq!(launcher.selected(), 0);
     }
 
@@ -396,9 +423,9 @@ mod tests {
         let files: Vec<&str> = files.iter().map(String::as_str).collect();
         let request = launcher.search("report".to_owned(), &fixture.context());
         let request = request.unwrap();
-        launcher.receive(response(&request, &files), &fixture.context());
+        launcher.receive(response(&request, &files), &fixture.context(), 4);
         launcher.scrolled_to(6);
-        launcher.receive(response(&request, &files), &fixture.context());
+        launcher.receive(response(&request, &files), &fixture.context(), 4);
         assert_eq!((launcher.selected(), launcher.first()), (0, 6));
 
         launcher.select(8, 4);
@@ -409,13 +436,71 @@ mod tests {
             id: "new".to_owned(),
         });
         launcher.show_error("It broke".to_owned());
-        launcher.refresh(&fixture.context());
+        launcher.refresh(&fixture.context(), 4);
         assert_eq!(launcher.current().cloned(), chosen);
         assert_eq!(
             (launcher.selected(), launcher.first()),
             (row + 1, first + 1)
         );
         assert!(launcher.note().unwrap().is_error);
+    }
+
+    #[test]
+    fn a_shorter_list_is_never_scrolled_past_its_end() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let mut launcher = Launcher::new(Capabilities::ALL);
+        let files: Vec<String> = (0..20).map(|i| format!("file {i:02}")).collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        for row in [0, 1] {
+            let request = launcher.search("file".to_owned(), &context).unwrap();
+            launcher.receive(response(&request, &files), &context, 4);
+            launcher.select(row, 4);
+            launcher.scrolled_to(15);
+            launcher.receive(response(&request, &files[..6]), &context, 4);
+            assert_eq!((launcher.selected(), launcher.first()), (row, 2));
+            launcher.scrolled_to(2);
+            launcher.receive(response(&request, &files[..2]), &context, 4);
+            assert_eq!((launcher.selected(), launcher.first()), (row, 0));
+        }
+    }
+
+    #[test]
+    fn results_that_keep_coming_leave_other_errors_alone() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let mut launcher = Launcher::new(Capabilities::ALL);
+        let request = launcher.search("file".to_owned(), &context).unwrap();
+        launcher.fail(request.generation, "too slow".to_owned());
+        assert_eq!(launcher.note().unwrap().text, "too slow");
+        launcher.receive(response(&request, &["file"]), &context, 4);
+        assert!(launcher.note().is_none_or(|note| !note.is_error));
+        launcher.show_error("didn't open".to_owned());
+        launcher.receive(response(&request, &["file", "file 2"]), &context, 4);
+        assert_eq!(launcher.note().unwrap().text, "didn't open");
+        launcher.search("file 2".to_owned(), &context);
+        assert!(launcher.note().is_none_or(|note| !note.is_error));
+    }
+
+    #[test]
+    fn the_chosen_order_comes_back_with_the_backend() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let mut launcher = Launcher::new(Capabilities::ALL);
+        launcher.search("file".to_owned(), &context);
+        launcher.set_sort(Sort::Modified, &context);
+        let less = Capabilities {
+            sorts: &[Sort::Relevance],
+            ..Capabilities::ALL
+        };
+        let again = launcher.set_capabilities(less, &context).unwrap();
+        assert_eq!(
+            (again.sort, launcher.sort()),
+            (Sort::Relevance, Sort::Relevance)
+        );
+        assert_eq!(launcher.set_capabilities(less, &context), None);
+        let again = launcher.set_capabilities(Capabilities::ALL, &context);
+        assert_eq!(again.unwrap().sort, Sort::Modified);
     }
 
     #[test]
@@ -427,7 +512,7 @@ mod tests {
         let request = launcher.search("f".to_owned(), &context).unwrap();
         let files: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
         let files: Vec<&str> = files.iter().map(String::as_str).collect();
-        launcher.receive(response(&request, &files), &context);
+        launcher.receive(response(&request, &files), &context, 4);
         let mut seen = Vec::new();
         for _ in 0..4 {
             launcher.step(true, 3);
@@ -471,20 +556,11 @@ mod tests {
         assert!(text(&launcher).unwrap().contains("45 %"));
         launcher.set_status(BackendStatus::Ready);
         assert_eq!(text(&launcher), None);
-        launcher.receive(response(&request, &[]), &context);
+        launcher.receive(response(&request, &[]), &context, 4);
         assert_eq!(text(&launcher).unwrap(), "Nothing found");
         launcher.search("size:big".to_owned(), &context);
         assert!(text(&launcher).unwrap().starts_with("Sizes look like"));
         launcher.show_error("It broke".to_owned());
         assert!(launcher.note().unwrap().is_error);
-    }
-
-    #[test]
-    fn unsupported_sorting_is_dropped() {
-        let mut launcher = Launcher::new(Capabilities::ALL);
-        launcher.set_sort(Sort::Size, &Fixture::new().context());
-        assert_eq!(launcher.sort(), Sort::Size);
-        launcher.set_capabilities(Capabilities::NONE);
-        assert_eq!(launcher.sort(), Sort::Relevance);
     }
 }

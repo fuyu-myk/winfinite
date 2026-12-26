@@ -1,6 +1,6 @@
 use crate::item::Item;
 use iced::widget::image::Handle;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -10,12 +10,16 @@ use winfinite_platform::apps::icon_path;
 use winfinite_platform::icons::{self, Icon, is_shared_by_type};
 
 const MAX_ICONS: usize = 200;
+/// More than there are rows in view, so that nothing is tried again and again.
+const MAX_FAILED: usize = 100;
 
+#[derive(Default)]
 struct Slot {
-    /// `None` while loading, or when `path` has no icon.
     handle: Option<Handle>,
-    path: PathBuf,
-    is_loading: bool,
+    loading: Option<PathBuf>,
+    /// Files without an icon, often because they are gone. That says nothing about others of the
+    /// same type.
+    failed: HashSet<PathBuf>,
     used: u64,
 }
 
@@ -41,6 +45,10 @@ impl IconStore {
                 loaded(wanted.key, icons::load(&wanted.path, wanted.size));
             }
         });
+        IconStore::new(wanted)
+    }
+
+    fn new(wanted: Sender<Wanted>) -> IconStore {
         IconStore {
             slots: HashMap::new(),
             size: 0,
@@ -66,31 +74,35 @@ impl IconStore {
                 Item::App(app) => icon_path(&app.id),
                 Item::File(hit) => hit.path.clone(),
             };
-            if let Some(slot) = self.slots.get_mut(&key) {
-                slot.used = self.clock;
-                // A file that is gone says nothing about others of its type.
-                let is_worth_trying = slot.handle.is_none() && slot.path != path;
-                if slot.is_loading || !is_worth_trying {
-                    continue;
-                }
+            let slot = self.slots.entry(key.clone()).or_default();
+            slot.used = self.clock;
+            if slot.handle.is_some() || slot.loading.is_some() || slot.failed.contains(&path) {
+                continue;
             }
-            let slot = Slot {
-                handle: None,
-                path: path.clone(),
-                is_loading: true,
-                used: self.clock,
-            };
-            self.slots.insert(key.clone(), slot);
+            slot.loading = Some(path.clone());
             // The thread only ends together with this store.
             self.wanted.send(Wanted { key, path, size }).ok();
         }
         self.evict();
     }
 
+    /// After a failure, another request may find a file that does have the icon.
     pub fn loaded(&mut self, key: &str, icon: Option<Icon>) {
-        if let Some(slot) = self.slots.get_mut(key) {
-            slot.is_loading = false;
-            slot.handle = icon.map(|icon| Handle::from_rgba(icon.width, icon.height, icon.pixels));
+        let Some(slot) = self.slots.get_mut(key) else {
+            return;
+        };
+        let path = slot.loading.take();
+        match icon {
+            Some(icon) => {
+                slot.handle = Some(Handle::from_rgba(icon.width, icon.height, icon.pixels));
+                slot.failed = HashSet::new();
+            }
+            None => {
+                if slot.failed.len() >= MAX_FAILED {
+                    slot.failed.clear();
+                }
+                slot.failed.extend(path);
+            }
         }
     }
 
@@ -130,7 +142,6 @@ fn key(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::time::Duration;
     use winfinite_core::SearchHit;
 
@@ -152,41 +163,60 @@ mod tests {
 
     #[test]
     fn a_missing_file_does_not_cost_its_type_the_icon() {
-        let (sender, loads) = mpsc::channel();
-        let mut store = IconStore::start(move |key, _| {
-            sender.send(key).ok();
-        });
-        let [gone, there] = [file(r"C:\gone.pdf"), file(r"C:\there.pdf")];
-        let loads_for = |store: &mut IconStore, item: &Item| {
-            store.request([item].into_iter(), 32);
-            loads.recv_timeout(Duration::from_millis(200)).is_ok()
-        };
-        assert!(loads_for(&mut store, &gone));
-        store.loaded(&key(&gone), None);
-        assert!(!loads_for(&mut store, &gone));
-        assert!(loads_for(&mut store, &there));
-        let icon = Icon {
-            width: 1,
-            height: 1,
-            pixels: vec![0; 4],
-        };
-        store.loaded(&key(&there), Some(icon));
-        assert!(!loads_for(&mut store, &gone));
-        assert!(store.get(&gone).is_some());
+        let (wanted, requests) = channel();
+        let mut store = IconStore::new(wanted);
+        let files = [r"C:\gone.pdf", r"C:\also gone.pdf", r"C:\there.pdf"].map(file);
+        for item in &files {
+            store.request(files.iter(), 32);
+            let Wanted { key, path, .. } = requests.try_recv().unwrap();
+            assert!(matches!(item, Item::File(hit) if hit.path == path));
+            let icon = path.ends_with(r"C:\there.pdf").then(|| Icon {
+                width: 1,
+                height: 1,
+                pixels: vec![0; 4],
+            });
+            store.loaded(&key, icon);
+        }
+        store.request(files.iter(), 32);
+        assert!(requests.try_recv().is_err());
+        assert!(files.iter().all(|file| store.get(file).is_some()));
+    }
+
+    #[test]
+    fn files_without_an_icon_are_tried_once() {
+        let (wanted, requests) = channel();
+        let mut store = IconStore::new(wanted);
+        let files = [r"C:\gone.pdf", r"C:\also gone.pdf"].map(file);
+        let mut tries = 0;
+        store.request(files.iter(), 32);
+        while let Ok(Wanted { key, .. }) = requests.try_recv() {
+            tries += 1;
+            store.loaded(&key, None);
+            store.request(files.iter(), 32);
+        }
+        assert_eq!(tries, 2);
     }
 
     #[test]
     fn each_icon_is_loaded_once_and_the_store_stays_small() {
-        let (sender, loaded) = mpsc::channel();
-        let mut store = IconStore::start(move |key, _| {
-            sender.send(key).ok();
-        });
+        let (wanted, requests) = channel();
+        let mut store = IconStore::new(wanted);
         let items: Vec<Item> = (0..300).map(|i| file(&format!(r"C:\{i}.exe"))).collect();
         store.request(items.iter(), 32);
         store.request(items[290..].iter(), 32);
         assert!(store.slots.len() <= MAX_ICONS);
-        let count = std::iter::from_fn(|| loaded.recv_timeout(Duration::from_secs(1)).ok());
-        assert_eq!(count.take(300).count(), 300);
-        assert!(loaded.try_recv().is_err());
+        assert_eq!(requests.try_iter().count(), 300);
+    }
+
+    #[test]
+    fn requests_are_answered() {
+        let (sender, answers) = channel();
+        let mut store = IconStore::start(move |key, _| {
+            sender.send(key).ok();
+        });
+        let item = file(r"C:\a.pdf");
+        store.request([&item].into_iter(), 32);
+        let answer = answers.recv_timeout(Duration::from_secs(30));
+        assert_eq!(answer.unwrap(), key(&item));
     }
 }

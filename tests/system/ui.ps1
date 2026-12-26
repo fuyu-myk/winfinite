@@ -39,7 +39,6 @@ public static class Desk {
     }
     public static Rect Place(IntPtr window) { Rect rect; GetWindowRect(window, out rect); return rect; }
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
-    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr canvas);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr canvas, int x, int y);
     static readonly IntPtr Screen = GetDC(IntPtr.Zero);
 
@@ -82,21 +81,6 @@ public static class Desk {
         Press(keys);
         while (watch.ElapsedMilliseconds < 5000)
             if (GetPixel(Screen, place.Left + 6, place.Top + below) != before) return watch.Elapsed.TotalMilliseconds;
-        return -1;
-    }
-    // Reading the screen takes 15 to 30 ms on machines without a graphics card. Reading what the
-    // window drew doesn't, but leaves out the time until Windows shows it.
-    public static uint Drawn(IntPtr window, int below) {
-        IntPtr canvas = GetDC(window);
-        uint pixel = GetPixel(canvas, 6, below);
-        ReleaseDC(window, canvas);
-        return pixel;
-    }
-    public static double UntilDrawn(IntPtr window, int below, uint wanted, params byte[] keys) {
-        var watch = Stopwatch.StartNew();
-        Press(keys);
-        while (watch.ElapsedMilliseconds < 5000)
-            if (Drawn(window, below) == wanted) return watch.Elapsed.TotalMilliseconds;
         return -1;
     }
     public static int Height(IntPtr window) { var rect = Place(window); return rect.Bottom - rect.Top; }
@@ -236,24 +220,18 @@ Start-Sleep -Milliseconds 300
 Send-Text '^v'
 Start-Sleep 1
 $tall = [Desk]::Height($window)
-$drawn = [Desk]::Drawn($window, $tall - 6)
 $paste = @($Control, [byte][char]'V')
-function Measure-Results($Measure) {
-    foreach ($round in 0..20) {
-        [Desk]::Press(@($Escape))
-        Start-Sleep -Milliseconds 100
-        [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
-        Start-Sleep -Milliseconds 100
-        Show-Launcher $window | Out-Null
-        Start-Sleep -Milliseconds 250
-        & $Measure
-    }
+$results = foreach ($round in 0..20) {
+    [Desk]::Press(@($Escape))
+    Start-Sleep -Milliseconds 100
+    [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
+    Start-Sleep -Milliseconds 100
+    Show-Launcher $window | Out-Null
+    Start-Sleep -Milliseconds 250
+    [Desk]::UntilPainted($window, $tall - 6, $paste)
 }
-# The GPU renderer draws where this can't look.
-if ($drawn -notin 0, [uint32]::MaxValue) {
-    Write-Times 'key to drawn file results' (Measure-Results { [Desk]::UntilDrawn($window, $tall - 6, $drawn, $paste) }) 50
-}
-Write-Times 'key to file results on the screen' (Measure-Results { [Desk]::UntilPainted($window, $tall - 6, $paste) }) 50
+# Without a graphics card, every look at the screen takes 15 to 30 ms, which is part of this.
+Write-Times 'key to file results on the screen' $results 50
 [Desk]::Press(@($Escape))
 Start-Sleep -Milliseconds 100
 [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null

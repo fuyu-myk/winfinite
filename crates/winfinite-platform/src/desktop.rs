@@ -314,9 +314,11 @@ mod system {
                         reply.send(self.set_hotkey(hotkey)).ok();
                     }
                     Command::PauseIn(apps) => {
-                        self.set_hook(!apps.is_empty());
-                        self.paused_apps.replace(apps);
+                        if self.paused_apps.replace(apps) != *self.paused_apps.borrow() {
+                            self.is_lost.set(false);
+                        }
                         self.follow_foreground();
+                        self.update_hook();
                     }
                     Command::Stop => {
                         // SAFETY: the window belongs to this thread and is destroyed once.
@@ -335,6 +337,7 @@ mod system {
                 self.hotkey.set(previous);
             }
             self.follow_foreground();
+            self.update_hook();
             result
         }
 
@@ -384,6 +387,11 @@ mod system {
                 }
                 Err(_) => {}
             }
+        }
+
+        /// A lost hotkey may be free again once another window is in front.
+        fn update_hook(&self) {
+            self.set_hook(self.is_lost.get() || !self.paused_apps.borrow().is_empty());
         }
 
         /// Watches which window is in front. This only receives notifications and doesn't load

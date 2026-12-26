@@ -7,7 +7,7 @@ use crate::launcher::{Context, Escape, Launcher};
 use crate::look::Look;
 use crate::page::{self, Page};
 use crate::searcher::{Found, Searcher};
-use crate::settings::Settings;
+use crate::settings::{ServiceChoice, Settings};
 use crate::view::launcher as launcher_view;
 use crate::watch::FileWatch;
 use crate::{store, system};
@@ -50,7 +50,7 @@ pub enum Message {
     ThemeFileSaved,
     Opened(String),
     NotOpened(NotOpened),
-    ServiceConfigured(Result<(), String>),
+    ServiceConfigured(ServiceChoice, Result<(), String>),
 }
 
 #[derive(Debug, Clone)]
@@ -208,15 +208,16 @@ impl App {
             Message::Desktop(event) => self.on_desktop(event),
             Message::Found(found) => self.on_found(found),
             Message::Icon(key, icon) => {
+                let has_failed = icon.is_none();
                 self.icons.loaded(&key, icon);
+                if has_failed {
+                    self.request_icons();
+                }
                 Task::none()
             }
             Message::Apps(Some(apps)) => {
                 self.apps = apps;
-                let first = self.launcher.first();
-                let context = context(&self.apps, &self.usage, &self.settings);
-                self.launcher.refresh(&context);
-                self.after_news(first)
+                self.refresh()
             }
             Message::Apps(None) => {
                 self.apps_listed = None;
@@ -242,14 +243,14 @@ impl App {
                 Task::none()
             }
             Message::NotOpened(failure) => self.report_failure(&failure),
-            Message::ServiceConfigured(result) => {
+            Message::ServiceConfigured(choice, result) => {
                 match result {
                     Ok(()) => {
-                        self.settings.service = self.page.service.clone();
+                        self.settings.service = choice;
                         self.save_settings();
                         self.page.tell("The service uses the new settings.");
                     }
-                    Err(e) => self.page.complain(format!("Nothing was changed: {e}")),
+                    Err(message) => self.page.complain(message),
                 }
                 Task::none()
             }
@@ -275,6 +276,9 @@ impl App {
                 }
                 self.preferences = now;
                 self.refresh_theme();
+                if self.is_visible || self.settings_window.is_some() {
+                    self.watch.watch(Some(self.theme_file()));
+                }
                 Task::batch([self.fit(), self.dress()])
             }
         }
@@ -282,10 +286,11 @@ impl App {
 
     fn on_found(&mut self, found: Found) -> Task<Message> {
         let first = self.launcher.first();
+        let rows = self.rows();
+        let context = context(&self.apps, &self.usage, &self.settings);
         match found {
             Found::Files(response) => {
-                let context = context(&self.apps, &self.usage, &self.settings);
-                if !self.is_visible || !self.launcher.receive(response, &context) {
+                if !self.is_visible || !self.launcher.receive(response, &context, rows) {
                     return Task::none();
                 }
             }
@@ -295,9 +300,22 @@ impl App {
             } => self.launcher.fail(generation, message),
             Found::Status(status, capabilities) => {
                 self.launcher.set_status(status);
-                self.launcher.set_capabilities(capabilities);
+                let again = capabilities
+                    .and_then(|known| self.launcher.set_capabilities(known, &context))
+                    .filter(|_| self.is_visible);
+                if let Some(request) = again {
+                    self.searcher.search(request);
+                }
             }
         }
+        self.after_news(first)
+    }
+
+    fn refresh(&mut self) -> Task<Message> {
+        let first = self.launcher.first();
+        let rows = self.rows();
+        let context = context(&self.apps, &self.usage, &self.settings);
+        self.launcher.refresh(&context, rows);
         self.after_news(first)
     }
 
@@ -530,7 +548,7 @@ impl App {
         }
         // Someone may be typing again by now.
         let shown = if self.is_visible {
-            Task::none()
+            self.refresh()
         } else {
             self.show()
         };
@@ -628,8 +646,16 @@ fn context<'a>(
     }
 }
 
+/// A file on a drive that is only unplugged may come back.
 fn is_gone(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    let is_missing = |path: &Path| {
+        fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    is_missing(path)
+        && path
+            .ancestors()
+            .last()
+            .is_some_and(|root| !is_missing(root))
 }
 
 fn unix_now() -> i64 {
@@ -647,7 +673,7 @@ fn sample() -> Launcher {
     if let Some(request) = launcher.search("report".to_owned(), &context)
         && let Ok(response) = backend.search(&request, &Default::default())
     {
-        launcher.receive(response, &context);
+        launcher.receive(response, &context, usize::MAX);
     }
     launcher.set_status(BackendStatus::Ready);
     launcher
