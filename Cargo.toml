@@ -21,6 +21,7 @@ undocumented_unsafe_blocks = "deny"
 winfinite-core = { path = "crates/winfinite-core" }
 winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
+winfinite-ipc = { path = "crates/winfinite-ipc" }
 winfinite-ntfs = { path = "crates/winfinite-ntfs" }
 
 anyhow = "1"
@@ -30,12 +31,14 @@ criterion = "0.8"
 flate2 = "1"
 jiff = "0.2"
 memchr = "2.8"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
 windows = "0.101"
+windows-service = "0.8"
 
 [profile.release]
 lto = "thin"
