@@ -64,6 +64,7 @@ jobs:
         with:
           key: system
       - run: cargo build --release --locked -p winfinite-cli -p winfinite-service
+      - run: cargo test --release --locked -p winfinite-ipc --test live_redirect --no-run
       - name: Install, attack and remove the service
         shell: pwsh
         run: tests/system/service.ps1

@@ -102,6 +102,10 @@ $text = Search $other 'ext:txt in:C:\wf-private'
 Check 'nor by listing the folder' ($text.Trim() -eq '') $text
 Check 'another user finds shared files' ((Search $other 'wfpublic') -match 'wfpublic report')
 
+Copy-Item (Get-ChildItem target\release\deps\live_redirect-*.exe | Sort-Object LastWriteTime)[-1] "$Shared\redirect.exe"
+$text = Invoke-As $other "`"$Shared\redirect.exe`" --ignored --nocapture"
+Check 'nor by pointing C: somewhere else' ($text -match 'nothing was revealed') $text
+
 Write-Host '--- live changes'
 'x' | Set-Content "$Shared\wflive.txt"
 $seconds = Wait-Until 10 { (Search $owner 'wflive') -match 'wflive' }
