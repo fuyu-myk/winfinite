@@ -1,12 +1,8 @@
 use crate::backend::{
     BackendError, BackendStatus, CancelToken, Capabilities, SearchBackend, SearchHit,
-    SearchRequest, SearchResponse, Sort,
+    SearchRequest, SearchResponse,
 };
-use crate::matcher::{
-    Entry, FilterMatcher, TextMatcher, extension, file_name, folded_path, unix_seconds,
-};
-use crate::rank::{FUZZY_BELOW, place_score, placement, score};
-use std::cmp::Reverse;
+use crate::refine::refine;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -119,79 +115,17 @@ impl SearchBackend for MockBackend {
                 ..SearchResponse::default()
             });
         }
-        let text = TextMatcher::new(&request.query);
-        let filters = FilterMatcher::new(&request.query);
-        let candidates: Vec<(&SearchHit, Vec<u8>)> = self
-            .files
-            .iter()
-            .map(|hit| (hit, folded_path(&hit.path)))
-            .filter(|(hit, path)| {
-                filters.matches(&Entry {
-                    path,
-                    is_dir: hit.is_dir,
-                    size: hit.size,
-                    modified: unix_seconds(hit),
-                })
-            })
-            .collect();
-        let mut scratch = Vec::new();
-        let mut found: Vec<(i32, &SearchHit)> = Vec::new();
-        for (hit, path) in &candidates {
-            if let Some(matched) = text.classify(file_name(path), &mut scratch) {
-                let place = placement(path);
-                let score = if text.has_required() {
-                    score(matched, file_name(path).len(), place)
-                } else {
-                    place_score(place)
-                };
-                found.push((score, hit));
-            }
-        }
-        if found.len() < FUZZY_BELOW.min(request.limit) {
-            for (hit, path) in &candidates {
-                if let Some(matched) = text.classify_fuzzy(file_name(path), &mut scratch) {
-                    let score = score(matched, file_name(path).len(), placement(path));
-                    found.push((score, hit));
-                }
-            }
-        }
-        sort_hits(&mut found, request.sort, text.has_required());
+        let (hits, truncated) = refine(
+            &request.query,
+            self.files.iter().cloned(),
+            request.sort,
+            request.limit,
+        );
         Ok(SearchResponse {
             generation: request.generation,
-            truncated: found.len() > request.limit,
-            hits: found
-                .into_iter()
-                .take(request.limit)
-                .map(|(_, hit)| hit.clone())
-                .collect(),
+            hits,
             partial_metadata: false,
+            truncated,
         })
     }
-}
-
-/// Orders scored hits. Relevance breaks ties, and orders searches without text, by newest first.
-pub fn sort_hits(found: &mut [(i32, &SearchHit)], sort: Sort, has_text: bool) {
-    let name = |hit: &SearchHit| {
-        let path = folded_path(&hit.path);
-        (file_name(&path).to_vec(), hit.path.clone())
-    };
-    match sort {
-        Sort::Relevance if has_text => {
-            found.sort_by_cached_key(|(score, hit)| {
-                (Reverse(*score), Reverse(hit.modified), name(hit))
-            });
-        }
-        Sort::Relevance | Sort::Modified => {
-            found.sort_by_cached_key(|(_, hit)| (Reverse(hit.modified), name(hit)));
-        }
-        Sort::Name => found.sort_by_cached_key(|(_, hit)| name(hit)),
-        Sort::Size => found.sort_by_cached_key(|(_, hit)| (Reverse(hit.size), name(hit))),
-    }
-}
-
-/// The lowercase extension of a hit, if it is a file and has one.
-pub fn hit_extension(hit: &SearchHit) -> Option<String> {
-    let path = folded_path(&hit.path);
-    let ext = extension(file_name(&path)).filter(|_| !hit.is_dir)?;
-    std::str::from_utf8(ext).ok().map(str::to_owned)
 }

@@ -8,6 +8,8 @@ pub mod matcher;
 pub mod mock;
 pub mod query;
 pub mod rank;
+mod refine;
+pub mod time;
 pub mod usage;
 pub mod wtf8;
 
@@ -18,5 +20,6 @@ pub use backend::{
 pub use folders::{FolderResolver, KnownFolder};
 pub use kind::Kind;
 pub use query::{Filter, FilterKey, Hint, Node, ParseContext, Parsed, Query, Term, parse};
+pub use refine::refine;
 
 pub const DISPLAY_NAME: &str = "WinFinite";

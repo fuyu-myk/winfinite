@@ -19,6 +19,7 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 winfinite-core = { path = "crates/winfinite-core" }
+winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
 
 anyhow = "1"
@@ -32,6 +33,7 @@ rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
+windows = "0.101"
 
 [profile.release]
 lto = "thin"
