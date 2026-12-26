@@ -1,0 +1,38 @@
+[package]
+name = "winfinite-ui"
+description = "The WinFinite launcher window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "winfinite-ui"
+path = "src/main.rs"
+
+[features]
+gpu = ["iced/wgpu"]
+
+[lints]
+workspace = true
+
+[dependencies]
+iced.workspace = true
+jiff.workspace = true
+rfd.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+winfinite-core.workspace = true
+winfinite-platform.workspace = true
+winfinite-theme.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winfinite-everything.workspace = true
+winfinite-ipc.workspace = true
+
+[dev-dependencies]
+iced_test.workspace = true
+tempfile.workspace = true
