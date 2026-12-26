@@ -3,7 +3,7 @@ use iced::advanced::layout::{Limits, Node};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, mouse, overlay, renderer, text};
 use iced::widget::text_input::{self, Value};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, keyboard};
+use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, keyboard, touch};
 
 type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
 
@@ -96,6 +96,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Field<'_, Message> {
             }
             // The field would give up the focus.
             Event::Mouse(mouse::Event::ButtonPressed(_)) if !cursor.is_over(layout.bounds()) => {
+                return;
+            }
+            Event::Touch(touch::Event::FingerPressed { position, .. })
+                if !layout.bounds().contains(*position) =>
+            {
                 return;
             }
             _ => {}

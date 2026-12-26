@@ -1,3 +1,5 @@
+mod settings_window;
+
 use crate::icon_store::IconStore;
 use crate::item::{Command, Item, Ranking};
 use crate::keys::Press;
@@ -14,19 +16,19 @@ use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use iced::widget::operation;
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Element, Size, Subscription, Task, Theme, clipboard, theme, window};
-use std::path::PathBuf;
-use std::thread;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, io, thread};
 use winfinite_core::usage::UsageHistory;
-use winfinite_core::{BackendStatus, DISPLAY_NAME, SearchBackend};
+use winfinite_core::{BackendStatus, Capabilities, DISPLAY_NAME, SearchBackend};
 use winfinite_platform::apps::{self, App as InstalledApp};
 use winfinite_platform::desktop::{Desktop, DesktopEvent};
 use winfinite_platform::folders::{known_folder, settings_folder};
 use winfinite_platform::icons::Icon;
 use winfinite_platform::preferences::{self, Preferences};
-use winfinite_platform::shell;
+use winfinite_platform::shell::{self, ShellError};
 use winfinite_platform::window::{
-    Handle, activate, apply_surface, place_under_cursor, remove_buttons, set_app_icon,
+    Handle, activate, apply_surface, place_under_cursor, remove_buttons,
 };
 use winfinite_theme::{Library, resolve};
 
@@ -40,15 +42,22 @@ pub enum Message {
     Desktop(DesktopEvent),
     Found(Found),
     Icon(String, Option<Icon>),
-    Apps(Vec<InstalledApp>),
+    Apps(Option<Vec<InstalledApp>>),
     Launcher(launcher_view::Event),
     Page(page::Event),
     Window(window::Id, window::Event),
     Frame(Instant),
     ThemeFileSaved,
-    /// Something was opened, or couldn't be.
-    Opened(String, Result<(), String>),
+    Opened(String),
+    NotOpened(NotOpened),
     ServiceConfigured(Result<(), String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct NotOpened {
+    key: String,
+    is_gone: bool,
+    error: String,
 }
 
 /// Lets background threads talk to the app.
@@ -68,6 +77,8 @@ pub struct App {
     library: Library,
     preferences: Preferences,
     look: Look,
+    /// Replaces the look of the launcher while it fades in.
+    faded: Option<Look>,
     launcher: Launcher,
     window: window::Id,
     window_size: Size,
@@ -104,7 +115,8 @@ impl App {
         let (chosen, theme_error) = library.load_or_default(&id);
         let look = Look::new(resolve(&chosen, &preferences.environment));
         let backend = system::backend(settings.backend);
-        let launcher = Launcher::new(backend.capabilities());
+        // The backend says what it can really do once it is asked for its status.
+        let launcher = Launcher::new(Capabilities::ALL);
         let window_size = launcher_view::size(&launcher, &look);
         let (window, opened) = window::open(launcher_window(window_size));
         let page = Page::new(&settings, &library, page::Draft::new(&id, chosen));
@@ -129,6 +141,7 @@ impl App {
             library,
             preferences,
             look,
+            faded: None,
             launcher,
             window,
             window_size,
@@ -198,26 +211,37 @@ impl App {
                 self.icons.loaded(&key, icon);
                 Task::none()
             }
-            Message::Apps(apps) => {
+            Message::Apps(Some(apps)) => {
                 self.apps = apps;
-                self.search(self.launcher.text().to_owned())
+                let first = self.launcher.first();
+                let context = context(&self.apps, &self.usage, &self.settings);
+                self.launcher.refresh(&context);
+                self.after_news(first)
+            }
+            Message::Apps(None) => {
+                self.apps_listed = None;
+                Task::none()
             }
             Message::Launcher(event) => self.on_launcher(event),
             Message::Page(event) => self.on_page(event),
             Message::Window(id, event) => self.on_window(id, &event),
             Message::Frame(now) => {
-                self.look.strength = self.fade.interpolate(0.0, 1.0, now);
+                let strength = self.fade.interpolate(0.0, 1.0, now);
+                self.faded = (strength < 1.0).then(|| Look {
+                    strength,
+                    ..self.look.clone()
+                });
                 Task::none()
             }
             Message::ThemeFileSaved => {
-                self.load_theme();
+                self.refresh_theme();
                 self.fit()
             }
-            Message::Opened(key, Ok(())) => {
+            Message::Opened(key) => {
                 self.remember(&key);
                 Task::none()
             }
-            Message::Opened(key, Err(error)) => self.report_failure(&key, error),
+            Message::NotOpened(failure) => self.report_failure(&failure),
             Message::ServiceConfigured(result) => {
                 match result {
                     Ok(()) => {
@@ -250,13 +274,14 @@ impl App {
                     return Task::none();
                 }
                 self.preferences = now;
-                self.load_theme();
+                self.refresh_theme();
                 Task::batch([self.fit(), self.dress()])
             }
         }
     }
 
     fn on_found(&mut self, found: Found) -> Task<Message> {
+        let first = self.launcher.first();
         match found {
             Found::Files(response) => {
                 let context = context(&self.apps, &self.usage, &self.settings);
@@ -268,9 +293,21 @@ impl App {
                 generation,
                 message,
             } => self.launcher.fail(generation, message),
-            Found::Status(status) => self.launcher.set_status(status),
+            Found::Status(status, capabilities) => {
+                self.launcher.set_status(status);
+                self.launcher.set_capabilities(capabilities);
+            }
         }
+        self.after_news(first)
+    }
+
+    /// Only scrolls when the rows moved from where they were, or the wheel could never win against
+    /// results that keep coming.
+    fn after_news(&mut self, first: usize) -> Task<Message> {
         self.request_icons();
+        if self.launcher.first() == first {
+            return self.fit();
+        }
         Task::batch([self.fit(), self.follow_selection()])
     }
 
@@ -418,7 +455,10 @@ impl App {
 
     fn start_fade(&mut self) {
         let duration = u64::from(self.look.resolved.theme.motion.milliseconds);
-        self.look.strength = if duration == 0 { 1.0 } else { 0.0 };
+        self.faded = (duration > 0).then(|| Look {
+            strength: 0.0,
+            ..self.look.clone()
+        });
         self.fade = Animation::new(false)
             .easing(Easing::EaseOut)
             .duration(Duration::from_millis(duration))
@@ -427,6 +467,7 @@ impl App {
 
     fn hide(&mut self) -> Task<Message> {
         self.is_visible = false;
+        self.faded = None;
         self.searcher.rest();
         self.launcher.reset();
         if self.settings_window.is_none() {
@@ -463,9 +504,14 @@ impl App {
             return Task::none();
         };
         let mailbox = self.mailbox.clone();
-        thread::spawn(move || {
-            let result = shell::perform(&action).map_err(|e| e.to_string());
-            mailbox.send(Message::Opened(item.key(), result));
+        thread::spawn(move || match shell::perform(&action) {
+            Ok(()) => mailbox.send(Message::Opened(item.key())),
+            Err(ShellError::Declined) => {}
+            Err(ShellError::Failed(error)) => mailbox.send(Message::NotOpened(NotOpened {
+                key: item.key(),
+                is_gone: matches!(&item, Item::File(hit) if is_gone(&hit.path)),
+                error: error.to_string(),
+            })),
         });
         self.hide()
     }
@@ -477,13 +523,20 @@ impl App {
         }
     }
 
-    fn report_failure(&mut self, key: &str, error: String) -> Task<Message> {
-        self.usage.forget(key);
-        self.save_usage();
-        let task = self.show();
+    fn report_failure(&mut self, failure: &NotOpened) -> Task<Message> {
+        if failure.is_gone {
+            self.usage.forget(&failure.key);
+            self.save_usage();
+        }
+        // Someone may be typing again by now.
+        let shown = if self.is_visible {
+            Task::none()
+        } else {
+            self.show()
+        };
         self.launcher
-            .show_error(format!("That didn't open: {error}"));
-        Task::batch([task, self.fit()])
+            .show_error(format!("That didn't open: {}", failure.error));
+        Task::batch([shown, self.fit()])
     }
 
     fn save_usage(&mut self) {
@@ -506,7 +559,7 @@ impl App {
         }
         self.apps_listed = Some(Instant::now());
         let mailbox = self.mailbox.clone();
-        thread::spawn(move || mailbox.send(Message::Apps(apps::installed())));
+        thread::spawn(move || mailbox.send(Message::Apps(apps::installed().ok())));
     }
 
     fn theme_id(&self) -> &str {
@@ -515,138 +568,6 @@ impl App {
 
     fn theme_file(&self) -> PathBuf {
         self.library.path(self.theme_id())
-    }
-
-    fn load_theme(&mut self) {
-        let id = self.theme_id().to_owned();
-        let (chosen, error) = self.library.load_or_default(&id);
-        self.page.draft = page::Draft::new(&id, chosen);
-        self.apply_draft();
-        if let Some(error) = error {
-            let message = format!("The theme \"{id}\" can't be used: {error}");
-            self.launcher.show_error(message.clone());
-            self.page.complain(message);
-        }
-    }
-
-    fn apply_draft(&mut self) {
-        let resolved = resolve(&self.page.draft.theme, &self.preferences.environment);
-        self.look = Look::new(resolved);
-    }
-
-    fn open_settings(&mut self) -> Task<Message> {
-        if let Some(window) = self.settings_window {
-            return window::gain_focus(window);
-        }
-        let draft = self.page.draft.clone();
-        self.page = Page::new(&self.settings, &self.library, draft);
-        self.page.tweaks = system::tweaks(&self.folder);
-        self.page.starts_with_windows =
-            winfinite_platform::startup::is_enabled().unwrap_or_default();
-        self.watch.watch(Some(self.theme_file()));
-        let (id, opened) = window::open(window::Settings {
-            size: Size::new(820.0, 760.0),
-            min_size: Some(Size::new(640.0, 480.0)),
-            position: window::Position::Centered,
-            ..window::Settings::default()
-        });
-        self.settings_window = Some(id);
-        opened
-            .discard()
-            .chain(with_handle(id, set_app_icon))
-            .chain(window::gain_focus(id))
-    }
-
-    /// Edits that weren't saved are dropped.
-    fn close_page(&mut self) {
-        self.settings_window = None;
-        if self.page.draft.is_changed {
-            self.load_theme();
-        }
-        if !self.is_visible {
-            self.watch.watch(None);
-        }
-    }
-
-    fn on_page(&mut self, event: page::Event) -> Task<Message> {
-        use page::Effect;
-        let backend = self.settings.backend;
-        let effect = self.page.update(event, &mut self.settings, &self.library);
-        match effect {
-            Effect::None => {}
-            Effect::Changed => {
-                let notice = self.page.notice.take();
-                self.save_settings();
-                if let Some(desktop) = &self.desktop {
-                    desktop.pause_in(self.settings.paused_apps.clone());
-                }
-                if backend != self.settings.backend {
-                    let backend = system::backend(self.settings.backend);
-                    self.launcher.set_capabilities(backend.capabilities());
-                    self.searcher.set_backend(backend);
-                }
-                self.load_theme();
-                self.watch.watch(Some(self.theme_file()));
-                self.page.notice = self.page.notice.take().or(notice);
-                return self.fit();
-            }
-            Effect::Preview => {
-                self.apply_draft();
-                return self.fit();
-            }
-            Effect::Hotkey(hotkey) => self.set_hotkey(hotkey),
-            Effect::StartWithWindows(wanted) => {
-                match winfinite_platform::startup::set_enabled(wanted) {
-                    Ok(()) => self.page.starts_with_windows = wanted,
-                    Err(e) => self.page.complain(format!("This can't be changed: {e}")),
-                }
-            }
-            Effect::ClearHistory => {
-                self.usage.clear();
-                self.save_usage();
-                self.page.tell("The history is empty now.");
-            }
-            Effect::ConfigureService(arguments) => self.configure_service(arguments),
-            Effect::PickImport => return pick(false),
-            Effect::PickExport => return pick(true),
-            Effect::Tweak(id, wanted) => {
-                if let Err(e) = system::set_tweak(&self.folder, id, wanted) {
-                    self.page.complain(format!("Nothing was changed: {e}."));
-                }
-                self.page.tweaks = system::tweaks(&self.folder);
-            }
-        }
-        Task::none()
-    }
-
-    fn set_hotkey(&mut self, hotkey: winfinite_platform::hotkey::Hotkey) {
-        let result = match &self.desktop {
-            Some(desktop) => desktop.set_hotkey(hotkey).map_err(|e| e.to_string()),
-            None => self.start_desktop(),
-        };
-        match result {
-            Ok(()) => {
-                self.settings.hotkey = hotkey;
-                self.save_settings();
-                self.page.tell(format!("{hotkey} opens the launcher now."));
-            }
-            Err(e) => self
-                .page
-                .complain(format!("This hotkey can't be used: {e}.")),
-        }
-    }
-
-    /// Only administrators may change the service, so Windows asks for consent.
-    fn configure_service(&mut self, arguments: Vec<String>) {
-        let mailbox = self.mailbox.clone();
-        thread::spawn(move || {
-            let result = std::env::current_exe()
-                .map(|program| program.with_file_name("winfinite.exe"))
-                .and_then(|program| shell::run_elevated(&program, &arguments));
-            mailbox.send(Message::ServiceConfigured(
-                result.map_err(|e| e.to_string()),
-            ));
-        });
     }
 
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
@@ -658,7 +579,8 @@ impl App {
             return crate::view::settings::view(&self.page, &self.settings, &sample, &self.look)
                 .map(Message::Page);
         }
-        launcher_view::view(&self.launcher, &self.icons, &self.look).map(Message::Launcher)
+        let look = self.faded.as_ref().unwrap_or(&self.look);
+        launcher_view::view(&self.launcher, &self.icons, look).map(Message::Launcher)
     }
 
     pub fn title(&self, id: window::Id) -> String {
@@ -683,7 +605,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let events = window::events().map(|(id, event)| Message::Window(id, event));
-        if self.is_visible && self.look.strength < 1.0 {
+        if self.is_visible && self.faded.is_some() {
             return Subscription::batch([events, window::frames().map(Message::Frame)]);
         }
         events
@@ -704,6 +626,10 @@ fn context<'a>(
         folders: &known_folder,
         fold_kana: settings.fold_kana,
     }
+}
+
+fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 fn unix_now() -> i64 {
@@ -755,19 +681,4 @@ fn with_handle(id: window::Id, act: impl FnOnce(Handle) + Send + 'static) -> Tas
         }
     })
     .discard()
-}
-
-fn pick(is_export: bool) -> Task<Message> {
-    let dialog = rfd::AsyncFileDialog::new().add_filter("Theme", &["toml"]);
-    let path = |file: Option<rfd::FileHandle>| file.map(|file| file.path().to_owned());
-    if is_export {
-        let dialog = dialog.set_file_name("theme.toml").save_file();
-        Task::perform(dialog, move |file| {
-            Message::Page(page::Event::ExportTo(path(file)))
-        })
-    } else {
-        Task::perform(dialog.pick_file(), move |file| {
-            Message::Page(page::Event::ImportFrom(path(file)))
-        })
-    }
 }

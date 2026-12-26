@@ -163,6 +163,29 @@ fn general<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Elemen
         ),
         small("The history stays on this computer.", look),
         action("Clear history", Event::ClearHistory, look),
+        heading("Before uninstalling"),
+        clean_up(page.is_cleaning_up, look),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn clean_up(is_asking: bool, look: &Look) -> Element<'_, Event> {
+    if !is_asking {
+        let label = "Delete my settings and undo changes to Windows";
+        return action(label, Event::AskCleanUp(true), look);
+    }
+    column![
+        small(
+            "This deletes your settings, own themes and history, undoes what you changed in the \
+             Windows tab, and quits. It can't be undone.",
+            look
+        ),
+        row![
+            action("Delete and quit", Event::CleanUp, look),
+            action("Cancel", Event::AskCleanUp(false), look),
+        ]
+        .spacing(GAP),
     ]
     .spacing(GAP)
     .into()

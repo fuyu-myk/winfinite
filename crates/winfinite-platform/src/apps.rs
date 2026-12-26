@@ -1,3 +1,4 @@
+use std::io;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,12 +9,12 @@ pub struct App {
 }
 
 /// Lists what the Start menu offers. Can take a while, so call it on a background thread.
-pub fn installed() -> Vec<App> {
-    let mut apps = system::installed();
+pub fn installed() -> io::Result<Vec<App>> {
+    let mut apps = system::installed()?;
     apps.retain(|app| is_worth_showing(&app.name));
     apps.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     apps.dedup_by(|a, b| a.name == b.name && a.id == b.id);
-    apps
+    Ok(apps)
 }
 
 fn is_worth_showing(name: &str) -> bool {
@@ -35,17 +36,13 @@ pub fn icon_path(app_id: &str) -> PathBuf {
 mod system {
     use super::App;
     use crate::com::{Com, take_string};
+    use std::io;
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
         SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
     };
-    use windows::core::Result;
 
-    pub fn installed() -> Vec<App> {
-        list().unwrap_or_default()
-    }
-
-    fn list() -> Result<Vec<App>> {
+    pub fn installed() -> io::Result<Vec<App>> {
         let _com = Com::start()?;
         // SAFETY: COM is ready on this thread, and the id is a valid constant.
         let items: IEnumShellItems = unsafe {
@@ -80,10 +77,10 @@ mod system {
 #[cfg(not(windows))]
 mod system {
     use super::App;
-    use std::fs;
+    use std::{fs, io};
 
-    pub fn installed() -> Vec<App> {
-        ["/Applications", "/System/Applications"]
+    pub fn installed() -> io::Result<Vec<App>> {
+        let apps = ["/Applications", "/System/Applications"]
             .iter()
             .filter_map(|folder| fs::read_dir(folder).ok())
             .flatten()
@@ -100,7 +97,8 @@ mod system {
                     id: path.to_str()?.to_owned(),
                 })
             })
-            .collect()
+            .collect();
+        Ok(apps)
     }
 }
 
@@ -110,7 +108,7 @@ mod tests {
 
     #[test]
     fn finds_apps_that_can_be_launched() {
-        let apps = installed();
+        let apps = installed().unwrap();
         assert!(!apps.is_empty());
         assert!(
             apps.iter()

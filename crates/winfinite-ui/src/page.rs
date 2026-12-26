@@ -63,6 +63,9 @@ pub enum Event {
     ExportTo(Option<PathBuf>),
     ShowTweak(&'static str),
     Tweak(&'static str, bool),
+    /// Asks before everything is deleted, or takes the question back.
+    AskCleanUp(bool),
+    CleanUp,
     /// Clicks inside the preview do nothing.
     Ignored,
 }
@@ -72,6 +75,8 @@ pub enum Effect {
     None,
     /// The settings changed and should be saved and applied.
     Changed,
+    /// As above, and the theme should be read from its file again.
+    ThemeSaved,
     Hotkey(Hotkey),
     /// The theme being edited changed.
     Preview,
@@ -81,6 +86,7 @@ pub enum Effect {
     PickImport,
     PickExport,
     Tweak(&'static str, bool),
+    CleanUp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +158,8 @@ pub struct Page {
     pub tweaks: Vec<TweakRow>,
     /// The tweak whose exact change is shown, waiting for a yes.
     pub asking: Option<&'static str>,
+    /// Waiting for a yes before everything is deleted.
+    pub is_cleaning_up: bool,
     pub notice: Option<Notice>,
 }
 
@@ -167,6 +175,7 @@ impl Page {
             draft,
             tweaks: Vec::new(),
             asking: None,
+            is_cleaning_up: false,
             notice: None,
         }
     }
@@ -191,6 +200,7 @@ impl Page {
             Event::Tab(tab) => {
                 self.tab = tab;
                 self.asking = None;
+                self.is_cleaning_up = false;
                 Effect::None
             }
             Event::HotkeyTyped(text) => {
@@ -245,6 +255,14 @@ impl Page {
                 self.asking = None;
                 Effect::Tweak(id, wanted)
             }
+            Event::AskCleanUp(is_asking) => {
+                self.is_cleaning_up = is_asking;
+                Effect::None
+            }
+            Event::CleanUp => {
+                self.is_cleaning_up = false;
+                Effect::CleanUp
+            }
             Event::Ignored => Effect::None,
             theme_event => self.update_theme(theme_event, settings, library),
         }
@@ -264,8 +282,7 @@ impl Page {
             },
             Event::Color(index, text) => self.edit_color(index, text),
             Event::SaveTheme => self.save_theme(settings, library),
-            // Applying the settings loads the theme from its file again.
-            Event::RevertTheme => Effect::Changed,
+            Event::RevertTheme => Effect::ThemeSaved,
             Event::ImportTheme => Effect::PickImport,
             Event::ExportTheme => Effect::PickExport,
             Event::ImportFrom(Some(file)) => match library.import(&file) {
@@ -328,7 +345,9 @@ impl Page {
             .any(|theme| theme.id == self.draft.id && !theme.is_builtin);
         let original = library.load(&self.draft.id).map(|theme| theme.name);
         let mut theme = self.draft.theme.clone();
-        let id = if is_own {
+        // An own theme that can't be read was replaced by a default one. Its file is kept, because
+        // it may only have a typo.
+        let id = if is_own && original.is_ok() {
             self.draft.id.clone()
         } else {
             if original.is_ok_and(|name| name == theme.name) {
@@ -346,7 +365,7 @@ impl Page {
         } else {
             settings.theme = id;
         }
-        Effect::Changed
+        Effect::ThemeSaved
     }
 
     fn export(&self, file: &Path) -> Result<(), LibraryError> {
@@ -417,7 +436,7 @@ mod tests {
             fixture.send(Event::Color(3, "#ff8800".into())),
             Effect::Preview
         );
-        assert_eq!(fixture.send(Event::SaveTheme), Effect::Changed);
+        assert_eq!(fixture.send(Event::SaveTheme), Effect::ThemeSaved);
         assert_eq!(fixture.settings.theme, "my-midnight");
         let saved = fixture.library.load("my-midnight").unwrap();
         assert_eq!((saved.name.as_str(), saved.opacity), ("My Midnight", 0.5));
@@ -429,6 +448,22 @@ mod tests {
         fixture.send(Event::SaveTheme);
         assert_eq!(fixture.settings.theme, "my-midnight");
         assert_eq!(fixture.library.load("my-midnight").unwrap().opacity, 0.9);
+    }
+
+    #[test]
+    fn a_theme_file_with_a_mistake_is_not_overwritten() {
+        let mut fixture = Fixture::new();
+        let file = fixture.library.path("handmade");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "opacity = oops").unwrap();
+        let (theme, error) = fixture.library.load_or_default("handmade");
+        assert!(error.is_some());
+        fixture.settings.theme = "handmade".to_owned();
+        fixture.page.draft = Draft::new("handmade", theme);
+        fixture.send(Event::Number(0, NUMBERS[0].min));
+        assert_eq!(fixture.send(Event::SaveTheme), Effect::ThemeSaved);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "opacity = oops");
+        assert_ne!(fixture.settings.theme, "handmade");
     }
 
     #[test]

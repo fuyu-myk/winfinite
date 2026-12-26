@@ -2,7 +2,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 use winfinite_core::{
-    BackendError, BackendStatus, CancelToken, SearchBackend, SearchRequest, SearchResponse,
+    BackendError, BackendStatus, CancelToken, Capabilities, SearchBackend, SearchRequest,
+    SearchResponse,
 };
 
 /// How long to wait before asking a backend that isn't ready again.
@@ -11,8 +12,12 @@ const RETRY: Duration = Duration::from_millis(80);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     Files(SearchResponse),
-    Failed { generation: u64, message: String },
-    Status(BackendStatus),
+    Failed {
+        generation: u64,
+        message: String,
+    },
+    /// What the backend can do may depend on whether it runs.
+    Status(BackendStatus, Capabilities),
 }
 
 type SharedBackend = Arc<dyn SearchBackend>;
@@ -95,7 +100,7 @@ impl Shared {
     }
 
     fn run(&self, found: &impl Fn(Found)) {
-        let mut reported = None;
+        let mut reported: Option<(SharedBackend, BackendStatus)> = None;
         loop {
             let (backend, request, cancel) = {
                 let idle = |state: &mut State| {
@@ -118,9 +123,12 @@ impl Shared {
             if cancel.is_cancelled() {
                 continue;
             }
-            if reported.as_ref() != Some(&status) {
-                found(Found::Status(status.clone()));
-                reported = Some(status.clone());
+            let is_known = reported
+                .as_ref()
+                .is_some_and(|(of, known)| Arc::ptr_eq(of, &backend) && *known == status);
+            if !is_known {
+                found(Found::Status(status.clone(), backend.capabilities()));
+                reported = Some((Arc::clone(&backend), status.clone()));
             }
             let answered = match request {
                 Some(request) => answer(&*backend, &request, &cancel, found),
@@ -208,7 +216,7 @@ mod tests {
         loop {
             match found.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Found::Files(response) => return response,
-                Found::Status(_) => {}
+                Found::Status(..) => {}
                 Found::Failed { message, .. } => panic!("{message}"),
             }
         }
@@ -231,12 +239,18 @@ mod tests {
         backend.set_status(BackendStatus::Starting);
         searcher.wake();
         let first = found.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(first, Found::Status(BackendStatus::Starting));
+        let status = |status| Found::Status(status, Capabilities::ALL);
+        assert_eq!(first, status(BackendStatus::Starting));
         searcher.search(request(1, "budget"));
         assert!(found.recv_timeout(Duration::from_millis(100)).is_err());
         backend.set_status(BackendStatus::Ready);
         let ready = found.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(ready, Found::Status(BackendStatus::Ready));
+        assert_eq!(ready, status(BackendStatus::Ready));
         assert_eq!(next_files(&found).hits.len(), 1);
+
+        searcher.set_backend(Arc::new(MockBackend::sample(SystemTime::now())));
+        searcher.wake();
+        let other = found.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(other, status(BackendStatus::Ready));
     }
 }

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use winfinite_core::matcher::TextMatcher;
 use winfinite_core::usage::UsageHistory;
 use winfinite_core::{Filter, Kind, Query, SearchHit, Sort, fold, rank};
@@ -46,10 +46,13 @@ impl Command {
 const APP_KEY: &str = "app:";
 
 impl Item {
-    /// Identifies the item in the history of opened things.
+    /// Identifies the item in the history of opened things. Folders end with a separator.
     pub fn key(&self) -> String {
         match self {
             Item::App(app) => format!("{APP_KEY}{}", app.id),
+            Item::File(hit) if hit.is_dir => {
+                format!("{}{MAIN_SEPARATOR}", hit.path.to_string_lossy())
+            }
             Item::File(hit) => hit.path.to_string_lossy().into_owned(),
         }
     }
@@ -166,8 +169,8 @@ pub fn recent(ranking: &Ranking<'_>, limit: usize) -> Vec<Item> {
             Some(Item::App(app.clone()))
         }
         None => Some(Item::File(SearchHit {
-            path: PathBuf::from(key),
-            is_dir: false,
+            path: PathBuf::from(key.strip_suffix(MAIN_SEPARATOR).unwrap_or(key)),
+            is_dir: key.ends_with(MAIN_SEPARATOR),
             size: None,
             modified: None,
         })),
@@ -246,6 +249,23 @@ mod tests {
         assert_eq!(by(Sort::Relevance), ["report two.txt", "report one.txt"]);
         assert_eq!(by(Sort::Name), ["report one.txt", "report two.txt"]);
         assert_eq!(names(&recent(&ranking, 5)), ["report two.txt"]);
+    }
+
+    #[test]
+    fn folders_opened_before_are_still_folders() {
+        let folder = Item::File(SearchHit {
+            is_dir: true,
+            size: None,
+            ..file("projects")
+        });
+        let mut usage = UsageHistory::default();
+        usage.record(&folder.key(), 0);
+        let ranking = Ranking {
+            apps: &[],
+            usage: &usage,
+            now: 0,
+        };
+        assert_eq!(recent(&ranking, 5), [folder]);
     }
 
     #[test]

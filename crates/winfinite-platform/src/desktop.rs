@@ -41,7 +41,7 @@ mod system {
     use std::io;
     use std::rc::Rc;
     use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-    use std::thread;
+    use std::thread::{self, JoinHandle};
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HANDLE,
         HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
@@ -137,14 +137,16 @@ mod system {
     pub struct Desktop {
         window: isize,
         commands: Sender<Command>,
+        thread: Option<JoinHandle<()>>,
     }
 
     impl Desktop {
         pub fn start(events: impl Fn(DesktopEvent) + Send + 'static) -> io::Result<Desktop> {
             let (commands, received) = mpsc::channel();
             let (ready, started) = mpsc::sync_channel(1);
-            thread::Builder::new().name("desktop".to_owned()).spawn(
-                move || match State::create(Box::new(events), received) {
+            let thread = thread::Builder::new()
+                .name("desktop".to_owned())
+                .spawn(move || match State::create(Box::new(events), received) {
                     Ok(window) => {
                         if ready.send(Ok(window.0 as isize)).is_ok() {
                             run_messages();
@@ -154,12 +156,15 @@ mod system {
                         // The caller only goes away together with the whole program.
                         ready.send(Err(e)).ok();
                     }
-                },
-            )?;
+                })?;
             let window = started
                 .recv()
                 .map_err(|_| io::Error::other("the desktop thread ended early"))??;
-            Ok(Desktop { window, commands })
+            Ok(Desktop {
+                window,
+                commands,
+                thread: Some(thread),
+            })
         }
 
         /// Replaces the hotkey. The old one stays in use if the new one is taken.
@@ -188,6 +193,11 @@ mod system {
     impl Drop for Desktop {
         fn drop(&mut self) {
             self.send(Command::Stop);
+            // The program may end right after this, and the tray icon has to be gone by then. That
+            // thread never waits for this one, and a panic there has nothing left to break.
+            if let Some(thread) = self.thread.take() {
+                thread.join().ok();
+            }
         }
     }
 
@@ -204,6 +214,8 @@ mod system {
         taskbar_created: u32,
         hotkey: Cell<Option<Hotkey>>,
         is_registered: Cell<bool>,
+        /// Another program took the hotkey, which has been reported.
+        is_lost: Cell<bool>,
         paused_apps: RefCell<Vec<String>>,
         hook: Cell<Option<HWINEVENTHOOK>>,
     }
@@ -257,6 +269,7 @@ mod system {
                 taskbar_created,
                 hotkey: Cell::new(None),
                 is_registered: Cell::new(false),
+                is_lost: Cell::new(false),
                 paused_apps: RefCell::default(),
                 hook: Cell::new(None),
             });
@@ -320,12 +333,6 @@ mod system {
             let result = self.register();
             if result.is_err() {
                 self.hotkey.set(previous);
-                // The previous key was free a moment ago, and losing it is reported below.
-                if previous.is_some()
-                    && let Err(lost) = self.register()
-                {
-                    (self.events)(DesktopEvent::HotkeyLost(lost));
-                }
             }
             self.follow_foreground();
             result
@@ -363,8 +370,19 @@ mod system {
             };
             if is_paused {
                 self.unregister();
-            } else if let Err(lost) = self.register() {
-                (self.events)(DesktopEvent::HotkeyLost(lost));
+            } else {
+                self.reclaim();
+            }
+        }
+
+        /// Reports a lost hotkey once, although it is tried again with every window change.
+        fn reclaim(&self) {
+            match self.register() {
+                Ok(()) => self.is_lost.set(false),
+                Err(lost) if !self.is_lost.replace(true) => {
+                    (self.events)(DesktopEvent::HotkeyLost(lost));
+                }
+                Err(_) => {}
             }
         }
 

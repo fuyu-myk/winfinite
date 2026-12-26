@@ -12,8 +12,10 @@ use winfinite_platform::icons::{self, Icon, is_shared_by_type};
 const MAX_ICONS: usize = 200;
 
 struct Slot {
-    /// `None` while loading, or when there is no icon.
+    /// `None` while loading, or when `path` has no icon.
     handle: Option<Handle>,
+    path: PathBuf,
+    is_loading: bool,
     used: u64,
 }
 
@@ -26,6 +28,7 @@ struct Wanted {
 /// Icons load on a thread of their own, so text never waits for them.
 pub struct IconStore {
     slots: HashMap<String, Slot>,
+    size: u32,
     clock: u64,
     wanted: Sender<Wanted>,
 }
@@ -40,6 +43,7 @@ impl IconStore {
         });
         IconStore {
             slots: HashMap::new(),
+            size: 0,
             clock: 0,
             wanted,
         }
@@ -51,19 +55,32 @@ impl IconStore {
 
     /// Loads what is missing. `size` is in physical pixels.
     pub fn request<'a>(&mut self, items: impl Iterator<Item = &'a Item>, size: u32) {
+        if size != self.size {
+            self.slots.clear();
+            self.size = size;
+        }
         for item in items {
             self.clock += 1;
             let key = key(item);
-            if let Some(slot) = self.slots.get_mut(&key) {
-                slot.used = self.clock;
-                continue;
-            }
             let path = match item {
                 Item::App(app) => icon_path(&app.id),
                 Item::File(hit) => hit.path.clone(),
             };
-            let used = self.clock;
-            self.slots.insert(key.clone(), Slot { handle: None, used });
+            if let Some(slot) = self.slots.get_mut(&key) {
+                slot.used = self.clock;
+                // A file that is gone says nothing about others of its type.
+                let is_worth_trying = slot.handle.is_none() && slot.path != path;
+                if slot.is_loading || !is_worth_trying {
+                    continue;
+                }
+            }
+            let slot = Slot {
+                handle: None,
+                path: path.clone(),
+                is_loading: true,
+                used: self.clock,
+            };
+            self.slots.insert(key.clone(), slot);
             // The thread only ends together with this store.
             self.wanted.send(Wanted { key, path, size }).ok();
         }
@@ -72,6 +89,7 @@ impl IconStore {
 
     pub fn loaded(&mut self, key: &str, icon: Option<Icon>) {
         if let Some(slot) = self.slots.get_mut(key) {
+            slot.is_loading = false;
             slot.handle = icon.map(|icon| Handle::from_rgba(icon.width, icon.height, icon.pixels));
         }
     }
@@ -130,6 +148,31 @@ mod tests {
         let same = [file(r"C:\a.pdf"), file(r"D:\other.PDF")];
         assert_eq!(key(&same[0]), key(&same[1]));
         assert_ne!(key(&file(r"C:\a.exe")), key(&file(r"C:\b.exe")));
+    }
+
+    #[test]
+    fn a_missing_file_does_not_cost_its_type_the_icon() {
+        let (sender, loads) = mpsc::channel();
+        let mut store = IconStore::start(move |key, _| {
+            sender.send(key).ok();
+        });
+        let [gone, there] = [file(r"C:\gone.pdf"), file(r"C:\there.pdf")];
+        let loads_for = |store: &mut IconStore, item: &Item| {
+            store.request([item].into_iter(), 32);
+            loads.recv_timeout(Duration::from_millis(200)).is_ok()
+        };
+        assert!(loads_for(&mut store, &gone));
+        store.loaded(&key(&gone), None);
+        assert!(!loads_for(&mut store, &gone));
+        assert!(loads_for(&mut store, &there));
+        let icon = Icon {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+        };
+        store.loaded(&key(&there), Some(icon));
+        assert!(!loads_for(&mut store, &gone));
+        assert!(store.get(&gone).is_some());
     }
 
     #[test]

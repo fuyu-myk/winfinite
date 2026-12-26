@@ -17,8 +17,9 @@ const FONT: Font = if cfg!(windows) {
 fn main() -> ExitCode {
     let argument = std::env::args().nth(1);
     let succeeded = match argument.as_deref() {
-        // Both are for the installer.
+        // For the installer.
         Some("--quit") => quit_running_copy().is_ok(),
+        // Does the same as the button in the settings.
         Some("--clean-up") => cleanup::run().is_ok(),
         _ if !is_only_instance() => true,
         argument => run(argument == Some(BACKGROUND_FLAG)).is_ok(),

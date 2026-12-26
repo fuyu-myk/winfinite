@@ -15,8 +15,17 @@ pub enum Action {
     LaunchApp(String),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ShellError {
+    /// The person said no when Windows asked.
+    #[error("you didn't allow it")]
+    Declined,
+    #[error(transparent)]
+    Failed(#[from] io::Error),
+}
+
 /// Can take a while, so call it on a background thread.
-pub fn perform(action: &Action) -> io::Result<()> {
+pub fn perform(action: &Action) -> Result<(), ShellError> {
     system::perform(action)
 }
 
@@ -31,7 +40,7 @@ pub fn can_run_as_administrator(path: &Path) -> bool {
 
 /// Runs a WinFinite program with administrator rights after Windows has asked for consent.
 /// `arguments` must not contain anything that needs quoting.
-pub fn run_elevated(program: &Path, arguments: &[String]) -> io::Result<()> {
+pub fn run_elevated(program: &Path, arguments: &[String]) -> Result<(), ShellError> {
     let is_plain = |argument: &String| {
         !argument.is_empty()
             && argument
@@ -39,7 +48,7 @@ pub fn run_elevated(program: &Path, arguments: &[String]) -> io::Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-:,".contains(&byte))
     };
     if !arguments.iter().all(is_plain) {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
     system::run_elevated(program, &arguments.join(" "))
 }
@@ -47,13 +56,13 @@ pub fn run_elevated(program: &Path, arguments: &[String]) -> io::Result<()> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{Action, Path, io};
+    use super::{Action, Path, ShellError, io};
     use crate::com::{Com, ItemId};
     use std::ffi::OsStr;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     use std::time::Duration;
-    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0, WIN32_ERROR};
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -65,7 +74,16 @@ mod system {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     const ELEVATED_TIMEOUT: Duration = Duration::from_secs(120);
 
-    pub fn perform(action: &Action) -> io::Result<()> {
+    impl From<windows::core::Error> for ShellError {
+        fn from(error: windows::core::Error) -> ShellError {
+            match WIN32_ERROR::from_error(&error) {
+                Some(ERROR_CANCELLED) => ShellError::Declined,
+                _ => ShellError::Failed(error.into()),
+            }
+        }
+    }
+
+    pub fn perform(action: &Action) -> Result<(), ShellError> {
         let _com = Com::start()?;
         match action {
             Action::Open(path) => open(&ItemId::of_path(path)?, path.parent()),
@@ -78,12 +96,12 @@ mod system {
                 // SAFETY: `item` is a valid absolute item. Without children it is selected itself.
                 Ok(unsafe { SHOpenFolderAndSelectItems(item.as_ptr(), None, 0) }?)
             }
-            Action::Terminal(folder) => terminal(folder),
+            Action::Terminal(folder) => Ok(terminal(folder)?),
             Action::RunAsAdministrator(path) => run_as_administrator(path),
         }
     }
 
-    fn open(item: &ItemId, folder: Option<&Path>) -> io::Result<()> {
+    fn open(item: &ItemId, folder: Option<&Path>) -> Result<(), ShellError> {
         let folder = folder.map(HSTRING::from).unwrap_or_default();
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -97,9 +115,9 @@ mod system {
         Ok(unsafe { ShellExecuteExW(&raw mut info) }?)
     }
 
-    fn run_as_administrator(path: &Path) -> io::Result<()> {
+    fn run_as_administrator(path: &Path) -> Result<(), ShellError> {
         if !super::can_run_as_administrator(path) || !path.is_absolute() {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         let file = HSTRING::from(path);
         let folder = path.parent().map(HSTRING::from).unwrap_or_default();
@@ -116,7 +134,7 @@ mod system {
         Ok(unsafe { ShellExecuteExW(&raw mut info) }?)
     }
 
-    pub fn run_elevated(program: &Path, arguments: &str) -> io::Result<()> {
+    pub fn run_elevated(program: &Path, arguments: &str) -> Result<(), ShellError> {
         let _com = Com::start()?;
         let file = HSTRING::from(program);
         let arguments = HSTRING::from(arguments);
@@ -140,14 +158,15 @@ mod system {
             CloseHandle(info.hProcess)?;
             result?;
             if !finished {
-                return Err(io::ErrorKind::TimedOut.into());
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
         }
         match code {
             0 => Ok(()),
-            code => Err(io::Error::other(format!(
-                "the change failed with code {code}"
-            ))),
+            code => {
+                let failed = io::Error::other(format!("the change failed with code {code}"));
+                Err(failed.into())
+            }
         }
     }
 
@@ -172,23 +191,28 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::{Action, Path, io};
+    use super::{Action, Path, ShellError, io};
     use std::process::Command;
 
-    pub fn perform(action: &Action) -> io::Result<()> {
+    pub fn perform(action: &Action) -> Result<(), ShellError> {
         let mut command = Command::new("open");
         match action {
             Action::Open(path) => command.arg(path),
             Action::Reveal(path) => command.arg("-R").arg(path),
             Action::Terminal(folder) => command.args(["-a", "Terminal"]).arg(folder),
             Action::LaunchApp(id) => command.arg(id),
-            Action::RunAsAdministrator(_) => return Err(io::ErrorKind::Unsupported.into()),
+            Action::RunAsAdministrator(_) => return Err(unsupported()),
         };
-        command.spawn().map(drop)
+        command.spawn()?;
+        Ok(())
     }
 
-    pub fn run_elevated(_: &Path, _: &str) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub fn run_elevated(_: &Path, _: &str) -> Result<(), ShellError> {
+        Err(unsupported())
+    }
+
+    fn unsupported() -> ShellError {
+        io::Error::from(io::ErrorKind::Unsupported).into()
     }
 }
 
@@ -208,7 +232,10 @@ mod tests {
     fn elevated_arguments_cannot_smuggle_anything() {
         for argument in ["", "a b", "\"", "&calc", "a\\b", "%PATH%"] {
             let result = run_elevated(Path::new("missing"), &[argument.to_owned()]);
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert!(matches!(
+                result,
+                Err(ShellError::Failed(e)) if e.kind() == io::ErrorKind::InvalidInput
+            ));
         }
     }
 }

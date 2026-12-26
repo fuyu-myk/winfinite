@@ -1,0 +1,178 @@
+//! The parts of the app that belong to the settings window.
+
+use super::{App, Message, with_handle};
+use crate::look::Look;
+use crate::page::{self, Page};
+use crate::{cleanup, system};
+use iced::{Size, Task, window};
+use std::thread;
+use winfinite_platform::shell::{self, ShellError};
+use winfinite_platform::window::set_app_icon;
+use winfinite_theme::resolve;
+
+impl App {
+    pub(super) fn load_theme(&mut self) {
+        let id = self.theme_id().to_owned();
+        let (chosen, error) = self.library.load_or_default(&id);
+        self.page.draft = page::Draft::new(&id, chosen);
+        self.apply_draft();
+        if let Some(error) = error {
+            let message = format!("The theme \"{id}\" can't be used: {error}");
+            self.launcher.show_error(message.clone());
+            self.page.complain(message);
+        }
+    }
+
+    /// Follows changes from outside without dropping edits that weren't saved.
+    pub(super) fn refresh_theme(&mut self) {
+        if self.page.draft.is_changed {
+            self.apply_draft();
+        } else {
+            self.load_theme();
+        }
+    }
+
+    fn apply_draft(&mut self) {
+        let resolved = resolve(&self.page.draft.theme, &self.preferences.environment);
+        self.look = Look::new(resolved);
+    }
+
+    pub(super) fn open_settings(&mut self) -> Task<Message> {
+        if let Some(window) = self.settings_window {
+            return window::gain_focus(window);
+        }
+        let draft = self.page.draft.clone();
+        self.page = Page::new(&self.settings, &self.library, draft);
+        self.page.tweaks = system::tweaks(&self.folder);
+        self.page.starts_with_windows =
+            winfinite_platform::startup::is_enabled().unwrap_or_default();
+        self.watch.watch(Some(self.theme_file()));
+        let (id, opened) = window::open(window::Settings {
+            size: Size::new(820.0, 760.0),
+            min_size: Some(Size::new(640.0, 480.0)),
+            position: window::Position::Centered,
+            ..window::Settings::default()
+        });
+        self.settings_window = Some(id);
+        opened
+            .discard()
+            .chain(with_handle(id, set_app_icon))
+            .chain(window::gain_focus(id))
+    }
+
+    /// Edits that weren't saved are dropped.
+    pub(super) fn close_page(&mut self) {
+        self.settings_window = None;
+        if self.page.draft.is_changed {
+            self.load_theme();
+        }
+        if !self.is_visible {
+            self.watch.watch(None);
+        }
+    }
+
+    pub(super) fn on_page(&mut self, event: page::Event) -> Task<Message> {
+        use page::Effect;
+        let backend = self.settings.backend;
+        let effect = self.page.update(event, &mut self.settings, &self.library);
+        match effect {
+            Effect::None => {}
+            Effect::Changed | Effect::ThemeSaved => {
+                let notice = self.page.notice.take();
+                self.save_settings();
+                if let Some(desktop) = &self.desktop {
+                    desktop.pause_in(self.settings.paused_apps.clone());
+                }
+                if backend != self.settings.backend {
+                    self.searcher
+                        .set_backend(system::backend(self.settings.backend));
+                }
+                if effect == Effect::ThemeSaved || self.theme_id() != self.page.draft.id {
+                    self.load_theme();
+                }
+                self.watch.watch(Some(self.theme_file()));
+                self.page.notice = self.page.notice.take().or(notice);
+                return self.fit();
+            }
+            Effect::Preview => {
+                self.apply_draft();
+                return self.fit();
+            }
+            Effect::Hotkey(hotkey) => self.set_hotkey(hotkey),
+            Effect::StartWithWindows(wanted) => {
+                match winfinite_platform::startup::set_enabled(wanted) {
+                    Ok(()) => self.page.starts_with_windows = wanted,
+                    Err(e) => self.page.complain(format!("This can't be changed: {e}")),
+                }
+            }
+            Effect::ClearHistory => {
+                self.usage.clear();
+                self.save_usage();
+                self.page.tell("The history is empty now.");
+            }
+            Effect::ConfigureService(arguments) => self.configure_service(arguments),
+            Effect::PickImport => return pick(false),
+            Effect::PickExport => return pick(true),
+            Effect::Tweak(id, wanted) => {
+                if let Err(e) = system::set_tweak(&self.folder, id, wanted) {
+                    self.page.complain(format!("Nothing was changed: {e}."));
+                }
+                self.page.tweaks = system::tweaks(&self.folder);
+            }
+            Effect::CleanUp => match cleanup::run() {
+                Ok(()) => return iced::exit(),
+                Err(e) => self
+                    .page
+                    .complain(format!("Not everything was removed: {e}")),
+            },
+        }
+        Task::none()
+    }
+
+    fn set_hotkey(&mut self, hotkey: winfinite_platform::hotkey::Hotkey) {
+        let result = match &self.desktop {
+            Some(desktop) => desktop.set_hotkey(hotkey).map_err(|e| e.to_string()),
+            None => self.start_desktop(),
+        };
+        match result {
+            Ok(()) => {
+                self.settings.hotkey = hotkey;
+                self.save_settings();
+                self.page.tell(format!("{hotkey} opens the launcher now."));
+            }
+            Err(e) => self
+                .page
+                .complain(format!("This hotkey can't be used: {e}.")),
+        }
+    }
+
+    /// Only administrators may change the service, so Windows asks for consent.
+    fn configure_service(&mut self, arguments: Vec<String>) {
+        let mailbox = self.mailbox.clone();
+        thread::spawn(move || {
+            let result = std::env::current_exe()
+                .map_err(ShellError::from)
+                .and_then(|program| {
+                    shell::run_elevated(&program.with_file_name("winfinite.exe"), &arguments)
+                });
+            mailbox.send(Message::ServiceConfigured(
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+    }
+}
+
+fn pick(is_export: bool) -> Task<Message> {
+    let dialog = rfd::AsyncFileDialog::new().add_filter("Theme", &["toml"]);
+    let path = |file: Option<rfd::FileHandle>| file.map(|file| file.path().to_owned());
+    if is_export {
+        let dialog = dialog.set_file_name("theme.toml").save_file();
+        Task::perform(dialog, move |file| {
+            Message::Page(page::Event::ExportTo(path(file)))
+        })
+    } else {
+        Task::perform(dialog.pick_file(), move |file| {
+            Message::Page(page::Event::ImportFrom(path(file)))
+        })
+    }
+}
