@@ -16,6 +16,7 @@ use winfinite_core::{
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_millis(1500);
+const CONNECT_ATTEMPTS: usize = 3;
 const POLL: Duration = Duration::from_millis(15);
 
 const ERROR_FILE_NOT_FOUND: i32 = 2;
@@ -40,8 +41,8 @@ impl ServiceBackend {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sends one request. An idle service may have exited since the last one, so a broken
-    /// connection is replaced once.
+    /// Sends one request. An idle service may be about to exit or already gone, so broken
+    /// connections are replaced.
     fn ask(&self, request: &Request) -> Result<Reply, BackendError> {
         let mut connection = self.lock();
         if let Some(mut pipe) = connection.take()
@@ -50,16 +51,22 @@ impl ServiceBackend {
             *connection = Some(pipe);
             return Ok(reply);
         }
-        let mut pipe = connect()?;
-        let reply = exchange(&mut pipe, request).map_err(|error| match error {
-            FrameError::Io(e) if e.kind() == io::ErrorKind::TimedOut => BackendError::TimedOut,
-            FrameError::Io(_) | FrameError::Closed => {
-                BackendError::NotReady(BackendStatus::Starting)
+        let mut result = Err(BackendError::NotReady(BackendStatus::Starting));
+        for _ in 0..CONNECT_ATTEMPTS {
+            let mut pipe = connect()?;
+            match exchange(&mut pipe, request) {
+                Ok(reply) => {
+                    *connection = Some(pipe);
+                    return Ok(reply);
+                }
+                Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::TimedOut => {
+                    return Err(BackendError::TimedOut);
+                }
+                Err(FrameError::Io(_) | FrameError::Closed) => {}
+                Err(other) => result = Err(BackendError::Failed(other.to_string())),
             }
-            other => BackendError::Failed(other.to_string()),
-        })?;
-        *connection = Some(pipe);
-        Ok(reply)
+        }
+        result
     }
 }
 

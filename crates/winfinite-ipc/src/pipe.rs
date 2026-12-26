@@ -1,6 +1,8 @@
 //! Named pipes with deadlines. Local clients only.
 #![allow(unsafe_code)]
 
+use crate::SERVICE_SID;
+use crate::security::SecurityDescriptor;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
@@ -10,37 +12,32 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-    ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    WIN32_ERROR,
+    ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
-};
+use windows::Win32::Security::{RevertToSelf, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IMPERSONATION, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientSessionId, GetNamedPipeServerProcessId,
+    ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, OpenThreadToken, SetEvent, WaitForMultipleObjects,
-};
-use windows::core::{Error, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
+use windows::core::{Error, HSTRING, PCWSTR};
 
 /// Read, write and query, but not the right to create further instances of the pipe.
 const CLIENT_ACCESS: u32 = 0x0012_019B;
 
 /// Full control for the service, client access for people logged on at this computer, and nothing
 /// for anyone coming from the network.
-const ACCESS_LIST: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
+fn access_list() -> String {
+    format!(
+        "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;OW)(A;;GA;;;{SERVICE_SID})(A;;{CLIENT_ACCESS:#x};;;IU)"
+    )
+}
 
 const BUFFER_BYTES: u32 = 64 * 1024;
 const RETRY: Duration = Duration::from_millis(10);
@@ -87,6 +84,14 @@ impl Pipe {
         Ok(id)
     }
 
+    /// The logon session that the connected client runs in.
+    pub fn client_session(&self) -> io::Result<u32> {
+        let mut id = 0;
+        // SAFETY: the handle is an open pipe and `id` is writable.
+        unsafe { GetNamedPipeClientSessionId(raw(&self.handle), &raw mut id) }?;
+        Ok(id)
+    }
+
     /// Acts as the connected client on this thread until the guard is dropped.
     pub fn impersonate(&self) -> io::Result<Impersonation<'_>> {
         // SAFETY: the handle is an open pipe. The guard reverts the thread.
@@ -95,38 +100,6 @@ impl Pipe {
             pipe: PhantomData,
             not_send: PhantomData,
         })
-    }
-
-    /// The connected client's security identifier.
-    pub fn client_user(&self) -> io::Result<String> {
-        let _client = self.impersonate()?;
-        let mut token = HANDLE::default();
-        // SAFETY: the pseudo handle for the current thread is always valid. `token` is writable.
-        unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &raw mut token) }?;
-        let token = owned(token);
-        // Pointer-aligned storage for TOKEN_USER and the identifier that follows it.
-        let mut buffer = [0usize; 32];
-        let mut len = 0;
-        // SAFETY: the buffer is writable for the length given.
-        unsafe {
-            GetTokenInformation(
-                raw(&token),
-                TokenUser,
-                Some(buffer.as_mut_ptr().cast()),
-                size_of_val(&buffer) as u32,
-                &raw mut len,
-            )
-        }?;
-        // SAFETY: on success the buffer starts with an initialized TOKEN_USER, and it is aligned.
-        let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-        let mut text = PWSTR::null();
-        // SAFETY: the identifier points into `buffer`, which is still alive.
-        unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) }?;
-        // SAFETY: on success `text` is a null-terminated string owned by the caller.
-        let sid = unsafe { text.to_string() };
-        // SAFETY: the string was allocated by ConvertSidToStringSidW and isn't used again.
-        unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
-        sid.map_err(io::Error::other)
     }
 
     /// Runs one overlapped operation to completion, cancellation or timeout.
@@ -235,7 +208,7 @@ impl PipeListener {
     /// Fails when another process already owns the name.
     pub fn bind(name: &str, stop: Arc<Event>) -> io::Result<PipeListener> {
         let name = HSTRING::from(name);
-        let security = SecurityDescriptor::parse(ACCESS_LIST)?;
+        let security = SecurityDescriptor::parse(&access_list())?;
         let next = create_instance(&name, &security, &stop, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
         Ok(PipeListener {
             name,
@@ -310,7 +283,7 @@ fn create_instance(
 ) -> io::Result<Pipe> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: security.0.0,
+        lpSecurityDescriptor: security.as_raw().0,
         bInheritHandle: false.into(),
     };
     // SAFETY: the name and the security descriptor are valid for the duration of the call.
@@ -335,34 +308,6 @@ fn create_instance(
         stop: Some(Arc::clone(stop)),
         deadline: None,
     })
-}
-
-struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
-
-// SAFETY: the descriptor is heap memory with one owner and no ties to the thread that made it.
-unsafe impl Send for SecurityDescriptor {}
-
-impl SecurityDescriptor {
-    fn parse(sddl: &str) -> io::Result<SecurityDescriptor> {
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: the string is null-terminated and `descriptor` is writable.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &HSTRING::from(sddl),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                None,
-            )
-        }?;
-        Ok(SecurityDescriptor(descriptor))
-    }
-}
-
-impl Drop for SecurityDescriptor {
-    fn drop(&mut self) {
-        // SAFETY: allocated by the conversion function and freed once.
-        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
-    }
 }
 
 /// Waits for any handle. Returns its position, or `None` after the timeout.
@@ -444,7 +389,8 @@ mod tests {
         let mut request = [0; 4];
         server.read_exact(&mut request).unwrap();
         assert_eq!(&request, b"ping");
-        assert!(server.client_user().unwrap().starts_with("S-1-5-"));
+        assert!(server.client_session().is_ok());
+        drop(server.impersonate().unwrap());
         server.write_all(b"pong").unwrap();
         assert_eq!(client.join().unwrap(), (*b"pong", std::process::id()));
         assert_eq!(server.read(&mut request).unwrap(), 0);

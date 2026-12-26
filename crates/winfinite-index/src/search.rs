@@ -29,7 +29,7 @@ pub struct SearchLimits<'a> {
 }
 
 impl SearchLimits<'_> {
-    pub(crate) fn check(&self) -> Result<(), BackendError> {
+    pub fn check(&self) -> Result<(), BackendError> {
         self.cancel.check()?;
         match self.deadline {
             Some(deadline) if Instant::now() >= deadline => Err(BackendError::TimedOut),

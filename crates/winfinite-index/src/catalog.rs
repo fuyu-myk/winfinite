@@ -180,15 +180,23 @@ impl Catalog {
         loop {
             let (matches, matched) = find(&volumes, &plan, page, limits)?;
             let exhausted = matched <= page;
-            let mut visible = matches.into_iter().filter(|found| {
-                visibility.is_visible(&FolderRef {
+            let mut hits = Vec::new();
+            let mut more = false;
+            for found in matches {
+                limits.check()?;
+                let visible = visibility.is_visible(&FolderRef {
                     volume: &volumes[found.volume].root,
                     id: found.folder,
                     path: &found.folder_path,
-                })
-            });
-            let hits: Vec<SearchHit> = visible.by_ref().take(request.limit).map(to_hit).collect();
-            let more = visible.next().is_some();
+                });
+                if visible && hits.len() == request.limit {
+                    more = true;
+                    break;
+                }
+                if visible {
+                    hits.push(to_hit(found));
+                }
+            }
             if more || exhausted {
                 response.hits = hits;
                 response.truncated = more;

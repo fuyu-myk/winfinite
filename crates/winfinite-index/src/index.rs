@@ -3,7 +3,7 @@ use winfinite_core::fold::fold_into;
 use winfinite_core::matcher::extension;
 
 /// Identifies a file on one volume. `sequence` tells apart files that reused the same record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct FileId {
     pub record: u32,
     pub sequence: u16,

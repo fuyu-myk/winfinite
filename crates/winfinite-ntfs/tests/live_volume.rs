@@ -188,15 +188,13 @@ fn measure_the_system_drive() {
                 .unwrap();
             println!("then metadata from the file table: {:?}", start.elapsed());
             println!("index uses {:.1} MB", index.heap_bytes() as f64 / 1e6);
+            let names: usize = index.paths(b'\\').map(|path| last_name(&path).len()).sum();
+            println!("names average {} bytes", names / index.len());
         }
         Err(e) => println!("journal enumeration: {e}"),
     }
+}
 
-    let start = Instant::now();
-    let walked = walk::walk(Path::new(r"C:\"), &cancel, |_| {}).unwrap();
-    println!(
-        "folder walk, names and metadata: {} files in {:?}",
-        walked.len(),
-        start.elapsed()
-    );
+fn last_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|&byte| byte == b'\\').next().unwrap_or(path)
 }

@@ -22,6 +22,7 @@ winfinite-core = { path = "crates/winfinite-core" }
 winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
 winfinite-ipc = { path = "crates/winfinite-ipc" }
+winfinite-service = { path = "crates/winfinite-service" }
 winfinite-ntfs = { path = "crates/winfinite-ntfs" }
 
 anyhow = "1"
@@ -36,9 +37,13 @@ proptest = "1.12"
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+toml = "1"
 thiserror = "2"
 windows = "0.101"
 windows-service = "0.8"
+
+[profile.test]
+opt-level = 1
 
 [profile.release]
 lto = "thin"

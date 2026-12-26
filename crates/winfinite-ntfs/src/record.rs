@@ -20,7 +20,7 @@ const DOS_NAME: u8 = 2;
 
 /// Facts from one file record. A file with many attributes spreads them over several records that
 /// all point back to `base`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MftRecord {
     pub id: FileId,
     pub base: Option<FileId>,

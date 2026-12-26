@@ -103,6 +103,7 @@ impl<V: NtfsVolume> Tracker<V> {
             }
             Ok(())
         })?;
+        index.shrink_to_fit();
         Ok((index, Tracker { volume, position }))
     }
 
@@ -112,6 +113,11 @@ impl<V: NtfsVolume> Tracker<V> {
 
     pub fn position(&self) -> JournalPosition {
         self.position
+    }
+
+    /// Reads the changes since an earlier position again.
+    pub fn replay_from(&mut self, position: JournalPosition) {
+        self.position = position;
     }
 
     /// The next batch of changes. `None` when caught up.
