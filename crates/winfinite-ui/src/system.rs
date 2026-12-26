@@ -59,3 +59,22 @@ pub fn set_tweak(folder: &Path, id: &str, wanted: bool) -> Result<(), String> {
 pub fn set_tweak(_: &Path, _: &str, _: bool) -> Result<(), String> {
     Err("This is only available on Windows.".to_owned())
 }
+
+/// Undoes every change to Windows, except those that something else has changed since.
+#[cfg(windows)]
+pub fn undo_tweaks(folder: &Path) -> Result<(), String> {
+    use winfinite_platform::tweaks::{CurrentUser, TWEAKS, TweakError, Tweaks};
+    let tweaks = Tweaks::new(CurrentUser, folder);
+    for tweak in &TWEAKS {
+        match tweaks.undo(tweak) {
+            Ok(()) | Err(TweakError::ChangedSince) => {}
+            Err(e) => return Err(format!("{}: {e}", tweak.title)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn undo_tweaks(_: &Path) -> Result<(), String> {
+    Ok(())
+}

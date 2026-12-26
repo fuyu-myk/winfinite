@@ -1,0 +1,49 @@
+name: Package
+
+# Builds the installer. Used by the release and the system tests, without caches or tools from
+# others than GitHub and Rust, so that nothing else can change what is shipped.
+on:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.package.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - id: version
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages[0].version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-service -p winfinite-cli
+        env:
+          # Keeps the paths of the build machine out of the programs.
+          RUSTFLAGS: -C target-feature=+crt-static --remap-path-prefix=${{ github.workspace }}=winfinite
+      - run: cargo install --locked cargo-about --version 0.9.3 --features cli
+      - run: cargo about generate --locked --fail --workspace installer/licences.hbs -o target/THIRD-PARTY.html
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DVersion=${{ steps.version.outputs.version }} installer\winfinite.iss'
+      - name: Write checksums
+        run: |
+          cd target\installer
+          Get-ChildItem *.exe | ForEach-Object {
+              "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: target/installer
+          if-no-files-found: error
+          retention-days: 7

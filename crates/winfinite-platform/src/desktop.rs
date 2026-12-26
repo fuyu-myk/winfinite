@@ -27,7 +27,7 @@ fn is_paused_in(program: &str, paused_apps: &[String]) -> bool {
     !program.is_empty() && paused_apps.iter().any(|app| plain(app) == program)
 }
 
-pub use system::{Desktop, is_only_instance};
+pub use system::{Desktop, is_only_instance, quit_running_copy};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -42,12 +42,12 @@ mod system {
     use std::thread;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HANDLE,
-        HINSTANCE, HWND, LPARAM, LRESULT, POINT, WIN32_ERROR, WPARAM,
+        HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{
         CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
     };
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -76,6 +76,8 @@ mod system {
     const WM_COMMANDS: u32 = WM_APP + 1;
     const WM_TRAY: u32 = WM_APP + 2;
     const WM_SHOW: u32 = WM_APP + 3;
+    const WM_LEAVE: u32 = WM_APP + 4;
+    const QUIT_TIMEOUT_MS: u32 = 10_000;
     const HOTKEY_ID: i32 = 1;
     const TRAY_ID: u32 = 1;
     const APP_ICON: u16 = 1;
@@ -101,6 +103,26 @@ mod system {
             }
         }
         false
+    }
+
+    /// Asks a running copy to quit and waits until its files are free.
+    pub fn quit_running_copy() -> io::Result<()> {
+        // SAFETY: the class name is a constant, and the handle is closed once after its last use.
+        unsafe {
+            let Ok(window) = FindWindowW(CLASS, None) else {
+                return Ok(());
+            };
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&raw mut process));
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, false, process)?;
+            let result = PostMessageW(Some(window), WM_LEAVE, WPARAM(0), LPARAM(0))
+                .map(|()| WaitForSingleObject(handle, QUIT_TIMEOUT_MS));
+            CloseHandle(handle)?;
+            match result? {
+                WAIT_OBJECT_0 => Ok(()),
+                _ => Err(io::ErrorKind::TimedOut.into()),
+            }
+        }
     }
 
     enum Command {
@@ -244,6 +266,7 @@ mod system {
         fn handle(&self, message: u32, lparam: LPARAM) -> bool {
             match message {
                 WM_HOTKEY | WM_SHOW => (self.events)(DesktopEvent::Show),
+                WM_LEAVE => (self.events)(DesktopEvent::Quit),
                 WM_COMMANDS => self.run_commands(),
                 WM_TRAY => match lparam.0 as u32 {
                     WM_LBUTTONUP => (self.events)(DesktopEvent::Show),
@@ -564,6 +587,10 @@ mod system {
 
     pub fn is_only_instance() -> bool {
         true
+    }
+
+    pub fn quit_running_copy() -> io::Result<()> {
+        Ok(())
     }
 }
 

@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui]
+        options: [all, ntfs, measure, service, tweaks, ui, installer]
 
 permissions:
   contents: read
@@ -110,3 +110,25 @@ jobs:
           name: pictures-${{ matrix.os }}-${{ matrix.renderer }}
           path: pictures
           retention-days: 7
+
+  package:
+    if: inputs.job == 'all' || inputs.job == 'installer'
+    uses: ./.github/workflows/package.yml
+
+  installer:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+      - name: Install, upgrade and remove
+        shell: pwsh
+        run: tests/system/installer.ps1

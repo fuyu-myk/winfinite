@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod chips;
+pub mod cleanup;
 pub mod field;
 pub mod icon_store;
 pub mod item;

@@ -1,0 +1,37 @@
+name: Release
+
+# A version tag builds the installer and prepares a draft release. Publishing it is done by hand.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/package.yml
+
+  draft:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - name: Compare the tag with the version in Cargo.toml
+        run: test "$TAG" = "v$VERSION"
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+      - run: cd installer && sha256sum --check SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: installer/*.exe
+      - run: gh release create "$TAG" installer/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "WinFinite $VERSION" --generate-notes

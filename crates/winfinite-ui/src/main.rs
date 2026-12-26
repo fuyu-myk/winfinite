@@ -2,9 +2,11 @@
 #![windows_subsystem = "windows"]
 
 use iced::Font;
-use winfinite_platform::desktop::is_only_instance;
+use std::process::ExitCode;
+use winfinite_platform::desktop::{is_only_instance, quit_running_copy};
 use winfinite_platform::startup::BACKGROUND_FLAG;
 use winfinite_ui::app::App;
+use winfinite_ui::cleanup;
 
 const FONT: Font = if cfg!(windows) {
     Font::with_name("Segoe UI")
@@ -12,11 +14,23 @@ const FONT: Font = if cfg!(windows) {
     Font::DEFAULT
 };
 
-fn main() -> iced::Result {
-    if !is_only_instance() {
-        return Ok(());
+fn main() -> ExitCode {
+    let argument = std::env::args().nth(1);
+    let succeeded = match argument.as_deref() {
+        // Both are for the installer.
+        Some("--quit") => quit_running_copy().is_ok(),
+        Some("--clean-up") => cleanup::run().is_ok(),
+        _ if !is_only_instance() => true,
+        argument => run(argument == Some(BACKGROUND_FLAG)).is_ok(),
+    };
+    if succeeded {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
-    let in_background = std::env::args().any(|argument| argument == BACKGROUND_FLAG);
+}
+
+fn run(in_background: bool) -> iced::Result {
     iced::daemon(move || App::boot(in_background), App::update, App::view)
         .default_font(FONT)
         .title(App::title)
