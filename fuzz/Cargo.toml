@@ -1,0 +1,48 @@
+[package]
+name = "winfinite-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+crc32fast = "1.5"
+jiff = "0.2"
+libfuzzer-sys = "0.4.13"
+winfinite-core = { path = "../crates/winfinite-core" }
+winfinite-index = { path = "../crates/winfinite-index" }
+winfinite-ipc = { path = "../crates/winfinite-ipc" }
+winfinite-ntfs = { path = "../crates/winfinite-ntfs" }
+
+[[bin]]
+name = "message"
+path = "targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query"
+path = "targets/query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "targets/records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot"
+path = "targets/snapshot.rs"
+test = false
+doc = false
+bench = false

@@ -103,7 +103,7 @@ function Start-Launcher($Theme) {
 }
 
 function Show-Launcher($Window) { [Desk]::UntilVisible($Window, $true, @($Alt, $Space)) }
-function Type($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
+function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
 
 function Write-Times($Name, $Times, $Target) {
     $sorted = @($Times | Sort-Object)
@@ -144,17 +144,17 @@ if ([Desk]::IsWindowVisible($window)) { [Desk]::UntilVisible($window, $false, @(
 
 Show-Launcher $window | Out-Null
 Start-Sleep -Milliseconds 300
-Type 'wfsingle'
+Send-Text 'wfsingle'
 Start-Sleep 1
 Save-Picture 'one result'
 Set-Clipboard 'nothing'
-Type '^c'
+Send-Text '^c'
 Check 'copies the path' (Wait-Until 3 { (Get-Clipboard) -eq 'C:\wf-files\wfsingle.txt' }) (Get-Clipboard)
 Show-Launcher $window | Out-Null
 Start-Sleep -Milliseconds 300
-Type 'wfsingle'
+Send-Text 'wfsingle'
 Start-Sleep 1
-Type '{ENTER}'
+Send-Text '{ENTER}'
 $opened = Wait-Until 10 { (Get-Process | Where-Object MainWindowTitle -match 'wfsingle') }
 Check 'opens the file' $opened
 Save-Picture 'opened'
@@ -197,12 +197,12 @@ Check 'is still running' (-not $ui.HasExited)
 Write-Host '--- settings'
 Show-Launcher $window | Out-Null
 Start-Sleep -Milliseconds 300
-Type '^,'
+Send-Text '^,'
 $settings = Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero }
 Check 'opens the settings' $settings
 Start-Sleep 2
 Save-Picture 'settings'
-Type '%{F4}'
+Send-Text '%{F4}'
 Check 'closing the settings keeps the launcher' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -eq [IntPtr]::Zero })
 Check 'and the hotkey still works' ((Show-Launcher $window) -ge 0)
 Stop-Process $ui
@@ -213,7 +213,7 @@ foreach ($theme in 'midnight', 'daylight', 'slate', 'paper', 'terminal') {
     $window = [Desk]::Find($ui.Id, 'WinFinite')
     Show-Launcher $window | Out-Null
     Start-Sleep -Milliseconds 300
-    Type 'wfreport'
+    Send-Text 'wfreport'
     Start-Sleep 2
     Save-Picture "theme $theme"
     Stop-Process $ui

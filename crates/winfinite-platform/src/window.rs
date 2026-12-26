@@ -4,14 +4,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handle(pub isize);
 
-pub use system::{activate, apply_surface, place_under_cursor};
+pub use system::{activate, apply_surface, place_under_cursor, remove_buttons};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
     use super::Handle;
     use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
         DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -23,8 +23,11 @@ mod system {
     };
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+        GWL_STYLE, GetCursorPos, GetWindowLongPtrW, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_STYLECHANGING,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
     };
     use windows::core::{BOOL, Result};
     use winfinite_theme::Surface;
@@ -58,6 +61,36 @@ mod system {
         unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) }
             .and_then(|()| set(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop))
             .is_ok()
+    }
+
+    /// Keeps the minimise, maximise and close buttons away, which Windows draws over the content
+    /// of windows with a material. The UI toolkit asks for them again every time it shows the
+    /// window, so the request is changed on its way. Call this on the window's own thread.
+    pub fn remove_buttons(window: Handle) -> bool {
+        let window = hwnd(window);
+        // SAFETY: the window belongs to this thread and `without_buttons` keeps no data.
+        unsafe {
+            let is_set = SetWindowSubclass(window, Some(without_buttons), 1, 0).as_bool();
+            SetWindowLongPtrW(window, GWL_STYLE, GetWindowLongPtrW(window, GWL_STYLE));
+            is_set
+        }
+    }
+
+    unsafe extern "system" fn without_buttons(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        if message == WM_STYLECHANGING && wparam.0 as i32 == GWL_STYLE.0 {
+            let buttons = WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+            // SAFETY: for this message Windows passes a writable `STYLESTRUCT`.
+            unsafe { (*(lparam.0 as *mut STYLESTRUCT)).styleNew &= !buttons.0 };
+        }
+        // SAFETY: passes on what Windows sent.
+        unsafe { DefSubclassProc(window, message, wparam, lparam) }
     }
 
     fn corners(radius: f32) -> DWM_WINDOW_CORNER_PREFERENCE {
@@ -135,6 +168,10 @@ mod system {
     }
 
     pub fn activate(_: Handle) -> bool {
+        false
+    }
+
+    pub fn remove_buttons(_: Handle) -> bool {
         false
     }
 }

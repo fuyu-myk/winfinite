@@ -25,7 +25,9 @@ use winfinite_platform::folders::{known_folder, settings_folder};
 use winfinite_platform::icons::Icon;
 use winfinite_platform::preferences::{self, Preferences};
 use winfinite_platform::shell;
-use winfinite_platform::window::{Handle, activate, apply_surface, place_under_cursor};
+use winfinite_platform::window::{
+    Handle, activate, apply_surface, place_under_cursor, remove_buttons,
+};
 use winfinite_theme::{Library, resolve};
 
 /// Installed apps are listed again when the launcher opens after this long.
@@ -148,7 +150,11 @@ impl App {
         ];
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
-        (app, Task::batch([messages, opened.discard().chain(first)]))
+        let prepared = with_handle(window, |handle| {
+            remove_buttons(handle);
+        });
+        let opened = opened.discard().chain(prepared).chain(first);
+        (app, Task::batch([messages, opened]))
     }
 
     /// Problems open the settings, where they can be fixed.

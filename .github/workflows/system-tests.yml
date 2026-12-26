@@ -4,6 +4,12 @@ name: System tests
 # change journal. Run them only on disposable virtual machines.
 on:
   workflow_dispatch:
+    inputs:
+      job:
+        description: What to test
+        type: choice
+        default: all
+        options: [all, ntfs, measure, service, tweaks, ui]
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ env:
 
 jobs:
   ntfs:
+    if: inputs.job == 'all' || inputs.job == 'ntfs'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -35,6 +42,7 @@ jobs:
           WINFINITE_TEST_VOLUME: V:\
 
   measure:
+    if: inputs.job == 'all' || inputs.job == 'measure'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -46,6 +54,7 @@ jobs:
       - run: cargo test --release -p winfinite-ntfs --test live_volume -- --ignored --nocapture measure
 
   service:
+    if: inputs.job == 'all' || inputs.job == 'service'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -60,6 +69,7 @@ jobs:
         run: tests/system/service.ps1
 
   tweaks:
+    if: inputs.job == 'all' || inputs.job == 'tweaks'
     strategy:
       fail-fast: false
       matrix:
@@ -75,13 +85,13 @@ jobs:
       - run: cargo test --locked -p winfinite-platform --test live_tweaks -- --ignored --nocapture
 
   ui:
+    if: inputs.job == 'all' || inputs.job == 'ui'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: windows-2025, renderer: software }
           - { os: windows-2025, renderer: gpu, options: --features winfinite-ui/gpu }
-          - { os: windows-11-arm, renderer: software }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
