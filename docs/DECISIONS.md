@@ -48,7 +48,9 @@ Measured hidden in the background on Windows Server 2025:
 | Software | 14 MB | 45 MB |
 | GPU | 62 MB | 87 MB |
 
-The target is 60 MB. Both open equally fast on a machine without a graphics card.
+The target is 60 MB. On these machines, which have no graphics card, the first opening after a start
+takes 30 to 60 ms with the software renderer. With the GPU renderer it takes 0.4 to 0.9 s, and once
+took more than 6 s. Later openings are equally fast.
 
 ## Who sees which results
 

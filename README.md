@@ -62,6 +62,25 @@ gh attestation verify winfinite-0.1.0-x64-setup.exe --repo fuyu-myk/winfinite
 
 Uninstalling removes the programs, the service and its index. Your settings, themes, history and any changes to Windows stay. To remove them too, first use the button at the end of Settings, General.
 
+## Speed
+
+Measured on GitHub's Windows Server 2025 machines, which have no graphics card, with 1.4 million files. Not measured on an ordinary PC yet.
+
+| | Measured | Goal |
+|---|---|---|
+| Hotkey to a window that takes typing | 31 to 42 ms, 95 % within 62 ms | 100 ms |
+| Key to file results on the screen | **79 to 110 ms, 95 % within 123 ms** | 50 ms |
+| Service stopped to first results | 0.3 to 0.4 s | 1 s |
+| New file to searchable | 0.8 to 1.6 s | 2 s |
+| Memory of the service | 133 MB, or about 95 MB per million files | 120 MB per million files |
+| Memory of the service when idle | none, it has exited | none |
+| Memory of the hidden launcher | 14 MB | 60 MB |
+| Processor time of the hidden launcher | 0 ms in 15 s | about none |
+
+Showing results misses its goal there. Looking at the screen takes 15 to 30 ms on such a machine and is included in that number.
+
+The first index of the 1.4 million files takes 8 to 14 s. Searching a million names in memory takes 0.5 to 7 ms on an Apple M-series Mac (goal: 20 ms).
+
 ## Security
 
 Reading the NTFS file table needs high privileges. A separate service does that, and the launcher runs without them.

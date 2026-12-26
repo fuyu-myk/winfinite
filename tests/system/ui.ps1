@@ -52,7 +52,7 @@ public static class Desk {
 
     // Milliseconds until the window has the keyboard and until it is painted, or -1. The window may
     // move when it opens, so all of the screen is remembered.
-    public static double[] UntilUsable(IntPtr window, params byte[] keys) {
+    public static double[] UntilUsable(IntPtr window, int seconds, params byte[] keys) {
         int width = GetSystemMetrics(0), height = GetSystemMetrics(1);
         IntPtr before = CreateCompatibleDC(Screen), picture = CreateCompatibleBitmap(Screen, width, height);
         IntPtr previous = SelectObject(before, picture);
@@ -60,7 +60,7 @@ public static class Desk {
         double focused = -1, painted = -1;
         var watch = Stopwatch.StartNew();
         Press(keys);
-        while (watch.ElapsedMilliseconds < 5000 && (focused < 0 || painted < 0)) {
+        while (watch.Elapsed.TotalSeconds < seconds && (focused < 0 || painted < 0)) {
             if (focused < 0 && GetForegroundWindow() == window) focused = watch.Elapsed.TotalMilliseconds;
             if (painted < 0 && IsWindowVisible(window)) {
                 var place = Place(window);
@@ -140,7 +140,8 @@ function Start-Launcher($Theme) {
 
 function Show-Launcher($Window) { [Desk]::UntilVisible($Window, $true, @($Alt, $Space)) }
 function Show-First($Window) {
-    $times = [Desk]::UntilUsable($Window, @($Alt, $Space))
+    # Without a graphics card, the GPU renderer can take seconds to draw for the first time.
+    $times = [Desk]::UntilUsable($Window, 60, @($Alt, $Space))
     Write-Host ('first opening after a start: keyboard after {0:N0} ms, painted after {1:N0} ms' -f $times[0], $times[1])
 }
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
@@ -205,7 +206,7 @@ Check 'remembers what was opened' ($history -match 'wfsingle') $history
 
 Write-Host '--- speed'
 $shows = foreach ($round in 1..30) {
-    , [Desk]::UntilUsable($window, @($Alt, $Space))
+    , [Desk]::UntilUsable($window, 5, @($Alt, $Space))
     Start-Sleep -Milliseconds 250
     [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
     Start-Sleep -Milliseconds 100
