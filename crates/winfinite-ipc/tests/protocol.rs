@@ -75,7 +75,7 @@ fn replies_round_trip() {
     let bytes = framed(&Reply::from(response.clone()));
     let reply: Reply = frame::read(&mut &bytes[..], MAX_REPLY_BYTES).unwrap();
     assert_eq!(reply.into_response(), Ok(response));
-    let status = BackendStatus::Indexing { files_seen: 5 };
+    let status = BackendStatus::Indexing { percent: Some(5) };
     assert_eq!(
         Reply::Failed(Failure::NotReady(status.clone())).into_response(),
         Err(BackendError::NotReady(status))
@@ -143,6 +143,7 @@ fn searches_past_the_limits_are_refused() {
         check_search(1, query, Sort::Relevance, limit)
     };
     assert!(check(vec![text_node("ok")], 10).is_ok());
+    assert_eq!(check(vec![text_node("")], 10), Err(Failure::BadRequest));
     assert_eq!(
         check(vec![text_node("a"); 65], 10),
         Err(Failure::BadRequest)

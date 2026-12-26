@@ -32,3 +32,6 @@ windows-service.workspace = true
 [dev-dependencies]
 jiff.workspace = true
 proptest.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Wdk_Foundation"] }

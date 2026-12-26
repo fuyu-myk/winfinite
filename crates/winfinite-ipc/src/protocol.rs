@@ -67,7 +67,11 @@ pub fn check_search(
     limit: u32,
 ) -> Result<SearchRequest, Failure> {
     let bytes: usize = query.nodes.iter().map(|node| term_bytes(&node.term)).sum();
+    let is_empty = |term: &Term| matches!(term, Term::Text { text, .. } if text.is_empty());
     let limit = limit as usize;
+    if query.nodes.iter().any(|node| is_empty(&node.term)) {
+        return Err(Failure::BadRequest);
+    }
     if query.nodes.len() > MAX_NODES || bytes > 8 * MAX_QUERY_BYTES || limit > MAX_RESULTS {
         return Err(Failure::BadRequest);
     }

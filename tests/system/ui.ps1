@@ -42,18 +42,35 @@ public static class Desk {
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr canvas, int x, int y);
     static readonly IntPtr Screen = GetDC(IntPtr.Zero);
 
-    // Milliseconds until the window has the keyboard and until it is painted, or -1.
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr canvas);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr canvas, int width, int height);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr canvas, IntPtr item);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr canvas);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr item);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr to, int x, int y, int width, int height, IntPtr from, int fromX, int fromY, uint mode);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+    // Milliseconds until the window has the keyboard and until it is painted, or -1. The window may
+    // move when it opens, so all of the screen is remembered.
     public static double[] UntilUsable(IntPtr window, params byte[] keys) {
-        var place = Place(window);
-        uint before = GetPixel(Screen, place.Left + 6, place.Top + 6);
+        int width = GetSystemMetrics(0), height = GetSystemMetrics(1);
+        IntPtr before = CreateCompatibleDC(Screen), picture = CreateCompatibleBitmap(Screen, width, height);
+        IntPtr previous = SelectObject(before, picture);
+        BitBlt(before, 0, 0, width, height, Screen, 0, 0, 0x00CC0020);
         double focused = -1, painted = -1;
         var watch = Stopwatch.StartNew();
         Press(keys);
         while (watch.ElapsedMilliseconds < 5000 && (focused < 0 || painted < 0)) {
             if (focused < 0 && GetForegroundWindow() == window) focused = watch.Elapsed.TotalMilliseconds;
-            if (painted < 0 && IsWindowVisible(window) && GetPixel(Screen, place.Left + 6, place.Top + 6) != before)
-                painted = watch.Elapsed.TotalMilliseconds;
+            if (painted < 0 && IsWindowVisible(window)) {
+                var place = Place(window);
+                int x = place.Left + 6, y = place.Top + 6;
+                if (GetPixel(Screen, x, y) != GetPixel(before, x, y)) painted = watch.Elapsed.TotalMilliseconds;
+            }
         }
+        SelectObject(before, previous);
+        DeleteObject(picture);
+        DeleteDC(before);
         return new[] { focused, painted };
     }
     // Milliseconds until something is painted this far below the top of the window, or -1.
