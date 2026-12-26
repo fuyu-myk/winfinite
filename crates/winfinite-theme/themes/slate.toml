@@ -1,0 +1,19 @@
+base = "midnight"
+name = "Slate"
+surface = "mica"
+opacity = 0.6
+
+[colors]
+background = "#1f2227"
+text = "#eef0f3"
+muted = "#a6adb8"
+accent = "#5ecfb1"
+selection = "#5ecfb129"
+border = "#ffffff1c"
+chip = "#ffffff14"
+error = "#ff9a8b"
+
+[shape]
+radius = 8.0
+row_radius = 5.0
+chip_radius = 5.0

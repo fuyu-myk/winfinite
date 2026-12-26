@@ -1,0 +1,30 @@
+base = "midnight"
+name = "Paper"
+surface = "flat"
+opacity = 1.0
+
+[colors]
+background = "#fbfaf7"
+text = "#1d1c1a"
+muted = "#66635c"
+accent = "#8a4b14"
+selection = "#8a4b1422"
+border = "#1d1c1a26"
+chip = "#1d1c1a12"
+error = "#a8231c"
+
+[shape]
+radius = 4.0
+row_radius = 3.0
+chip_radius = 3.0
+
+[text]
+query = 19.0
+
+[layout]
+row_height = 40.0
+rows = 10
+icon = 20.0
+
+[motion]
+milliseconds = 0

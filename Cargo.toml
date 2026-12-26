@@ -23,6 +23,7 @@ winfinite-everything = { path = "crates/winfinite-everything" }
 winfinite-index = { path = "crates/winfinite-index" }
 winfinite-ipc = { path = "crates/winfinite-ipc" }
 winfinite-platform = { path = "crates/winfinite-platform" }
+winfinite-theme = { path = "crates/winfinite-theme" }
 winfinite-service = { path = "crates/winfinite-service" }
 winfinite-ntfs = { path = "crates/winfinite-ntfs" }
 

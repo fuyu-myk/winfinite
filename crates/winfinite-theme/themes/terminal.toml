@@ -1,0 +1,32 @@
+base = "midnight"
+name = "Terminal"
+surface = "transparent"
+opacity = 0.88
+
+[colors]
+background = "#07090a"
+text = "#d6f5d6"
+muted = "#8fb08f"
+accent = "#f2c14e"
+selection = "#f2c14e2b"
+border = "#f2c14e59"
+chip = "#f2c14e1f"
+error = "#ff8a75"
+
+[shape]
+radius = 0.0
+row_radius = 0.0
+chip_radius = 0.0
+
+[text]
+font = "Cascadia Mono"
+query = 18.0
+name = 13.0
+
+[layout]
+row_height = 38.0
+rows = 11
+icon = 18.0
+
+[motion]
+milliseconds = 0

@@ -1,0 +1,36 @@
+name = "Midnight"
+surface = "acrylic"
+opacity = 0.72
+
+[colors]
+background = "#14161d"
+text = "#f3f4f8"
+muted = "#a9afc0"
+accent = "#8ab4ff"
+selection = "#8ab4ff2e"
+border = "#ffffff24"
+chip = "#ffffff17"
+error = "#ff8f98"
+
+[shape]
+radius = 14.0
+row_radius = 9.0
+chip_radius = 12.0
+border = 1.0
+
+[text]
+font = "Segoe UI Variable Text"
+query = 21.0
+name = 14.0
+detail = 12.0
+
+[layout]
+width = 720.0
+row_height = 50.0
+rows = 8
+padding = 12.0
+gap = 8.0
+icon = 28.0
+
+[motion]
+milliseconds = 120

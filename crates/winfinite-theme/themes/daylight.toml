@@ -1,0 +1,14 @@
+base = "midnight"
+name = "Daylight"
+surface = "acrylic"
+opacity = 0.78
+
+[colors]
+background = "#f6f7fa"
+text = "#16181d"
+muted = "#555c6b"
+accent = "#1f5fd0"
+selection = "#1f5fd024"
+border = "#16181d1f"
+chip = "#16181d10"
+error = "#b3202c"
