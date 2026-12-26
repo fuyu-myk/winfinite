@@ -69,6 +69,7 @@ Start-Sleep 5
 Check 'has settings' (Test-Path "$Settings\settings.toml")
 $quit = Start-Process "$Program\winfinite-ui.exe" -ArgumentList '--quit' -PassThru -Wait
 Check 'quits when asked' ($quit.ExitCode -eq 0 -and $ui.HasExited)
+if (-not (Test-Path $Run)) { New-Item $Run | Out-Null }
 New-ItemProperty $Run -Name WinFinite -Value "`"$Program\winfinite-ui.exe`" --background" -Force | Out-Null
 
 Write-Host '--- uninstall'

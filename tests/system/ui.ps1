@@ -124,7 +124,7 @@ function Start-Launcher($Theme) {
 function Show-Launcher($Window) { [Desk]::UntilVisible($Window, $true, @($Alt, $Space)) }
 function Show-First($Window) {
     $times = [Desk]::UntilUsable($Window, @($Alt, $Space))
-    Write-Host ('first opening after a start: keyboard after {0:N0} ms, painted after {1:N0} ms' -f $times)
+    Write-Host ('first opening after a start: keyboard after {0:N0} ms, painted after {1:N0} ms' -f $times[0], $times[1])
 }
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
 
