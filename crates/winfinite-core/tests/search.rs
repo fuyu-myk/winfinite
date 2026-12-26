@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 use winfinite_core::mock::MockBackend;
 use winfinite_core::{
-    BackendError, BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend,
+    BackendError, BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend, SearchHit,
     SearchRequest, Sort, parse,
 };
 
@@ -95,6 +95,22 @@ fn sorts() {
     let first = |sort| names_with("kind:document", sort, false).remove(0);
     assert_eq!(first(Sort::Size), "Annual Report 2026.pdf");
     assert_eq!(first(Sort::Name), "Annual Report 2025.pdf");
+}
+
+#[test]
+fn files_that_tie_are_in_the_byte_order_of_their_paths() {
+    let paths = ["/report.pdf/report", "/report/report"];
+    let files = paths.map(|path| SearchHit {
+        path: PathBuf::from(path),
+        is_dir: false,
+        size: None,
+        modified: None,
+    });
+    let backend = MockBackend::new(files.into_iter().rev().collect());
+    let request = request("report", Sort::Name, false);
+    let response = backend.search(&request, &CancelToken::new()).unwrap();
+    let found = response.hits.iter().map(|hit| hit.path.to_str().unwrap());
+    assert!(found.eq(paths));
 }
 
 #[test]

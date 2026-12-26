@@ -1,6 +1,6 @@
 use crate::matcher::{Entry, FilterMatcher, TextMatcher, file_name, folded_path, unix_seconds};
 use crate::rank::{FUZZY_BELOW, place_score, placement, score};
-use crate::{Query, SearchHit, Sort};
+use crate::{Query, SearchHit, Sort, wtf8};
 use std::cmp::Reverse;
 
 /// Filters, ranks and sorts candidate hits. This is the reference for what a query means.
@@ -59,7 +59,8 @@ pub fn refine(
 fn sort_hits(found: &mut [(i32, SearchHit)], sort: Sort, has_text: bool) {
     let name = |hit: &SearchHit| {
         let path = folded_path(&hit.path);
-        (file_name(&path).to_vec(), hit.path.clone())
+        // Comparing `Path`s would go folder by folder, which depends on the system's separator.
+        (file_name(&path).to_vec(), wtf8::from_path(&hit.path))
     };
     match sort {
         Sort::Relevance if has_text => {

@@ -270,3 +270,38 @@ fn parse_boot_sector(boot: &[u8]) -> Option<Geometry> {
         mft_start: boot.u64_at(48)?.checked_mul(cluster)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ROOT;
+    use crate::record::Name;
+
+    #[test]
+    fn the_long_name_wins_in_whichever_record_it_is() {
+        let record = |text: &str, is_dos| MftRecord {
+            name: Some(Name {
+                parent: ROOT,
+                text: text.into(),
+                is_dos,
+            }),
+            ..MftRecord::default()
+        };
+        let merged = |mut base: MftRecord, part| {
+            base.absorb(part);
+            base.name.map(|name| name.text)
+        };
+        let long = || record("long file name.txt", false);
+        let short = || record("LONGFI~1.TXT", true);
+        assert_eq!(merged(short(), long()), long().name.map(|n| n.text));
+        assert_eq!(merged(long(), short()), long().name.map(|n| n.text));
+        assert_eq!(
+            merged(short(), MftRecord::default()),
+            short().name.map(|n| n.text)
+        );
+        assert_eq!(
+            merged(MftRecord::default(), short()),
+            short().name.map(|n| n.text)
+        );
+    }
+}
