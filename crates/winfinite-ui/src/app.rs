@@ -26,7 +26,7 @@ use winfinite_platform::icons::Icon;
 use winfinite_platform::preferences::{self, Preferences};
 use winfinite_platform::shell;
 use winfinite_platform::window::{
-    Handle, activate, apply_surface, place_under_cursor, remove_buttons,
+    Handle, activate, apply_surface, place_under_cursor, remove_buttons, set_app_icon,
 };
 use winfinite_theme::{Library, resolve};
 
@@ -398,10 +398,10 @@ impl App {
         self.watch.watch(Some(self.theme_file()));
         self.start_fade();
         let search = self.search(String::new());
-        let width = self.window_size.width;
+        let tallest = launcher_view::tallest(&self.look);
         let window = self.window;
         let place = with_handle(window, move |handle| {
-            place_under_cursor(handle, width);
+            place_under_cursor(handle, tallest.width, tallest.height);
         });
         let activate = with_handle(window, |handle| {
             activate(handle);
@@ -551,7 +551,10 @@ impl App {
             ..window::Settings::default()
         });
         self.settings_window = Some(id);
-        opened.discard().chain(window::gain_focus(id))
+        opened
+            .discard()
+            .chain(with_handle(id, set_app_icon))
+            .chain(window::gain_focus(id))
     }
 
     /// Edits that weren't saved are dropped.

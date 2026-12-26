@@ -4,7 +4,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handle(pub isize);
 
-pub use system::{activate, apply_surface, place_under_cursor, remove_buttons};
+pub use system::{activate, apply_surface, place_under_cursor, remove_buttons, set_app_icon};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -25,9 +25,10 @@ mod system {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetCursorPos, GetWindowLongPtrW, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOSIZE,
-        SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_STYLECHANGING,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, WM_SETICON, WM_STYLECHANGING, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_SYSMENU,
     };
     use windows::core::{BOOL, Result};
     use winfinite_theme::Surface;
@@ -119,8 +120,9 @@ mod system {
         }
     }
 
-    /// Centres a window of this logical width on the monitor with the cursor.
-    pub fn place_under_cursor(window: Handle, width: f32) -> Option<()> {
+    /// Centres a window of this logical width on the monitor with the cursor. It goes up as far as
+    /// needed to fit on the screen when it grows to the tallest height.
+    pub fn place_under_cursor(window: Handle, width: f32, tallest: f32) -> Option<()> {
         let mut cursor = POINT::default();
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -135,9 +137,11 @@ mod system {
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut ignored).ok()?;
         }
         let work = info.rcWork;
-        let width = (width * dpi as f32 / NORMAL_DPI) as i32;
-        let x = work.left + (work.right - work.left - width) / 2;
-        let y = work.top + ((work.bottom - work.top) as f32 * FROM_TOP) as i32;
+        let pixels = |logical: f32| (logical * dpi as f32 / NORMAL_DPI) as i32;
+        let free = work.bottom - work.top;
+        let from_top = ((free as f32 * FROM_TOP) as i32).min(free - pixels(tallest));
+        let x = work.left + (work.right - work.left - pixels(width)) / 2;
+        let y = work.top + from_top.max(0);
         let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the window handle came from the UI toolkit.
         unsafe { SetWindowPos(hwnd(window), None, x, y, 0, 0, flags) }.ok()
@@ -147,6 +151,16 @@ mod system {
     pub fn activate(window: Handle) -> bool {
         // SAFETY: the window handle came from the UI toolkit.
         unsafe { SetForegroundWindow(hwnd(window)) }.as_bool()
+    }
+
+    /// Shows the program's own icon in the title bar.
+    pub fn set_app_icon(window: Handle) {
+        let icon = LPARAM(crate::desktop::app_icon().0 as isize);
+        for size in [ICON_SMALL, ICON_BIG] {
+            let size = WPARAM(size as usize);
+            // SAFETY: the window handle came from the UI toolkit and the icon is never destroyed.
+            unsafe { SendMessageW(hwnd(window), WM_SETICON, Some(size), Some(icon)) };
+        }
     }
 
     fn hwnd(window: Handle) -> HWND {
@@ -163,7 +177,7 @@ mod system {
         false
     }
 
-    pub fn place_under_cursor(_: Handle, _: f32) -> Option<()> {
+    pub fn place_under_cursor(_: Handle, _: f32, _: f32) -> Option<()> {
         None
     }
 
@@ -174,4 +188,6 @@ mod system {
     pub fn remove_buttons(_: Handle) -> bool {
         false
     }
+
+    pub fn set_app_icon(_: Handle) {}
 }

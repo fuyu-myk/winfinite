@@ -4,6 +4,20 @@ A keyboard launcher for Windows 11 that searches every file name on the machine 
 
 > In development. There is no release yet.
 
+![The launcher with results for "report"](docs/images/launcher.png)
+
+Press **Alt+Space**, type, press Enter.
+
+| Key | Action |
+|---|---|
+| Enter | Open |
+| Ctrl+Enter | Show in Explorer |
+| Ctrl+Shift+Enter | Run as administrator |
+| Ctrl+C | Copy the path |
+| Ctrl+T | Open a terminal here |
+| Ctrl+, | Settings |
+| Esc | Clear, then close |
+
 ## Search
 
 ```
@@ -18,6 +32,63 @@ modified:week                today, yesterday, week, month, year, or 2026-12-01.
 ```
 
 Different filters combine with AND. Values inside one filter combine with OR. `mb` means 1024 x 1024 bytes. `week`, `month` and `year` cover the last 7, 30 and 365 days, including today.
+
+Only names are searched, never the contents of files.
+
+## Themes
+
+![The theme editor](docs/images/themes.png)
+
+A theme is one TOML file with a surface (acrylic, mica, transparent or flat), colours, corners, text and layout. Change it on the settings page with a live preview, or save the file while the launcher is open. Themes live in `%LOCALAPPDATA%\WinFinite\themes`. Colours and opacity are adjusted where text would be hard to read.
+
+```toml
+base = "midnight"
+name = "Sunset"
+opacity = 0.8
+
+[colors]
+accent = "#f2a65a"
+```
+
+## Install
+
+Installers will appear under [Releases](https://github.com/fuyu-myk/winfinite/releases). They need Windows 11 and administrator rights.
+
+The installer isn't signed, so SmartScreen warns about an unknown publisher. Check where the file came from before you choose "Run anyway":
+
+```bash
+gh attestation verify winfinite-0.1.0-x64-setup.exe --repo fuyu-myk/winfinite
+```
+
+Uninstalling removes the programs, the service and its index. It asks before it removes your settings and undoes changes to Windows.
+
+## Security
+
+Reading the NTFS file table needs high privileges. A separate service does that, and the launcher runs without them.
+
+- The service starts when you open the launcher and exits after 5 minutes without a search. **It has high privileges for as long as it runs**, not only during a search. You can change the time or keep it running.
+- It opens drives for reading only.
+- Programs can only ask it to search and for its status, over a local pipe that refuses network connections. Messages, results, connections and time are limited.
+- Results only contain files in folders that the person asking could browse themselves. A file you could open directly but not find by browsing stays hidden.
+- Ordinary users can start the service. They can't stop it, change it or read its index.
+- A search takes longer the more names match, including names the person can't see. Someone patient could learn that such names exist.
+- Files are opened through the Windows shell. Nothing runs as administrator unless you press Ctrl+Shift+Enter.
+
+## Privacy
+
+WinFinite never connects to the internet. The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+
+## Known limits
+
+- Fixed NTFS drives only, unless you add others. FAT and exFAT drives have no change journal, so changes on them appear up to 10 minutes late.
+- A file with several hard links is listed under one of its names.
+- A USB drive that you add can't be ejected while the service runs.
+- Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.
+- With Everything as the source, full-width and half-width forms match only partly.
+
+## Everything
+
+If you use [Everything](https://www.voidtools.com), WinFinite can search with it instead of its own index. Choose it under Settings, Files.
 
 ## Build
 

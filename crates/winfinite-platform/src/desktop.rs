@@ -27,6 +27,8 @@ fn is_paused_in(program: &str, paused_apps: &[String]) -> bool {
     !program.is_empty() && paused_apps.iter().any(|app| plain(app) == program)
 }
 
+#[cfg(windows)]
+pub(crate) use system::app_icon;
 pub use system::{Desktop, is_only_instance, quit_running_copy};
 
 #[cfg(windows)]
@@ -483,7 +485,7 @@ mod system {
         Ok(unsafe { GetModuleHandleW(None) }?.into())
     }
 
-    fn app_icon() -> HICON {
+    pub fn app_icon() -> HICON {
         let Ok(instance) = instance() else {
             return HICON::default();
         };

@@ -38,6 +38,34 @@ public static class Desk {
         return found;
     }
     public static Rect Place(IntPtr window) { Rect rect; GetWindowRect(window, out rect); return rect; }
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr canvas, int x, int y);
+    static readonly IntPtr Screen = GetDC(IntPtr.Zero);
+
+    // Milliseconds until the window has the keyboard and until it is painted, or -1.
+    public static double[] UntilUsable(IntPtr window, params byte[] keys) {
+        var place = Place(window);
+        uint before = GetPixel(Screen, place.Left + 6, place.Top + 6);
+        double focused = -1, painted = -1;
+        var watch = Stopwatch.StartNew();
+        Press(keys);
+        while (watch.ElapsedMilliseconds < 5000 && (focused < 0 || painted < 0)) {
+            if (focused < 0 && GetForegroundWindow() == window) focused = watch.Elapsed.TotalMilliseconds;
+            if (painted < 0 && IsWindowVisible(window) && GetPixel(Screen, place.Left + 6, place.Top + 6) != before)
+                painted = watch.Elapsed.TotalMilliseconds;
+        }
+        return new[] { focused, painted };
+    }
+    // Milliseconds until something is painted this far below the top of the window, or -1.
+    public static double UntilPainted(IntPtr window, int below, params byte[] keys) {
+        var place = Place(window);
+        uint before = GetPixel(Screen, place.Left + 6, place.Top + below);
+        var watch = Stopwatch.StartNew();
+        Press(keys);
+        while (watch.ElapsedMilliseconds < 5000)
+            if (GetPixel(Screen, place.Left + 6, place.Top + below) != before) return watch.Elapsed.TotalMilliseconds;
+        return -1;
+    }
     public static int Height(IntPtr window) { var rect = Place(window); return rect.Bottom - rect.Top; }
     public static void Press(params byte[] keys) {
         foreach (var key in keys) keybd_event(key, 0, 0, UIntPtr.Zero);
@@ -50,15 +78,6 @@ public static class Desk {
         Press(keys);
         while (watch.ElapsedMilliseconds < 5000)
             if (IsWindowVisible(window) == wanted) return watch.Elapsed.TotalMilliseconds;
-        return -1;
-    }
-    // Milliseconds until the window grows, which it does when results arrive, or -1.
-    public static double UntilResized(IntPtr window, params byte[] keys) {
-        int before = Height(window);
-        var watch = Stopwatch.StartNew();
-        Press(keys);
-        while (watch.ElapsedMilliseconds < 5000)
-            if (Height(window) != before) return watch.Elapsed.TotalMilliseconds;
         return -1;
     }
 }
@@ -103,6 +122,10 @@ function Start-Launcher($Theme) {
 }
 
 function Show-Launcher($Window) { [Desk]::UntilVisible($Window, $true, @($Alt, $Space)) }
+function Show-First($Window) {
+    $times = [Desk]::UntilUsable($Window, @($Alt, $Space))
+    Write-Host ('first opening after a start: keyboard after {0:N0} ms, painted after {1:N0} ms' -f $times)
+}
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
 
 function Write-Times($Name, $Times, $Target) {
@@ -130,7 +153,7 @@ Write-Host '--- behaviour'
 $ui = Start-Launcher 'midnight'
 $window = [Desk]::Find($ui.Id, 'WinFinite')
 Check 'stays hidden in the background' (-not [Desk]::IsWindowVisible($window))
-Write-Host ('first time the hotkey is pressed: {0:N0} ms' -f (Show-Launcher $window))
+Show-First $window
 Start-Sleep 1
 Check 'has the keyboard' ([Desk]::GetForegroundWindow() -eq $window)
 Save-Picture 'empty'
@@ -165,22 +188,34 @@ Check 'remembers what was opened' ($history -match 'wfsingle') $history
 
 Write-Host '--- speed'
 $shows = foreach ($round in 1..30) {
-    Show-Launcher $window
+    , [Desk]::UntilUsable($window, @($Alt, $Space))
     Start-Sleep -Milliseconds 250
     [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
     Start-Sleep -Milliseconds 100
 }
-Write-Times 'hotkey to window' $shows 100
-$results = foreach ($round in 1..20) {
-    Show-Launcher $window | Out-Null
-    Start-Sleep -Milliseconds 250
-    [Desk]::UntilResized($window, @([byte][char]'W'))
+Write-Times 'hotkey to keyboard' ($shows | ForEach-Object { $_[0] }) 100
+Write-Times 'hotkey to painted' ($shows | ForEach-Object { $_[1] }) 100
+
+# Only the index knows this name, so its result shows when an answer has made the whole way.
+Set-Clipboard 'wfsingle'
+Show-Launcher $window | Out-Null
+Start-Sleep -Milliseconds 300
+Send-Text '^v'
+Start-Sleep 1
+$tall = [Desk]::Height($window)
+$results = foreach ($round in 0..20) {
     [Desk]::Press(@($Escape))
     Start-Sleep -Milliseconds 100
-    if ([Desk]::IsWindowVisible($window)) { [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null }
+    [Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
     Start-Sleep -Milliseconds 100
+    Show-Launcher $window | Out-Null
+    Start-Sleep -Milliseconds 250
+    [Desk]::UntilPainted($window, $tall - 6, @($Control, [byte][char]'V'))
 }
-Write-Times 'key to results' $results 50
+Write-Times 'key to painted file results' $results 50
+[Desk]::Press(@($Escape))
+Start-Sleep -Milliseconds 100
+[Desk]::UntilVisible($window, $false, @($Escape)) | Out-Null
 
 Write-Host '--- hidden'
 Start-Sleep 5
@@ -211,7 +246,8 @@ Write-Host '--- pictures'
 foreach ($theme in 'midnight', 'daylight', 'slate', 'paper', 'terminal') {
     $ui = Start-Launcher $theme
     $window = [Desk]::Find($ui.Id, 'WinFinite')
-    Show-Launcher $window | Out-Null
+    if ($theme -in 'slate', 'paper', 'terminal') { Write-Host 'waited 8 s more'; Start-Sleep 8 }
+    Show-First $window
     Start-Sleep -Milliseconds 300
     Send-Text 'wfreport'
     Start-Sleep 2

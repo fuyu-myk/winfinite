@@ -47,14 +47,33 @@ impl Parts {
         }
     }
 
+    fn tallest(look: &Look) -> Parts {
+        let layout = &look.resolved.theme.layout;
+        Parts {
+            chips: look.chip_height(),
+            results: f32::from(layout.rows) * layout.row_height,
+            note: look.note_height(),
+            footer: look.note_height(),
+        }
+    }
+
     fn all(&self) -> [f32; 4] {
         [self.chips, self.results, self.note, self.footer]
     }
 }
 
 pub fn size(launcher: &Launcher, look: &Look) -> Size {
+    size_of(&Parts::of(launcher, look), look)
+}
+
+/// The size when every part is shown and all rows are used.
+pub fn tallest(look: &Look) -> Size {
+    size_of(&Parts::tallest(look), look)
+}
+
+fn size_of(parts: &Parts, look: &Look) -> Size {
     let layout = &look.resolved.theme.layout;
-    let parts = Parts::of(launcher, look).all();
+    let parts = parts.all();
     let shown = parts.iter().filter(|height| **height > 0.0);
     let below: f32 = shown.map(|height| height + layout.gap).sum();
     let height = 2.0 * layout.padding + look.query_height() + below;
