@@ -19,12 +19,18 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 winfinite-core = { path = "crates/winfinite-core" }
+winfinite-index = { path = "crates/winfinite-index" }
 
 anyhow = "1"
+bytemuck = "1.25"
+crc32fast = "1.5"
+criterion = "0.8"
 jiff = "0.2"
 memchr = "2.8"
 proptest = "1.12"
+rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 thiserror = "2"
 
 [profile.release]

@@ -13,6 +13,8 @@ pub enum MatchClass {
 
 pub const APP_BONUS: i32 = 450;
 pub const MAX_USAGE_BOOST: i32 = 1500;
+/// Fuzzy matching runs only when a search finds fewer results than this.
+pub const FUZZY_BELOW: usize = 10;
 
 const CLASS_STEP: i32 = 1000;
 const COVERAGE_WEIGHT: usize = 200;

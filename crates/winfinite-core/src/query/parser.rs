@@ -207,8 +207,8 @@ fn normalize_path(path: &str) -> Option<String> {
         let tail = tail.trim_matches('\\');
         return Some(format!("{}:\\{tail}", drive.to_ascii_uppercase() as char));
     }
-    if path.starts_with(r"\\") {
-        let tail = path[2..].replace('/', "\\");
+    if let Some(rest) = path.strip_prefix(r"\\") {
+        let tail = rest.replace('/', "\\");
         let tail = tail.trim_end_matches('\\');
         let named = tail.split('\\').filter(|part| !part.is_empty()).count() >= 2;
         return named.then(|| format!(r"\\{tail}"));

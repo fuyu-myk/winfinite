@@ -116,7 +116,9 @@ impl TextMatcher {
     /// Looser subsequence match for when substring matches are scarce.
     pub fn classify_fuzzy(&self, folded: &[u8], scratch: &mut Vec<u8>) -> Option<TextMatch> {
         let name = self.prepare(folded, scratch);
-        if self.is_excluded(name) || self.required.is_empty() {
+        let possible = |needle: &Needle| is_subsequence(name, needle.bytes());
+        if self.required.is_empty() || !self.required.iter().all(possible) || self.is_excluded(name)
+        {
             return None;
         }
         let mut quality = u16::MAX;
@@ -202,6 +204,19 @@ fn classify_needle(name: &[u8], stem: usize, finder: &Finder<'_>) -> Option<Matc
 
 fn is_boundary(previous: u8) -> bool {
     previous.is_ascii() && !previous.is_ascii_alphanumeric()
+}
+
+fn is_subsequence(name: &[u8], needle: &[u8]) -> bool {
+    let mut wanted = needle.iter();
+    let mut next = wanted.next();
+    for byte in name {
+        match next {
+            Some(b) if b == byte => next = wanted.next(),
+            Some(_) => {}
+            None => return true,
+        }
+    }
+    next.is_none()
 }
 
 /// Scores a subsequence match from 0 to 999, or rejects matches that are mostly scattered letters.
@@ -308,7 +323,7 @@ impl<'a> FilterMatcher<'a> {
                             .is_some_and(|ext| exts.iter().any(|e| e.as_bytes() == ext))
                 }
                 Filter::Kind(kinds) => kinds.iter().any(|&kind| entry_is_kind(entry, kind)),
-                Filter::In(_) => scopes.iter().any(|scope| is_within(entry.path, scope)),
+                Filter::In(_) => scopes.iter().any(|scope| is_within(entry, scope)),
                 Filter::Size(ranges) => entry
                     .size
                     .is_some_and(|size| !entry.is_dir && ranges.iter().any(|r| r.contains(size))),
@@ -337,11 +352,12 @@ fn is_separator(b: u8) -> bool {
     b == b'/' || b == b'\\'
 }
 
-fn is_within(path: &[u8], scope: &[u8]) -> bool {
-    path.strip_prefix(scope).is_some_and(|rest| {
-        rest.first().is_none_or(|&b| is_separator(b))
-            || scope.last().is_some_and(|&b| is_separator(b))
-    })
+fn is_within(entry: &Entry<'_>, scope: &[u8]) -> bool {
+    match entry.path.strip_prefix(scope) {
+        None => false,
+        Some([]) => entry.is_dir,
+        Some([first, ..]) => is_separator(*first) || scope.last().is_some_and(|&b| is_separator(b)),
+    }
 }
 
 /// The part of a folded path after the last separator.

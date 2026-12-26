@@ -5,7 +5,7 @@ use crate::backend::{
 use crate::matcher::{
     Entry, FilterMatcher, TextMatcher, extension, file_name, folded_path, unix_seconds,
 };
-use crate::rank::score_path;
+use crate::rank::{FUZZY_BELOW, place_score, placement, score};
 use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -121,19 +121,40 @@ impl SearchBackend for MockBackend {
         }
         let text = TextMatcher::new(&request.query);
         let filters = FilterMatcher::new(&request.query);
-        let mut found: Vec<(i32, &SearchHit)> = self
+        let candidates: Vec<(&SearchHit, Vec<u8>)> = self
             .files
             .iter()
-            .filter(|hit| {
+            .map(|hit| (hit, folded_path(&hit.path)))
+            .filter(|(hit, path)| {
                 filters.matches(&Entry {
-                    path: &folded_path(&hit.path),
+                    path,
                     is_dir: hit.is_dir,
                     size: hit.size,
                     modified: unix_seconds(hit),
                 })
             })
-            .filter_map(|hit| score_path(&text, &hit.path).map(|score| (score, hit)))
             .collect();
+        let mut scratch = Vec::new();
+        let mut found: Vec<(i32, &SearchHit)> = Vec::new();
+        for (hit, path) in &candidates {
+            if let Some(matched) = text.classify(file_name(path), &mut scratch) {
+                let place = placement(path);
+                let score = if text.has_required() {
+                    score(matched, file_name(path).len(), place)
+                } else {
+                    place_score(place)
+                };
+                found.push((score, hit));
+            }
+        }
+        if found.len() < FUZZY_BELOW.min(request.limit) {
+            for (hit, path) in &candidates {
+                if let Some(matched) = text.classify_fuzzy(file_name(path), &mut scratch) {
+                    let score = score(matched, file_name(path).len(), placement(path));
+                    found.push((score, hit));
+                }
+            }
+        }
         sort_hits(&mut found, request.sort, text.has_required());
         Ok(SearchResponse {
             generation: request.generation,
@@ -152,7 +173,7 @@ impl SearchBackend for MockBackend {
 pub fn sort_hits(found: &mut [(i32, &SearchHit)], sort: Sort, has_text: bool) {
     let name = |hit: &SearchHit| {
         let path = folded_path(&hit.path);
-        (file_name(&path).to_vec(), path)
+        (file_name(&path).to_vec(), hit.path.clone())
     };
     match sort {
         Sort::Relevance if has_text => {
