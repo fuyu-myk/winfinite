@@ -62,6 +62,12 @@ gh attestation verify winfinite-0.1.0-x64-setup.exe --repo fuyu-myk/winfinite
 
 Uninstalling removes the programs, the service and its index. Your settings, themes, history and any changes to Windows stay. To remove them too, first use the button at the end of Settings, General.
 
+Something doesn't work? `winfinite doctor` checks everything WinFinite needs.
+
+## Quieter Windows
+
+The settings page can hide the search box on the taskbar, turn off web results in Windows search and hide Widgets. All of it is off until you choose it. Each switch shows the exact change first and can restore the previous value.
+
 ## Speed
 
 Measured on GitHub's Windows Server 2025 machines, which have no graphics card, with 1.4 million files. Not measured on an ordinary PC yet.
