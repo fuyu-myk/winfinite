@@ -12,7 +12,7 @@ use winfinite_core::{
 use winfinite_index::{Catalog, Volume, walk};
 use winfinite_platform::folders::known_folder;
 
-const RETRY: Duration = Duration::from_millis(50);
+const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -103,6 +103,7 @@ fn backend(args: &Args) -> Result<Box<dyn SearchBackend>> {
         let root = root.to_str().context("the folder name isn't valid text")?;
         let catalog = Catalog::new();
         catalog.insert(Volume::new(root, index, true).into());
+        catalog.set_status(BackendStatus::Ready);
         return Ok(Box::new(catalog));
     }
     system_backend(args.everything)
@@ -123,7 +124,7 @@ fn system_backend(_: bool) -> Result<Box<dyn SearchBackend>> {
     bail!("only --folder works on this system")
 }
 
-/// Tries again while the index is getting ready.
+/// Waits until every drive can be searched, then searches once.
 fn search(
     backend: &dyn SearchBackend,
     request: &SearchRequest,
@@ -131,14 +132,19 @@ fn search(
 ) -> Result<SearchResponse> {
     let deadline = Instant::now() + patience;
     loop {
-        match backend.search(request, &CancelToken::new()) {
-            Err(BackendError::NotReady(BackendStatus::Unavailable { reason })) => bail!(reason),
-            Err(BackendError::NotReady(status)) if Instant::now() >= deadline => {
+        match backend.status() {
+            BackendStatus::Ready => match backend.search(request, &CancelToken::new()) {
+                // The service can stop in between.
+                Err(BackendError::NotReady(_)) => {}
+                other => return Ok(other?),
+            },
+            BackendStatus::Unavailable { reason } => bail!(reason),
+            status if Instant::now() >= deadline => {
                 bail!("the index isn't ready yet ({})", describe(&status))
             }
-            Err(BackendError::NotReady(_)) => thread::sleep(RETRY),
-            other => return Ok(other?),
+            _ => {}
         }
+        thread::sleep(RETRY);
     }
 }
 

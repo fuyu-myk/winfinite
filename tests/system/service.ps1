@@ -130,7 +130,7 @@ $text = Invoke-As $other 'sc.exe config WinFiniteIndex binPath= C:\Windows\Syste
 Check 'a user cannot change the service' ($text -match 'FAILED 5') $text
 $text = Invoke-As $other "dir $Data"
 Check 'a user cannot read the index' ($text -notmatch 'C.index') $text
-$text = Invoke-As $other "copy $Cli `"$Program\winfinite-service.exe`" /y"
+$text = Invoke-As $other "copy C:\Windows\System32\cmd.exe `"$Program\winfinite-service.exe`" /y"
 Check 'a user cannot replace the program' ($text -match 'denied') $text
 
 Write-Host '--- memory'

@@ -153,48 +153,35 @@ fn index_matches_a_folder_walk_after_a_scan_and_random_changes() {
     assert_matches_walk(&index, &root);
 }
 
-/// Compares ways to read a large volume. Reads only, so it can run on the system drive.
+/// Run each measurement on a fresh machine, because Windows caches the file table. Reads only.
 #[test]
 #[ignore = "needs administrator rights"]
-fn measure_the_system_drive() {
+fn measure_file_table() {
     let volume = Volume::open(r"C:\").unwrap();
-    let cancel = CancelToken::new();
-
-    let start = Instant::now();
-    let files = volume.mft().files(&cancel).unwrap();
-    println!(
-        "file table, names and metadata: {} files in {:?}",
-        files.len(),
-        start.elapsed()
-    );
-    drop(files);
-
-    let start = Instant::now();
-    match Tracker::scan(volume, &cancel, |_| {}) {
-        Ok((mut index, tracker)) => {
-            println!(
-                "journal enumeration, names only: {} files in {:?}",
-                index.len(),
-                start.elapsed()
-            );
-            let start = Instant::now();
-            tracker
-                .read_metadata(&cancel, |changes| {
-                    changes
-                        .into_iter()
-                        .for_each(|change| index.apply(change).unwrap());
-                    Ok(())
-                })
-                .unwrap();
-            println!("then metadata from the file table: {:?}", start.elapsed());
-            println!("index uses {:.1} MB", index.heap_bytes() as f64 / 1e6);
-            let names: usize = index.paths(b'\\').map(|path| last_name(&path).len()).sum();
-            println!("names average {} bytes", names / index.len());
-        }
-        Err(e) => println!("journal enumeration: {e}"),
+    for state in ["cold", "warm"] {
+        let start = Instant::now();
+        let files = volume.mft().files(&CancelToken::new()).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        println!(
+            "{state} file table, names and metadata: {} files in {seconds:.1} s",
+            files.len()
+        );
     }
 }
 
-fn last_name(path: &[u8]) -> &[u8] {
-    path.rsplit(|&byte| byte == b'\\').next().unwrap_or(path)
+#[test]
+#[ignore = "needs administrator rights"]
+fn measure_enumeration() {
+    let cancel = CancelToken::new();
+    for state in ["cold", "warm"] {
+        let volume = Volume::open(r"C:\").unwrap();
+        let start = Instant::now();
+        let (index, _) = Tracker::scan(volume, &cancel, |_| {}).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        println!(
+            "{state} journal enumeration, names only: {} files in {seconds:.1} s",
+            index.len()
+        );
+        println!("index uses {:.1} MB", index.heap_bytes() as f64 / 1e6);
+    }
 }
