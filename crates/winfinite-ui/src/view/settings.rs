@@ -42,10 +42,10 @@ pub fn view<'a>(
             .into()
     });
     let content = match page.tab {
-        Tab::General => general(page, settings),
-        Tab::Look => look_tab(page, settings),
-        Tab::Files => files(page, settings),
-        Tab::Windows => windows(page),
+        Tab::General => general(page, settings, look),
+        Tab::Look => look_tab(page, settings, look),
+        Tab::Files => files(page, settings, look),
+        Tab::Windows => windows(page, look),
     };
     let mut all = column![row(tabs).spacing(GAP)]
         .spacing(GAP * 1.5)
@@ -75,13 +75,18 @@ fn heading<'a>(title: &'a str) -> Element<'a, Event> {
     text(title).size(TEXT + 3.0).into()
 }
 
-fn small<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Event> {
-    text(content).size(SMALL).style(text::secondary).into()
+fn small<'a>(content: impl text::IntoFragment<'a>, look: &Look) -> Element<'a, Event> {
+    let muted = look.color(look.palette().muted);
+    text(content).size(SMALL).color(muted).into()
 }
 
-fn action<'a>(label: &'a str, event: Event) -> Element<'a, Event> {
+fn action<'a>(
+    label: impl text::IntoFragment<'a>,
+    event: Event,
+    look: &'a Look,
+) -> Element<'a, Event> {
     button(text(label).size(TEXT))
-        .style(button::secondary)
+        .style(|_, status| look.control(status))
         .on_press(event)
         .into()
 }
@@ -106,18 +111,16 @@ fn switch<'a>(
         .into()
 }
 
-fn general<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
-    let suggestions = Hotkey::suggestions().into_iter().map(|hotkey| {
-        button(text(hotkey.to_string()).size(SMALL))
-            .style(button::secondary)
-            .on_press(Event::HotkeyChosen(hotkey))
-            .into()
-    });
+fn general<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
+    let suggestions = Hotkey::suggestions()
+        .into_iter()
+        .map(|hotkey| action(hotkey.to_string(), Event::HotkeyChosen(hotkey), look));
     let paused = settings.paused_apps.iter().enumerate().map(|(index, app)| {
-        button(text(format!("{app}  \u{d7}")).size(SMALL))
-            .style(button::secondary)
-            .on_press(Event::PausedAppRemoved(index))
-            .into()
+        action(
+            format!("{app}  \u{d7}"),
+            Event::PausedAppRemoved(index),
+            look,
+        )
     });
     column![
         heading("Hotkey"),
@@ -127,19 +130,22 @@ fn general<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
                 .width(220)
                 .on_input(Event::HotkeyTyped)
                 .on_submit(Event::HotkeySubmitted),
-            action("Use this", Event::HotkeySubmitted),
+            action("Use this", Event::HotkeySubmitted, look),
         ]
         .spacing(GAP),
         row(suggestions).spacing(GAP / 2.0),
         heading("Leave the hotkey to these programs"),
-        small("While one of them is in front, the hotkey belongs to it."),
+        small(
+            "While one of them is in front, the hotkey belongs to it.",
+            look
+        ),
         row![
             text_input("Program name, such as Discord", &page.paused_app)
                 .size(TEXT)
                 .width(280)
                 .on_input(Event::PausedAppTyped)
                 .on_submit(Event::PausedAppAdded),
-            action("Add", Event::PausedAppAdded),
+            action("Add", Event::PausedAppAdded, look),
         ]
         .spacing(GAP),
         row(paused).spacing(GAP / 2.0).wrap(),
@@ -155,14 +161,14 @@ fn general<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
             settings.remember_opened,
             Event::RememberOpened
         ),
-        small("The history stays on this computer."),
-        action("Clear history", Event::ClearHistory),
+        small("The history stays on this computer.", look),
+        action("Clear history", Event::ClearHistory, look),
     ]
     .spacing(GAP)
     .into()
 }
 
-fn files<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
+fn files<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
     let service = &page.service;
     let idle = row![
         slider(1..=60, service.idle_minutes, Event::IdleMinutes).width(240),
@@ -181,7 +187,8 @@ fn files<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
         heading("Index service"),
         small(
             "Reading the file table needs high privileges, so a separate service does it. It \
-             starts when you open the launcher and exits when you haven't searched for a while."
+             starts when you open the launcher and exits when you haven't searched for a while.",
+            look
         ),
         labelled("Exit after", idle),
         switch(
@@ -196,8 +203,15 @@ fn files<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
                 .width(240)
                 .on_input(Event::ExtraDrives),
         ),
-        small("Fixed NTFS drives are always included. USB drives can't be ejected while searched."),
-        action("Apply (asks for administrator rights)", Event::ApplyService),
+        small(
+            "Fixed NTFS drives are always included. USB drives can't be ejected while searched.",
+            look
+        ),
+        action(
+            "Apply (asks for administrator rights)",
+            Event::ApplyService,
+            look
+        ),
     ]
     .spacing(GAP)
     .into()
@@ -228,7 +242,7 @@ fn backdrop(_: &Theme) -> container::Style {
     }
 }
 
-fn look_tab<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
+fn look_tab<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
     let chosen = |id: &str| page.themes.iter().find(|theme| theme.id == id).cloned();
     let themes = page.themes.as_slice();
     let mut choice = column![labelled(
@@ -250,17 +264,17 @@ fn look_tab<'a>(page: &'a Page, settings: &'a Settings) -> Element<'a, Event> {
             Event::MatchWindows
         ),
         row![
-            action("Import", Event::ImportTheme),
-            action("Export", Event::ExportTheme),
+            action("Import", Event::ImportTheme, look),
+            action("Export", Event::ExportTheme, look),
         ]
         .spacing(GAP),
-        editor(page),
+        editor(page, look),
     ]
     .spacing(GAP)
     .into()
 }
 
-fn editor(page: &Page) -> Element<'_, Event> {
+fn editor<'a>(page: &'a Page, look: &'a Look) -> Element<'a, Event> {
     let theme = &page.draft.theme;
     let numbers = NUMBERS.iter().enumerate().map(|(index, number)| {
         let value = (number.get)(theme);
@@ -311,7 +325,7 @@ fn editor(page: &Page) -> Element<'_, Event> {
                     .style(button::primary)
                     .on_press(Event::SaveTheme),
             )
-            .push(action("Undo changes", Event::RevertTheme));
+            .push(action("Undo changes", Event::RevertTheme, look));
     }
     column![
         heading("Customise"),
@@ -336,33 +350,46 @@ fn editor(page: &Page) -> Element<'_, Event> {
             column(colors).spacing(GAP / 2.0).width(FillPortion(2)),
         ]
         .spacing(MARGIN),
-        small("Colours and opacity are adjusted where text would be hard to read."),
+        small(
+            "Colours and opacity are adjusted where text would be hard to read.",
+            look
+        ),
         buttons,
     ]
     .spacing(GAP)
     .into()
 }
 
-fn windows(page: &Page) -> Element<'_, Event> {
-    let rows = page.tweaks.iter().map(|row| tweak_view(row, page.asking));
+fn windows<'a>(page: &'a Page, look: &'a Look) -> Element<'a, Event> {
+    let rows = page
+        .tweaks
+        .iter()
+        .map(|row| tweak_view(row, page.asking, look));
     let mut content = column![
         heading("Quieter Windows"),
-        small("Optional. Each change shows exactly what it does first and can be undone here."),
+        small(
+            "Optional. Each change shows exactly what it does first and can be undone here.",
+            look
+        ),
     ]
     .spacing(GAP);
     if page.tweaks.is_empty() {
-        content = content.push(small("These are only available on Windows."));
+        content = content.push(small("These are only available on Windows.", look));
     }
     content
         .push(column(rows).spacing(GAP * 1.5))
         .push(heading("Windows Search service"))
-        .push(small(WINDOWS_SEARCH_GUIDANCE))
+        .push(small(WINDOWS_SEARCH_GUIDANCE, look))
         .into()
 }
 
-fn tweak_view<'a>(row: &'a TweakRow, asking: Option<&str>) -> Element<'a, Event> {
+fn tweak_view<'a>(row: &'a TweakRow, asking: Option<&str>, look: &'a Look) -> Element<'a, Event> {
     let id = row.tweak.id;
-    let mut content = column![text(row.tweak.title).size(TEXT), small(row.tweak.note)].spacing(4);
+    let mut content = column![
+        text(row.tweak.title).size(TEXT),
+        small(row.tweak.note, look)
+    ]
+    .spacing(4);
     let (state, preview) = match &row.state {
         Ok(known) => known,
         Err(reason) => {
@@ -371,15 +398,18 @@ fn tweak_view<'a>(row: &'a TweakRow, asking: Option<&str>) -> Element<'a, Event>
         }
     };
     content = match state {
-        TweakState::On => content.push(action("Undo", Event::Tweak(id, false))),
-        TweakState::AlreadySet => content.push(small("Windows is already set up this way.")),
+        TweakState::On => content.push(action("Undo", Event::Tweak(id, false), look)),
+        TweakState::AlreadySet => content.push(small("Windows is already set up this way.", look)),
         TweakState::Off if asking == Some(id) => content
-            .push(small(format!(
-                "Changes {} from {} to {}.",
-                preview.place, preview.before, preview.after
-            )))
-            .push(action("Make this change", Event::Tweak(id, true))),
-        TweakState::Off => content.push(action("Show the change", Event::ShowTweak(id))),
+            .push(small(
+                format!(
+                    "Changes {} from {} to {}.",
+                    preview.place, preview.before, preview.after
+                ),
+                look,
+            ))
+            .push(action("Make this change", Event::Tweak(id, true), look)),
+        TweakState::Off => content.push(action("Show the change", Event::ShowTweak(id), look)),
     };
     content.into()
 }

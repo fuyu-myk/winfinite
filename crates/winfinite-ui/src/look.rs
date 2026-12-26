@@ -159,6 +159,17 @@ impl Look {
         }
     }
 
+    /// An ordinary button on the settings page.
+    pub fn control(&self, status: button::Status) -> button::Style {
+        let mut style = self.chip(false, status);
+        style.text_color = self.color(self.palette().text);
+        style.border.radius = border::radius(self.resolved.theme.shape.row_radius.min(8.0));
+        if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            style.border.color = self.color(self.palette().accent);
+        }
+        style
+    }
+
     /// Text that can be clicked.
     pub fn link(&self, status: button::Status) -> button::Style {
         let palette = self.palette();
