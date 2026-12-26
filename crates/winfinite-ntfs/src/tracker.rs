@@ -4,7 +4,7 @@ use crate::mft::MftError;
 use crate::usn::UsnRecord;
 use std::io;
 use winfinite_core::CancelToken;
-use winfinite_index::{Change, Index, IndexError, JournalPosition};
+use winfinite_index::{Change, FileRecord, Index, IndexError, JournalPosition};
 
 #[derive(Debug, thiserror::Error)]
 pub enum VolumeError {
@@ -35,23 +35,16 @@ pub trait NtfsVolume: FileLookup {
 
     fn journal(&self) -> Result<Journal, VolumeError>;
 
-    /// Lists every file whose last change is before `end_usn`.
-    fn enumerate(
+    /// Lists every file as stored on disk, which can be slightly out of date.
+    fn read_files(
         &self,
-        end_usn: i64,
-        visit: &mut dyn FnMut(UsnRecord) -> Result<(), VolumeError>,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
     ) -> Result<(), VolumeError>;
 
     /// Reads one batch of changes. Returns the position to continue from, which stays the same
     /// when there is nothing new.
     fn read_journal(&self, id: u64, from: i64) -> Result<(i64, Vec<UsnRecord>), VolumeError>;
-
-    /// Reads sizes and dates of all files.
-    fn read_metadata(
-        &self,
-        cancel: &CancelToken,
-        visit: &mut dyn FnMut(Vec<Change>) -> Result<(), VolumeError>,
-    ) -> Result<(), VolumeError>;
 }
 
 /// Keeps an index in step with a volume's change journal.
@@ -61,6 +54,11 @@ pub struct Tracker<V> {
 }
 
 const PROGRESS_STEP: u64 = 8192;
+/// Windows writes changes to the file table with a delay, so a scan repeats this much of the
+/// journal.
+const REPLAY_BYTES: i64 = 16 << 20;
+/// A journal record always starts at a page boundary.
+const JOURNAL_PAGE: i64 = 4096;
 
 impl<V: NtfsVolume> Tracker<V> {
     /// Continues from a snapshot. Fails with [`VolumeError::JournalGap`] when the snapshot belongs
@@ -77,8 +75,8 @@ impl<V: NtfsVolume> Tracker<V> {
         Ok(Tracker { volume, position })
     }
 
-    /// Lists all names on the volume. Call [`Tracker::poll`] until it returns nothing to include
-    /// changes made during the scan.
+    /// Lists all files on the volume. Call [`Tracker::poll`] until it returns nothing to include
+    /// changes made shortly before and during the scan.
     pub fn scan(
         volume: V,
         cancel: &CancelToken,
@@ -88,18 +86,17 @@ impl<V: NtfsVolume> Tracker<V> {
         let position = JournalPosition {
             volume_serial: volume.serial(),
             journal_id: journal.id,
-            next_usn: journal.next_usn,
+            next_usn: replay_start(journal),
         };
         let mut index = Index::new(crate::ROOT);
         let mut seen = 0;
-        volume.enumerate(journal.next_usn, &mut |record| {
+        volume.read_files(cancel, &mut |file| {
             seen += 1;
             if seen % PROGRESS_STEP == 0 {
-                cancel.check().map_err(|_| VolumeError::Cancelled)?;
                 progress(seen);
             }
-            if is_user_file(record.id, record.parent) {
-                index.upsert(&record.into_file_record())?;
+            if is_user_file(file.id, file.parent) {
+                index.upsert(&file)?;
             }
             Ok(())
         })?;
@@ -115,11 +112,6 @@ impl<V: NtfsVolume> Tracker<V> {
         self.position
     }
 
-    /// Reads the changes since an earlier position again.
-    pub fn replay_from(&mut self, position: JournalPosition) {
-        self.position = position;
-    }
-
     /// The next batch of changes. `None` when caught up.
     pub fn poll(&mut self) -> Result<Option<Vec<Change>>, VolumeError> {
         let from = self.position.next_usn;
@@ -131,13 +123,28 @@ impl<V: NtfsVolume> Tracker<V> {
         self.position.next_usn = next;
         Ok(Some(changes))
     }
+}
 
-    /// Reads sizes and dates for the whole volume.
-    pub fn read_metadata(
-        &self,
-        cancel: &CancelToken,
-        mut visit: impl FnMut(Vec<Change>) -> Result<(), VolumeError>,
-    ) -> Result<(), VolumeError> {
-        self.volume.read_metadata(cancel, &mut visit)
+fn replay_start(journal: Journal) -> i64 {
+    let start = journal.next_usn.saturating_sub(REPLAY_BYTES);
+    (start - start.rem_euclid(JOURNAL_PAGE)).max(journal.first_usn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_repeats_recent_changes_from_a_page_boundary() {
+        let start = |first_usn, next_usn| {
+            replay_start(Journal {
+                id: 1,
+                first_usn,
+                next_usn,
+            })
+        };
+        assert_eq!(start(0, 500), 0);
+        assert_eq!(start(0, REPLAY_BYTES + 5000), 4096);
+        assert_eq!(start(8192, REPLAY_BYTES + 5000), 8192);
     }
 }

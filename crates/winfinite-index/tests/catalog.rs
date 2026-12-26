@@ -51,7 +51,7 @@ fn two_users() -> Catalog {
             .unwrap();
     }
     let catalog = Catalog::new();
-    catalog.insert(Arc::new(Volume::new("C:\\", index, false)));
+    catalog.insert(Arc::new(Volume::new("C:\\", index)));
     catalog
 }
 
@@ -107,25 +107,10 @@ fn empty_catalog_reports_its_status() {
 }
 
 #[test]
-fn metadata_gaps_are_reported_only_when_they_matter() {
-    let catalog = two_users();
-    let partial = |source| {
-        catalog
-            .search(&request(source, 5), &CancelToken::new())
-            .unwrap()
-            .partial_metadata
-    };
-    assert!(!partial("secret"));
-    assert!(partial("secret size:>1kb"));
-    catalog.volumes()[0].set_metadata_complete(true);
-    assert!(!partial("secret size:>1kb"));
-}
-
-#[test]
 fn expired_deadline_and_cancellation_stop_a_search() {
     let catalog = Catalog::new();
     let index = synthetic::generate(50_000, 1);
-    catalog.insert(Arc::new(Volume::new("C:\\", index, true)));
+    catalog.insert(Arc::new(Volume::new("C:\\", index)));
     let cancel = CancelToken::new();
     let limits = SearchLimits {
         cancel: &cancel,
@@ -173,7 +158,7 @@ fn children_indexed_before_their_parent_get_full_paths() {
 
 #[test]
 fn compaction_runs_when_enough_entries_were_deleted() {
-    let volume = Volume::new("C:\\", synthetic::generate(60_000, 2), true);
+    let volume = Volume::new("C:\\", synthetic::generate(60_000, 2));
     let files: Vec<FileRecord> = volume.read().index.file_records().collect();
     let doomed = files.iter().filter(|file| !file.is_dir).take(30_000);
     let before = volume.read().index.heap_bytes();

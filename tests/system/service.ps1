@@ -134,7 +134,7 @@ $text = Invoke-As $other "copy C:\Windows\System32\cmd.exe `"$Program\winfinite-
 Check 'a user cannot replace the program' ($text -match 'denied') $text
 
 Write-Host '--- memory'
-$null = Wait-Until 120 { (Get-Content "$Data\service.log" -Raw) -match 'read sizes and dates' }
+$null = Wait-Until 120 { (Get-Content "$Data\service.log" -Raw) -match 'scanned \d+ files' }
 $process = Get-Process -Id $after
 Write-Host ('private memory: {0:N0} MB' -f ($process.PrivateMemorySize64 / 1MB))
 

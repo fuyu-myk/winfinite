@@ -38,7 +38,6 @@ pub struct VolumeWorker<O> {
 struct Session<V> {
     volume: Arc<Volume>,
     tracker: Tracker<V>,
-    metadata_complete: bool,
 }
 
 impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
@@ -85,12 +84,6 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
         };
         self.catch_up(&mut session, stop)?;
         self.set(VolumeStatus::Ready);
-        if !session.metadata_complete {
-            match self.read_metadata(&mut session, stop) {
-                Err(VolumeError::Cancelled) => {}
-                other => other?,
-            }
-        }
         self.save(&session);
         self.stay_current(&mut session, stop)
     }
@@ -114,15 +107,10 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             snapshot.index.len(),
             started.elapsed().as_millis()
         ));
-        let metadata_complete = snapshot.metadata_complete;
-        let volume = Arc::new(Volume::new(&self.root, snapshot.index, metadata_complete));
+        let volume = Arc::new(Volume::new(&self.root, snapshot.index));
         self.board
             .publish(Arc::clone(&volume), VolumeStatus::CatchingUp);
-        Ok(Some(Session {
-            volume,
-            tracker,
-            metadata_complete,
-        }))
+        Ok(Some(Session { volume, tracker }))
     }
 
     fn load(&self) -> Option<Snapshot> {
@@ -147,14 +135,10 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             index.len(),
             started.elapsed().as_millis()
         ));
-        let volume = Arc::new(Volume::new(&self.root, index, false));
+        let volume = Arc::new(Volume::new(&self.root, index));
         self.board
             .publish(Arc::clone(&volume), VolumeStatus::CatchingUp);
-        Ok(Session {
-            volume,
-            tracker,
-            metadata_complete: false,
-        })
+        Ok(Session { volume, tracker })
     }
 
     fn catch_up(&self, session: &mut Session<V>, stop: &Stop) -> Result<bool, VolumeError> {
@@ -166,27 +150,6 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             changed = true;
         }
         Ok(changed)
-    }
-
-    fn read_metadata(&self, session: &mut Session<V>, stop: &Stop) -> Result<(), VolumeError> {
-        let started = Instant::now();
-        let before = session.tracker.position();
-        session
-            .tracker
-            .read_metadata(stop.token(), |changes| Ok(session.volume.apply(changes)?))?;
-        // The file table on disk can be older than changes that were already applied.
-        session.tracker.replay_from(before);
-        self.catch_up(session, stop)?;
-        if stop.is_set() {
-            return Ok(());
-        }
-        session.volume.set_metadata_complete(true);
-        session.metadata_complete = true;
-        self.note(format_args!(
-            "read sizes and dates in {} ms",
-            started.elapsed().as_millis()
-        ));
-        Ok(())
     }
 
     fn stay_current(&self, session: &mut Session<V>, stop: &Stop) -> Result<(), VolumeError> {
@@ -222,7 +185,7 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
         let saved = self.load().filter(|saved| saved.position == position);
         let known = saved.is_some();
         if let Some(saved) = saved {
-            let volume = Arc::new(Volume::new(&self.root, saved.index, true));
+            let volume = Arc::new(Volume::new(&self.root, saved.index));
             self.board.publish(volume, VolumeStatus::CatchingUp);
         }
         loop {
@@ -238,7 +201,7 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
                 index.len(),
                 started.elapsed().as_millis()
             ));
-            let volume = Arc::new(Volume::new(&self.root, index, true));
+            let volume = Arc::new(Volume::new(&self.root, index));
             self.board.publish(Arc::clone(&volume), VolumeStatus::Ready);
             self.save_at(&volume, position);
             if stop.wait(WALK_AGAIN_AFTER) {

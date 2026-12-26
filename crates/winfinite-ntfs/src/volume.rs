@@ -2,7 +2,6 @@
 
 use crate::bytes::Bytes;
 use crate::changes::FileLookup;
-use crate::is_user_file;
 use crate::mft::{Mft, ReadAt};
 use crate::record::{self, MftRecord};
 use crate::tracker::{Journal, NtfsVolume, VolumeError};
@@ -14,24 +13,23 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use windows::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_JOURNAL_DELETE_IN_PROGRESS,
-    ERROR_JOURNAL_ENTRY_DELETED, ERROR_JOURNAL_NOT_ACTIVE, HANDLE, WIN32_ERROR,
+    ERROR_INVALID_PARAMETER, ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_ENTRY_DELETED,
+    ERROR_JOURNAL_NOT_ACTIVE, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_GET_NTFS_FILE_RECORD, FSCTL_GET_NTFS_VOLUME_DATA,
-    FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL,
+    FSCTL_GET_NTFS_FILE_RECORD, FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL,
+    FSCTL_READ_USN_JOURNAL,
 };
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::core::HSTRING;
 use winfinite_core::CancelToken;
-use winfinite_index::Change;
+use winfinite_index::FileRecord;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const SHARE_ALL: u32 = 0x7;
 const BUFFER_BYTES: usize = 1024 * 1024;
-const CHANGES_PER_BATCH: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drive {
@@ -195,32 +193,20 @@ impl NtfsVolume for Volume {
         })
     }
 
-    fn enumerate(
+    fn read_files(
         &self,
-        end_usn: i64,
-        visit: &mut dyn FnMut(UsnRecord) -> Result<(), VolumeError>,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
     ) -> Result<(), VolumeError> {
-        let mut buffer = vec![0; BUFFER_BYTES];
-        let mut next = 0u64;
-        loop {
-            let input = [next, 0, end_usn as u64];
-            let len = match self
-                .device
-                .control(FSCTL_ENUM_USN_DATA, &to_bytes(&input), &mut buffer)
+        let mut result = Ok(());
+        self.mft.for_each_file(cancel, |record| {
+            if result.is_ok()
+                && let Some(file) = record.to_file_record()
             {
-                Ok(len) => len,
-                Err(e) if is(&e, ERROR_HANDLE_EOF) => return Ok(()),
-                Err(e) => return Err(journal_error(e)),
-            };
-            let (following, records) = parse_buffer(&buffer[..len]).ok_or_else(short_reply)?;
-            if following <= next {
-                return Ok(());
+                result = visit(file);
             }
-            next = following;
-            for record in records {
-                visit(record)?;
-            }
-        }
+        })?;
+        result
     }
 
     fn read_journal(&self, id: u64, from: i64) -> Result<(i64, Vec<UsnRecord>), VolumeError> {
@@ -233,30 +219,6 @@ impl NtfsVolume for Volume {
             .map_err(journal_error)?;
         let (next, records) = parse_buffer(&buffer[..len]).ok_or_else(short_reply)?;
         Ok((next as i64, records.collect()))
-    }
-
-    fn read_metadata(
-        &self,
-        cancel: &CancelToken,
-        visit: &mut dyn FnMut(Vec<Change>) -> Result<(), VolumeError>,
-    ) -> Result<(), VolumeError> {
-        let mut batch = Vec::with_capacity(CHANGES_PER_BATCH);
-        let mut result = Ok(());
-        // Reopened because the table may have grown since the volume was opened.
-        Mft::open(&*self.device)?.for_each_file(cancel, |record| {
-            let parent = record.name.as_ref().map_or(record.id, |name| name.parent);
-            if result.is_err() || !is_user_file(record.id, parent) {
-                return;
-            }
-            if let Some(metadata) = record.metadata() {
-                batch.push(Change::SetMetadata(record.id, metadata));
-            }
-            if batch.len() == CHANGES_PER_BATCH {
-                result = visit(std::mem::take(&mut batch));
-            }
-        })?;
-        result?;
-        visit(batch)
     }
 }
 

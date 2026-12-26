@@ -7,7 +7,7 @@ use winfinite_core::{
     BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend, SearchRequest, Sort,
     parse,
 };
-use winfinite_index::{Change, FileId, FolderRef, Metadata, Visibility};
+use winfinite_index::{FileId, FileRecord, FolderRef, Visibility};
 use winfinite_ipc::protocol::{Failure, Reply, Request};
 use winfinite_ntfs::ROOT;
 use winfinite_ntfs::changes::FileLookup;
@@ -81,10 +81,10 @@ impl NtfsVolume for FakeVolume {
         })
     }
 
-    fn enumerate(
+    fn read_files(
         &self,
-        end_usn: i64,
-        visit: &mut dyn FnMut(UsnRecord) -> Result<(), VolumeError>,
+        _: &CancelToken,
+        visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
     ) -> Result<(), VolumeError> {
         let files: Vec<UsnRecord> = {
             let mut disk = self.disk();
@@ -93,7 +93,7 @@ impl NtfsVolume for FakeVolume {
         };
         files
             .into_iter()
-            .filter(|file| file.usn < end_usn)
+            .map(UsnRecord::into_file_record)
             .try_for_each(visit)
     }
 
@@ -104,24 +104,6 @@ impl NtfsVolume for FakeVolume {
         }
         let batch: Vec<_> = disk.journal.iter().skip(from as usize).cloned().collect();
         Ok((from + batch.len() as i64, batch))
-    }
-
-    fn read_metadata(
-        &self,
-        _: &CancelToken,
-        visit: &mut dyn FnMut(Vec<Change>) -> Result<(), VolumeError>,
-    ) -> Result<(), VolumeError> {
-        let metadata = Metadata {
-            size: 5,
-            modified: 5,
-        };
-        let changes = self
-            .disk()
-            .files
-            .values()
-            .map(|file| Change::SetMetadata(file.id, metadata))
-            .collect();
-        visit(changes)
     }
 }
 

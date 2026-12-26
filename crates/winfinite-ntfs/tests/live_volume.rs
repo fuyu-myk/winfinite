@@ -122,14 +122,6 @@ fn index_matches_a_folder_walk_after_a_scan_and_random_changes() {
     let cancel = CancelToken::new();
     let (mut index, mut tracker) = Tracker::scan(volume, &cancel, |_| {}).unwrap();
     catch_up(&mut index, &mut tracker);
-    tracker
-        .read_metadata(&cancel, |changes| {
-            changes
-                .into_iter()
-                .for_each(|change| index.apply(change).unwrap());
-            Ok(())
-        })
-        .unwrap();
     assert_matches_walk(&index, &root);
 
     let during = root.join("while running");
@@ -153,34 +145,25 @@ fn index_matches_a_folder_walk_after_a_scan_and_random_changes() {
     assert_matches_walk(&index, &root);
 }
 
-/// Run each measurement on a fresh machine, because Windows caches the file table. Reads only.
+/// Reads only, so it can run on the system drive.
 #[test]
 #[ignore = "needs administrator rights"]
-fn measure_file_table() {
-    let volume = Volume::open(r"C:\").unwrap();
-    for state in ["cold", "warm"] {
-        let start = Instant::now();
-        let files = volume.mft().files(&CancelToken::new()).unwrap();
-        let seconds = start.elapsed().as_secs_f64();
-        println!(
-            "{state} file table, names and metadata: {} files in {seconds:.1} s",
-            files.len()
-        );
-    }
-}
-
-#[test]
-#[ignore = "needs administrator rights"]
-fn measure_enumeration() {
+fn measure_the_system_drive() {
     let cancel = CancelToken::new();
     for state in ["cold", "warm"] {
         let volume = Volume::open(r"C:\").unwrap();
         let start = Instant::now();
-        let (index, _) = Tracker::scan(volume, &cancel, |_| {}).unwrap();
-        let seconds = start.elapsed().as_secs_f64();
+        let (mut index, mut tracker) = Tracker::scan(volume, &cancel, |_| {}).unwrap();
         println!(
-            "{state} journal enumeration, names only: {} files in {seconds:.1} s",
-            index.len()
+            "{state} scan: {} files in {:.1} s",
+            index.len(),
+            start.elapsed().as_secs_f64()
+        );
+        let start = Instant::now();
+        let changes = catch_up(&mut index, &mut tracker);
+        println!(
+            "repeated {changes} journal entries in {:.1} s",
+            start.elapsed().as_secs_f64()
         );
         println!("index uses {:.1} MB", index.heap_bytes() as f64 / 1e6);
     }

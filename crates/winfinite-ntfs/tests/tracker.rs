@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use winfinite_core::CancelToken;
-use winfinite_index::{Change, FileId, Index, JournalPosition, Metadata};
+use winfinite_index::{FileId, FileRecord, Index, JournalPosition};
 use winfinite_ntfs::ROOT;
 use winfinite_ntfs::changes::FileLookup;
 use winfinite_ntfs::record::MftRecord;
@@ -16,14 +16,15 @@ const BATCH: usize = 3;
 struct Disk {
     first_usn: i64,
     journal: Vec<UsnRecord>,
-    files: BTreeMap<u32, UsnRecord>,
+    /// The number of latest changes that haven't reached the file table.
+    unwritten: usize,
 }
 
 /// A volume whose journal position is simply the number of records written.
 #[derive(Default)]
 struct FakeVolume {
     disk: RefCell<Disk>,
-    /// A file that appears while names are being listed.
+    /// A file that appears while the file table is being read.
     during_scan: Option<&'static str>,
     without_journal: bool,
 }
@@ -42,11 +43,6 @@ impl FakeVolume {
             is_dir: false,
             name: name.as_bytes().to_vec(),
         };
-        if reason == REASON_FILE_DELETE {
-            disk.files.remove(&record);
-        } else {
-            disk.files.insert(record, event.clone());
-        }
         disk.journal.push(event);
     }
 
@@ -78,18 +74,27 @@ impl NtfsVolume for &FakeVolume {
         })
     }
 
-    fn enumerate(
+    fn read_files(
         &self,
-        end_usn: i64,
-        visit: &mut dyn FnMut(UsnRecord) -> Result<(), VolumeError>,
+        _: &CancelToken,
+        visit: &mut dyn FnMut(FileRecord) -> Result<(), VolumeError>,
     ) -> Result<(), VolumeError> {
+        let files: BTreeMap<u32, UsnRecord> = {
+            let disk = self.disk.borrow();
+            let written = disk.journal.len() - disk.unwritten;
+            let mut files = BTreeMap::new();
+            for event in &disk.journal[..written] {
+                files.insert(event.id.record, event.clone());
+            }
+            files.retain(|_, event| event.reason != REASON_FILE_DELETE);
+            files
+        };
         if let Some(name) = self.during_scan {
             self.create(500, name);
         }
-        let files: Vec<UsnRecord> = self.disk.borrow().files.values().cloned().collect();
         files
-            .into_iter()
-            .filter(|f| f.usn < end_usn)
+            .into_values()
+            .map(UsnRecord::into_file_record)
             .try_for_each(visit)
     }
 
@@ -106,25 +111,6 @@ impl NtfsVolume for &FakeVolume {
             .cloned()
             .collect();
         Ok((from + batch.len() as i64, batch))
-    }
-
-    fn read_metadata(
-        &self,
-        _: &CancelToken,
-        visit: &mut dyn FnMut(Vec<Change>) -> Result<(), VolumeError>,
-    ) -> Result<(), VolumeError> {
-        let metadata = Metadata {
-            size: 1,
-            modified: 1,
-        };
-        let files = self.disk.borrow();
-        visit(
-            files
-                .files
-                .values()
-                .map(|f| Change::SetMetadata(f.id, metadata))
-                .collect(),
-        )
     }
 }
 
@@ -163,10 +149,25 @@ fn files_created_during_the_scan_are_found_by_the_replay() {
 }
 
 #[test]
+fn changes_that_have_not_reached_the_file_table_are_found_by_the_replay() {
+    let volume = FakeVolume::default();
+    volume.create(30, "kept.txt");
+    volume.create(31, "deleted.txt");
+    volume.create(32, "new.txt");
+    volume.event(31, "deleted.txt", REASON_FILE_DELETE);
+    volume.disk.borrow_mut().unwritten = 2;
+    let (mut index, mut tracker) = scan(&volume);
+    assert_eq!(names(&index), ["deleted.txt", "kept.txt"]);
+    catch_up(&mut index, &mut tracker);
+    assert_eq!(names(&index), ["kept.txt", "new.txt"]);
+}
+
+#[test]
 fn resuming_applies_changes_made_while_stopped() {
     let volume = FakeVolume::default();
     (0..5).for_each(|i| volume.create(30 + i, &format!("{i}.txt")));
-    let (mut index, tracker) = scan(&volume);
+    let (mut index, mut tracker) = scan(&volume);
+    catch_up(&mut index, &mut tracker);
     let saved = tracker.position();
     volume.event(31, "1.txt", REASON_FILE_DELETE);
     (5..10).for_each(|i| volume.create(30 + i, &format!("{i}.txt")));
@@ -185,7 +186,8 @@ fn resuming_applies_changes_made_while_stopped() {
 fn snapshots_that_the_journal_no_longer_covers_are_refused() {
     let volume = FakeVolume::default();
     (0..5).for_each(|i| volume.create(30 + i, "x"));
-    let (_, tracker) = scan(&volume);
+    let (mut index, mut tracker) = scan(&volume);
+    catch_up(&mut index, &mut tracker);
     let good = tracker.position();
     assert!(Tracker::resume(&volume, good).is_ok());
     let refused = |position| {

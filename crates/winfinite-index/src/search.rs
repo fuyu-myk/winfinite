@@ -71,14 +71,6 @@ impl<'a> SearchPlan<'a> {
         self.sort
     }
 
-    pub(crate) fn uses_metadata(&self) -> bool {
-        matches!(self.sort, Sort::Size | Sort::Modified)
-            || self
-                .query
-                .filters()
-                .any(|(filter, _)| matches!(filter, Filter::Size(_) | Filter::Modified(_)))
-    }
-
     /// The best `limit` matches on one volume, best first.
     pub(crate) fn run(
         &self,

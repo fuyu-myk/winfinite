@@ -24,7 +24,6 @@ pub enum Reply {
     Found {
         generation: u64,
         hits: Vec<Hit>,
-        partial_metadata: bool,
         truncated: bool,
     },
     Failed(Failure),
@@ -110,7 +109,6 @@ impl From<SearchResponse> for Reply {
         Reply::Found {
             generation: response.generation,
             hits,
-            partial_metadata: response.partial_metadata,
             truncated: response.truncated,
         }
     }
@@ -146,12 +144,10 @@ impl Reply {
             Reply::Found {
                 generation,
                 hits,
-                partial_metadata,
                 truncated,
             } => Ok(SearchResponse {
                 generation,
                 hits: hits.into_iter().filter_map(Hit::into_search_hit).collect(),
-                partial_metadata,
                 truncated,
             }),
             Reply::Failed(failure) => Err(failure.into()),

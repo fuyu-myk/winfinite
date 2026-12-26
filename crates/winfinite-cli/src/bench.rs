@@ -32,7 +32,7 @@ pub fn run(args: &Args) -> Result<()> {
         index.heap_bytes() as f64 / 1e6
     );
     let catalog = Catalog::new();
-    catalog.insert(Volume::new(r"C:\", index, true).into());
+    catalog.insert(Volume::new(r"C:\", index).into());
     println!("{:>9} {:>9}  query", "median", "p95");
     for text in QUERIES {
         let mut times = (0..ROUNDS)

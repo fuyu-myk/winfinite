@@ -124,7 +124,6 @@ impl SearchBackend for MockBackend {
         Ok(SearchResponse {
             generation: request.generation,
             hits,
-            partial_metadata: false,
             truncated,
         })
     }

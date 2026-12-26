@@ -25,7 +25,6 @@ pub struct JournalPosition {
 pub struct Snapshot {
     pub index: Index,
     pub position: JournalPosition,
-    pub metadata_complete: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -47,12 +46,11 @@ impl Snapshot {
     pub fn save(
         index: &Index,
         position: JournalPosition,
-        metadata_complete: bool,
         path: &Path,
     ) -> Result<(), SnapshotError> {
         let temporary = path.with_extension("tmp");
         let mut file = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);
-        write(index, position, metadata_complete, &mut file)?;
+        write(index, position, &mut file)?;
         let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
         file.sync_all()?;
         drop(file);
@@ -87,7 +85,6 @@ impl Snapshot {
             journal_id: reader.value()?,
             next_usn: reader.value()?,
         };
-        let metadata_complete = reader.value::<u8>()? != 0;
         let mut index = Index::new(FileId {
             record: reader.value()?,
             sequence: reader.value()?,
@@ -115,11 +112,7 @@ impl Snapshot {
         }
         index.deleted = index.flags.iter().filter(|&&f| f & DELETED != 0).count();
         index.rebuild_record_table()?;
-        Ok(Snapshot {
-            index,
-            position,
-            metadata_complete,
-        })
+        Ok(Snapshot { index, position })
     }
 }
 
@@ -130,12 +123,7 @@ fn as_wrong_format(error: SnapshotError) -> SnapshotError {
     }
 }
 
-fn write(
-    index: &Index,
-    position: JournalPosition,
-    metadata_complete: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
+fn write(index: &Index, position: JournalPosition, out: &mut impl Write) -> io::Result<()> {
     let mut writer = Writer {
         out,
         hasher: Hasher::new(),
@@ -145,7 +133,6 @@ fn write(
     writer.value(position.volume_serial)?;
     writer.value(position.journal_id)?;
     writer.value(position.next_usn)?;
-    writer.value(u8::from(metadata_complete))?;
     writer.value(index.root.record)?;
     writer.value(index.root.sequence)?;
     writer.array(&index.names)?;
@@ -275,7 +262,7 @@ mod tests {
 
     fn encoded(index: &Index) -> Vec<u8> {
         let mut bytes = Vec::new();
-        write(index, POSITION, true, &mut bytes).unwrap();
+        write(index, POSITION, &mut bytes).unwrap();
         bytes
     }
 
@@ -288,10 +275,9 @@ mod tests {
         let index = synthetic::generate(5_000, 1);
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("c.wfindex");
-        Snapshot::save(&index, POSITION, true, &path).unwrap();
+        Snapshot::save(&index, POSITION, &path).unwrap();
         let loaded = Snapshot::load(&path).unwrap();
         assert_eq!(loaded.position, POSITION);
-        assert!(loaded.metadata_complete);
         assert_eq!(loaded.index, index);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }

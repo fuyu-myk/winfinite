@@ -50,8 +50,6 @@ pub struct SearchHit {
 pub struct SearchResponse {
     pub generation: u64,
     pub hits: Vec<SearchHit>,
-    /// Some sizes and dates are still unknown, so results that depend on them may be incomplete.
-    pub partial_metadata: bool,
     /// More results exist than were returned.
     pub truncated: bool,
 }

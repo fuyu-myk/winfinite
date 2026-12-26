@@ -340,7 +340,7 @@ proptest! {
 
         let reference = MockBackend::new(model.hits());
         let catalog = Catalog::new();
-        catalog.insert(Arc::new(Volume::new("V:\\", index, true)));
+        catalog.insert(Arc::new(Volume::new("V:\\", index)));
         for source in QUERIES {
             for sort in Sort::ALL {
                 prop_assert_eq!(

@@ -22,18 +22,14 @@ pub struct Volume {
 
 pub struct VolumeState {
     pub index: Index,
-    pub metadata_complete: bool,
 }
 
 impl Volume {
     /// `root` is the path prefix of every entry, such as `C:\`.
-    pub fn new(root: impl Into<String>, index: Index, metadata_complete: bool) -> Volume {
+    pub fn new(root: impl Into<String>, index: Index) -> Volume {
         Volume {
             root: root.into(),
-            state: RwLock::new(VolumeState {
-                index,
-                metadata_complete,
-            }),
+            state: RwLock::new(VolumeState { index }),
         }
     }
 
@@ -65,13 +61,8 @@ impl Volume {
         Ok(())
     }
 
-    pub fn set_metadata_complete(&self, complete: bool) {
-        self.write().metadata_complete = complete;
-    }
-
     pub fn save(&self, position: JournalPosition, path: &Path) -> Result<(), SnapshotError> {
-        let state = self.read();
-        Snapshot::save(&state.index, position, state.metadata_complete, path)
+        Snapshot::save(&self.read().index, position, path)
     }
 }
 
@@ -174,8 +165,6 @@ impl Catalog {
             return Err(BackendError::NotReady(self.status()));
         }
         let plan = SearchPlan::new(&request.query, request.sort)?;
-        response.partial_metadata =
-            plan.uses_metadata() && volumes.iter().any(|v| !v.read().metadata_complete);
         let mut page = min_page.max(request.limit + 1);
         loop {
             let (matches, matched) = find(&volumes, &plan, page, limits)?;

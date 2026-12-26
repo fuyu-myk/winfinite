@@ -87,9 +87,6 @@ pub fn run(args: &Args) -> Result<()> {
     if response.truncated {
         eprintln!("There are more results. Use --limit to see them.");
     }
-    if response.partial_metadata {
-        eprintln!("Sizes and dates are still being read, so results may be missing.");
-    }
     if args.time {
         eprintln!("{:.1} ms", took.as_secs_f64() * 1000.0);
     }
@@ -102,7 +99,7 @@ fn backend(args: &Args) -> Result<Box<dyn SearchBackend>> {
         let index = walk::walk(&root, &CancelToken::new(), |_| {})?;
         let root = root.to_str().context("the folder name isn't valid text")?;
         let catalog = Catalog::new();
-        catalog.insert(Volume::new(root, index, true).into());
+        catalog.insert(Volume::new(root, index).into());
         catalog.set_status(BackendStatus::Ready);
         return Ok(Box::new(catalog));
     }

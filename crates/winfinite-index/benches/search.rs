@@ -49,7 +49,7 @@ fn search(c: &mut Criterion) {
             index.heap_bytes() as f64 / 1e6
         );
         let catalog = Catalog::new();
-        catalog.insert(Arc::new(Volume::new("C:\\", index, true)));
+        catalog.insert(Arc::new(Volume::new("C:\\", index)));
         let mut group = c.benchmark_group(format!("search/{count}"));
         group
             .sample_size(10)
@@ -75,7 +75,7 @@ fn snapshot(c: &mut Criterion) {
         .warm_up_time(Duration::from_millis(200))
         .measurement_time(Duration::from_secs(1));
     group.bench_function("save", |b| {
-        b.iter(|| Snapshot::save(&index, JournalPosition::default(), true, &path));
+        b.iter(|| Snapshot::save(&index, JournalPosition::default(), &path));
     });
     group.bench_function("load", |b| b.iter(|| black_box(Snapshot::load(&path))));
     group.finish();

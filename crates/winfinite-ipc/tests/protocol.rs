@@ -70,7 +70,6 @@ fn replies_round_trip() {
                 modified: None,
             },
         ],
-        partial_metadata: true,
         truncated: true,
     };
     let bytes = framed(&Reply::from(response.clone()));

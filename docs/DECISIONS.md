@@ -22,17 +22,18 @@
 | Windows toggles | Opt-in, with preview and undo |
 | Taskbar or status bar | Later goal. The theme lives in its own crate so it can be reused. |
 
-## File names first, sizes and dates second
+## One pass over the file table
 
-Names come from the journal enumeration, sizes and dates from a second pass over the file table.
-Measured twice on GitHub Windows Server 2025 runners with 1.39 million files on `C:`:
+Names, sizes and dates come from reading the NTFS file table directly. Listing names through the
+change journal first looked faster at the start, but only because the table was already cached.
+Measured on GitHub Windows Server 2025 runners with 1.39 million files on `C:`, each on a fresh
+machine:
 
-| Method | Time |
-| --- | --- |
-| Journal enumeration, names only | 7.7 to 8.6 s |
-| File table pass afterwards, sizes and dates | 3.2 to 6.0 s |
-| File table alone, everything at once | 8.4 to 11.9 s |
-| Folder walk | 323 s (once) |
+| Method | Cold | Warm |
+| --- | --- | --- |
+| File table: names, sizes and dates | 8.2 s, 8.2 s | 3.2 s, 4.7 s |
+| Journal enumeration: names only | 33.9 s, 35.8 s | 2.8 s, 3.0 s |
+| Folder walk | 323 s (once) | |
 
-Two passes take about 2.5 s longer in total, but names can be searched up to 3.3 s sooner. The folder
-walk is only used for drives without a change journal.
+Windows writes the file table with a delay, so a scan also repeats the last 16 MB of the change
+journal. The folder walk is only used for drives without a change journal.
