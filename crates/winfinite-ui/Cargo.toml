@@ -33,6 +33,9 @@ winfinite-theme.workspace = true
 winfinite-everything.workspace = true
 winfinite-ipc.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true

@@ -27,5 +27,8 @@ winfinite-ntfs.workspace = true
 winfinite-platform.workspace = true
 winfinite-service.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

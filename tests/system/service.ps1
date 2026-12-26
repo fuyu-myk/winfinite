@@ -38,6 +38,8 @@ function Search($User, $Text, $Options = '') {
     Invoke-As $User "`"$Cli`" query --wait 120 $Options $Text"
 }
 
+function Read-Time($Text) { if ($Text -match '([\d.]+) ms') { "$($Matches[1]) ms" } else { 'not measured' } }
+
 function Wait-Until($Seconds, $Condition) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
@@ -90,7 +92,7 @@ icacls $Private /inheritance:r /grant 'SYSTEM:(OI)(CI)F' 'wfowner:(OI)(CI)F' | O
 icacls "$Private\open to all" /grant 'Everyone:(OI)(CI)F' | Out-Null
 $text = Search $owner 'wfpublic' '--time'
 Check 'an ordinary user starts the service and finds a file' ($text -match 'wfpublic report') $text
-Write-Host "first search ever, includes the scan: $text"
+Write-Host "first search ever, includes the scan: $(Read-Time $text)"
 Check 'the owner finds a private file' ((Search $owner 'wfsecret') -match 'wfsecret plan')
 $text = Search $other 'wfsecret'
 Check 'another user does not' ($text -notmatch 'wfsecret plan|more results') $text
@@ -149,7 +151,7 @@ Check 'leaves no process behind' ($null -eq (Get-Process winfinite-service -Erro
 Remove-Item "$Shared\wfpublic report.txt"
 $text = Search $owner 'wfwhile' '--time'
 Check 'finds a file made while it was stopped' ($text -match 'wfwhile stopped') $text
-Write-Host "service stopped to first results: $text"
+Write-Host "service stopped to first results: $(Read-Time $text), target 1000 ms"
 Check 'forgets a file deleted while it was stopped' ((Search $owner 'wfpublic') -notmatch 'wfpublic report')
 Check 'resumed instead of scanning' ((Get-Content "$Data\service.log" -Raw) -match 'loaded \d+ files')
 

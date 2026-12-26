@@ -58,3 +58,45 @@ jobs:
       - name: Install, attack and remove the service
         shell: pwsh
         run: tests/system/service.ps1
+
+  tweaks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system
+      - run: cargo test --locked -p winfinite-platform --test live_tweaks -- --ignored --nocapture
+
+  ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, renderer: software }
+          - { os: windows-2025, renderer: gpu, options: --features winfinite-ui/gpu }
+          - { os: windows-11-arm, renderer: software }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-${{ matrix.renderer }}
+      - run: cargo build --release --locked -p winfinite-cli -p winfinite-service -p winfinite-ui ${{ matrix.options }}
+      - name: Use and measure the launcher
+        shell: pwsh
+        run: tests/system/ui.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}-${{ matrix.renderer }}
+          path: pictures
+          retention-days: 7
