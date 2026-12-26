@@ -3,6 +3,7 @@
 mod catalog;
 mod extensions;
 mod index;
+mod memory;
 mod search;
 mod snapshot;
 pub mod synthetic;

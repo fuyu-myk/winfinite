@@ -48,6 +48,8 @@ pub(crate) const HAS_METADATA: u8 = 1 << 2;
 
 pub(crate) const NO_ENTRY: u32 = u32::MAX;
 pub(crate) const MAX_RECORD: u32 = 1 << 28;
+/// Folding can at most triple a name.
+pub(crate) const MAX_FOLDED_GROWTH: usize = 3;
 const MAX_DEPTH: usize = 1024;
 const MIN_DELETED_TO_COMPACT: usize = 20_000;
 
@@ -180,51 +182,6 @@ impl Index {
         }
         next.shrink_to_fit();
         Ok(next)
-    }
-
-    pub fn reserve(&mut self, entries: usize, name_bytes: usize, folded_bytes: usize) {
-        self.names.reserve(name_bytes);
-        self.folded.reserve(folded_bytes);
-        self.name_start.reserve(entries);
-        self.folded_start.reserve(entries);
-        self.record.reserve(entries);
-        self.sequence.reserve(entries);
-        self.parent.reserve(entries);
-        self.parent_sequence.reserve(entries);
-        self.flags.reserve(entries);
-        self.ext.reserve(entries);
-        self.size.reserve(entries);
-        self.modified.reserve(entries);
-    }
-
-    pub fn shrink_to_fit(&mut self) {
-        self.names.shrink_to_fit();
-        self.folded.shrink_to_fit();
-        self.name_start.shrink_to_fit();
-        self.folded_start.shrink_to_fit();
-        self.record.shrink_to_fit();
-        self.sequence.shrink_to_fit();
-        self.parent.shrink_to_fit();
-        self.parent_sequence.shrink_to_fit();
-        self.flags.shrink_to_fit();
-        self.ext.shrink_to_fit();
-        self.size.shrink_to_fit();
-        self.modified.shrink_to_fit();
-        self.by_record.shrink_to_fit();
-    }
-
-    pub fn heap_bytes(&self) -> usize {
-        self.names.capacity()
-            + self.folded.capacity()
-            + 4 * (self.name_start.capacity()
-                + self.folded_start.capacity()
-                + self.record.capacity()
-                + self.parent.capacity()
-                + self.modified.capacity()
-                + self.by_record.capacity())
-            + 2 * (self.sequence.capacity() + self.parent_sequence.capacity() + self.ext.capacity())
-            + self.flags.capacity()
-            + 8 * self.size.capacity()
     }
 
     /// All reachable entries with their path relative to the root, as WTF-8 joined by `separator`.
@@ -366,12 +323,13 @@ impl Index {
         if file.id.record > MAX_RECORD {
             return Err(IndexError::RecordOutOfRange(file.id.record));
         }
-        // Folding can at most triple a name.
-        let longest = self.names.len().max(self.folded.len()) + file.name.len() * 3 + 1;
+        let longest =
+            self.names.len().max(self.folded.len()) + file.name.len() * MAX_FOLDED_GROWTH + 1;
         if u32::try_from(longest).is_err() || self.slots() + 1 >= NO_ENTRY as usize {
             return Err(IndexError::Full);
         }
         let entry = self.slots();
+        self.make_room(file.id.record as usize, file.name.len());
         self.names.extend_from_slice(&file.name);
         self.name_start.push(self.names.len() as u32);
         let start = self.folded.len();
