@@ -1,5 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
+use winfinite_ntfs::listing::{self, Layout};
 use winfinite_ntfs::{record, usn};
 
 const RECORD: usize = 1024;
@@ -10,6 +11,8 @@ fuzz_target!(|bytes: &[u8]| {
             record.into_file_record();
         }
     }
+    listing::entries(bytes, Layout::WithIds).for_each(drop);
+    listing::entries(bytes, Layout::WithoutIds).for_each(drop);
     if let Some(parsed) = record::parse(7, bytes) {
         parsed.metadata();
         parsed.to_file_record();

@@ -51,7 +51,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: licences
-          path: target
+          path: ${{ runner.temp }}\licences
+      - name: Take the licence page and nothing else
+        run: |
+          $files = @(Get-ChildItem $env:RUNNER_TEMP\licences -Recurse -Force)
+          if ($files.Count -ne 1 -or $files[0].PSIsContainer -or $files[0].Name -ne 'THIRD-PARTY.html') {
+              throw "unexpected files: $files"
+          }
+          Copy-Item $files[0].FullName target\THIRD-PARTY.html
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DVersion=${{ steps.version.outputs.version }} installer\winfinite.iss'
       - name: Write checksums
         run: |

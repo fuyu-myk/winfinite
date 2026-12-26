@@ -12,12 +12,16 @@ use winfinite_core::{BackendError, SearchHit, Sort, wtf8};
 const FIRST_PAGE: usize = 256;
 const LARGEST_PAGE: usize = 4096;
 
-pub(crate) struct Match {
+struct Place {
     volume: usize,
     /// WTF-8.
     path: Vec<u8>,
     /// The folders above with the length of each one's path, from the root down.
     folders: Vec<(FileId, usize)>,
+}
+
+pub(crate) struct Match {
+    place: Place,
     name: Vec<u8>,
     is_dir: bool,
     metadata: Option<Metadata>,
@@ -55,6 +59,30 @@ impl<'a> Results<'a> {
         }
     }
 
+    /// Asks about folders that are likely to be hidden before the first scan. Otherwise the time
+    /// that a search takes would say more about what is in them.
+    pub fn look_ahead(&mut self) -> Result<(), BackendError> {
+        for (number, volume) in self.volumes.iter().enumerate() {
+            let places: Vec<Place> = {
+                let state = volume.read();
+                let index = &state.index;
+                let named = self.plan.scopes(index, volume.root(), self.limits)?;
+                let entries = state.user_folders().iter().copied().chain(named);
+                let place = |entry| {
+                    let mut place = locate(number, volume.root(), index, entry)?;
+                    place.folders.push((index.id(entry), place.path.len()));
+                    Some(place)
+                };
+                entries.filter_map(place).collect()
+            };
+            for place in places {
+                self.limits.check()?;
+                self.is_visible(&place);
+            }
+        }
+        Ok(())
+    }
+
     /// Up to `wanted` visible matches, best first. Everything below a folder that turns out to be
     /// hidden is left out of the next scan, so each round gets further than the one before.
     pub fn best(&mut self, pass: Pass, wanted: usize) -> Result<Vec<Match>, BackendError> {
@@ -64,7 +92,7 @@ impl<'a> Results<'a> {
             let mut visible = Vec::new();
             for found in matches {
                 self.limits.check()?;
-                if visible.len() < wanted && self.is_visible(&found) {
+                if visible.len() < wanted && self.is_visible(&found.place) {
                     visible.push(found);
                 }
             }
@@ -101,20 +129,20 @@ impl<'a> Results<'a> {
         matches.sort_unstable_by(|a, b| compare(sort, a, b));
     }
 
-    fn is_visible(&mut self, found: &Match) -> bool {
-        found
+    fn is_visible(&mut self, place: &Place) -> bool {
+        place
             .folders
             .iter()
-            .all(|&(id, end)| self.may_list(found, id, end))
+            .all(|&(id, end)| self.may_list(place, id, end))
     }
 
-    fn may_list(&mut self, found: &Match, id: FileId, end: usize) -> bool {
-        let known = &mut self.folders[found.volume];
+    fn may_list(&mut self, place: &Place, id: FileId, end: usize) -> bool {
+        let known = &mut self.folders[place.volume];
         if known.listable.contains(&id) || known.hidden.contains(&id) {
             return known.listable.contains(&id);
         }
-        let volume = &self.volumes[found.volume];
-        let allowed = wtf8::to_path(&found.path[..end]).is_ok_and(|path| {
+        let volume = &self.volumes[place.volume];
+        let allowed = wtf8::to_path(&place.path[..end]).is_ok_and(|path| {
             self.visibility.may_list(&FolderRef {
                 volume: volume.root(),
                 lookup: volume.lookup(),
@@ -132,6 +160,16 @@ impl<'a> Results<'a> {
 
 fn describe(volume: usize, root: &str, index: &Index, found: Found) -> Option<Match> {
     let entry = found.entry as usize;
+    Some(Match {
+        place: locate(volume, root, index, entry)?,
+        name: index.folded_name(entry).to_vec(),
+        is_dir: index.is_dir(entry),
+        metadata: index.metadata(entry),
+        score: found.score,
+    })
+}
+
+fn locate(volume: usize, root: &str, index: &Index, entry: usize) -> Option<Place> {
     let separator = if root.contains('\\') { b'\\' } else { b'/' };
     let mut path = root.as_bytes().to_vec();
     if path.last() != Some(&separator) {
@@ -149,14 +187,10 @@ fn describe(volume: usize, root: &str, index: &Index, found: Found) -> Option<Ma
     }
     folders.push((index.root(), root_end));
     folders.reverse();
-    Some(Match {
+    Some(Place {
         volume,
         path,
         folders,
-        name: index.folded_name(entry).to_vec(),
-        is_dir: index.is_dir(entry),
-        metadata: index.metadata(entry),
-        score: found.score,
     })
 }
 
@@ -173,13 +207,13 @@ fn compare(sort: Sort, a: &Match, b: &Match) -> Ordering {
     };
     primary
         .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.path.cmp(&b.path))
+        .then_with(|| a.place.path.cmp(&b.place.path))
 }
 
 /// `None` when this system can't express the path.
 pub(crate) fn to_hit(found: Match) -> Option<SearchHit> {
     Some(SearchHit {
-        path: wtf8::to_path(&found.path).ok()?,
+        path: wtf8::to_path(&found.place.path).ok()?,
         is_dir: found.is_dir,
         size: found
             .metadata

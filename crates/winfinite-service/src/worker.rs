@@ -5,8 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winfinite_index::walk::{WalkError, walk};
-use winfinite_index::{JournalPosition, Snapshot, SnapshotError, Volume};
+use winfinite_index::walk::{Folders, WalkError, walk_folders};
+use winfinite_index::{FileId, Index, JournalPosition, Lookup, Snapshot, SnapshotError, Volume};
 use winfinite_ntfs::tracker::{NtfsVolume, Tracker, VolumeError};
 
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -17,21 +17,21 @@ const SAVE_AFTER: Duration = Duration::from_secs(600);
 /// How a volume's files are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// The NTFS file table and change journal.
+    /// The NTFS file table and change journal. Lists folders if there is no journal.
     Journal,
-    /// Listing every folder now and then.
+    /// Listing every folder now and then, on drives without lasting file ids.
     Walk,
 }
 
 /// Keeps one volume searchable until told to stop.
-pub struct VolumeWorker<O> {
+pub struct VolumeWorker<O, L> {
     pub root: String,
     pub source: Source,
     pub snapshot: PathBuf,
     /// Opens the volume for reading.
     pub open: O,
-    /// Reads the drive's serial number, which tells apart what is plugged in under one letter.
-    pub serial: fn(&str) -> io::Result<u64>,
+    /// Opens the drive for listing its folders, and tells how to find them again later.
+    pub list: L,
     pub poll_every: Duration,
     pub board: Arc<Board>,
     pub log: Arc<Log>,
@@ -42,7 +42,13 @@ struct Session<V> {
     tracker: Tracker<V>,
 }
 
-impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
+impl<V, F, O, L> VolumeWorker<O, L>
+where
+    V: NtfsVolume,
+    F: Folders,
+    O: Fn() -> Result<V, VolumeError>,
+    L: Fn(Source) -> io::Result<(Lookup, F)>,
+{
     pub fn run(&self, stop: &Stop) {
         while !stop.is_set() {
             let result = match self.source {
@@ -59,6 +65,7 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
                 Ok(()) | Err(VolumeError::Cancelled) => {}
                 Err(VolumeError::JournalGap) => {
                     self.note("the change journal moved on, scanning again");
+                    self.board.catalog().remove(&self.root);
                     self.forget_snapshot();
                     stop.wait(RESCAN_AFTER);
                 }
@@ -85,8 +92,11 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             Some(session) => session,
             None => self.scan(stop)?,
         };
+        self.set(VolumeStatus::CatchingUp);
         self.catch_up(&mut session, stop)?;
-        self.set(VolumeStatus::Ready);
+        // Not earlier, because folders may have moved into private ones since.
+        self.board
+            .publish(Arc::clone(&session.volume), VolumeStatus::Ready);
         self.save(&session);
         self.stay_current(&mut session, stop)
     }
@@ -110,10 +120,7 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             snapshot.index.len(),
             started.elapsed().as_millis()
         ));
-        let volume = Arc::new(Volume::new(&self.root, snapshot.index));
-        self.board
-            .publish(Arc::clone(&volume), VolumeStatus::CatchingUp);
-        Ok(Some(Session { volume, tracker }))
+        Ok(Some(self.session(snapshot.index, tracker)))
     }
 
     fn load(&self) -> Option<Snapshot> {
@@ -142,10 +149,18 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
             index.len(),
             started.elapsed().as_millis()
         ));
-        let volume = Arc::new(Volume::new(&self.root, index));
-        self.board
-            .publish(Arc::clone(&volume), VolumeStatus::CatchingUp);
-        Ok(Session { volume, tracker })
+        Ok(self.session(index, tracker))
+    }
+
+    fn session(&self, index: Index, tracker: Tracker<V>) -> Session<V> {
+        let lookup = Lookup::Id {
+            // NTFS has longer serial numbers, and Windows shows this part.
+            serial: tracker.position().volume_serial as u32,
+        };
+        Session {
+            volume: Arc::new(Volume::on_drive(&self.root, index, lookup)),
+            tracker,
+        }
     }
 
     fn catch_up(&self, session: &mut Session<V>, stop: &Stop) -> Result<bool, VolumeError> {
@@ -198,44 +213,51 @@ impl<V: NtfsVolume, O: Fn() -> Result<V, VolumeError>> VolumeWorker<O> {
     }
 
     fn walk_repeatedly(&self, stop: &Stop) -> Result<(), VolumeError> {
-        let saved = self.load();
         let mut known = None;
-        if let Some(saved) = saved
-            && saved.position == walked_position((self.serial)(&self.root)?)
-        {
-            let serial = saved.position.volume_serial;
-            let volume = Arc::new(Volume::walked(&self.root, saved.index, serial));
-            self.board.publish(volume, VolumeStatus::CatchingUp);
-            known = Some(serial);
-        }
         loop {
             let started = Instant::now();
-            let serial = (self.serial)(&self.root)?;
-            if known != Some(serial) {
-                self.board.catalog().remove(&self.root);
-                self.set(VolumeStatus::Scanning { percent: None });
+            let (lookup, folders) = (self.list)(self.source)?;
+            if known != Some(lookup) {
+                self.show_saved_listing(lookup, folders.root());
             }
-            let index = walk(Path::new(&self.root), stop.token()).map_err(walk_error)?;
+            let index = walk_folders(Path::new(&self.root), &folders, stop.token());
+            let index = index.map_err(walk_error)?;
             self.note(format_args!(
                 "listed {} files in {} ms",
                 index.len(),
                 started.elapsed().as_millis()
             ));
-            let volume = Arc::new(Volume::walked(&self.root, index, serial));
+            let volume = Arc::new(Volume::on_drive(&self.root, index, lookup));
             self.board.publish(Arc::clone(&volume), VolumeStatus::Ready);
-            self.save_at(&volume, walked_position(serial));
-            known = Some(serial);
+            self.save_at(&volume, walked_position(lookup));
+            known = Some(lookup);
+            drop(folders);
             if stop.wait(WALK_AGAIN_AFTER) {
                 return Ok(());
             }
         }
     }
+
+    /// Listing everything can take minutes, so an earlier listing of the same drive helps until
+    /// then.
+    fn show_saved_listing(&self, lookup: Lookup, root: FileId) {
+        let saved = self.load().filter(|saved| {
+            saved.position == walked_position(lookup) && saved.index.root() == root
+        });
+        if let Some(saved) = saved {
+            let volume = Arc::new(Volume::on_drive(&self.root, saved.index, lookup));
+            self.board.publish(volume, VolumeStatus::CatchingUp);
+        } else {
+            self.board.catalog().remove(&self.root);
+            self.set(VolumeStatus::Scanning { percent: None });
+        }
+    }
 }
 
 /// A listing has no journal to continue from.
-fn walked_position(serial: u64) -> JournalPosition {
+fn walked_position(lookup: Lookup) -> JournalPosition {
     JournalPosition {
-        volume_serial: serial,
+        volume_serial: lookup.serial().into(),
         ..JournalPosition::default()
     }
 }

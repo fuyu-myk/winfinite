@@ -67,24 +67,6 @@ fn file_system(root: &HSTRING) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..len]))
 }
 
-/// Tells drives apart that use the same letter.
-pub fn drive_serial(root: &str) -> io::Result<u64> {
-    let mut serial = 0;
-    // SAFETY: the path is null-terminated and the output is writable.
-    unsafe {
-        GetVolumeInformationW(
-            &HSTRING::from(root),
-            None,
-            Some(&raw mut serial),
-            None,
-            None,
-            None,
-        )
-    }
-    .map_err(to_io_error)?;
-    Ok(u64::from(serial))
-}
-
 /// A volume opened for reading only.
 struct Device(File);
 

@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use super::folders::DriveFolders;
 use super::server::Server;
 use super::setup::{SetupError, check_folder, data_folder};
 use crate::worker::{Source, VolumeWorker};
@@ -20,7 +21,7 @@ use windows_service::service_control_handler::{
 use windows_service::{define_windows_service, service_dispatcher};
 use winfinite_ipc::pipe::{Event, PipeListener};
 use winfinite_ipc::{PIPE_NAME, SERVICE_NAME};
-use winfinite_ntfs::volume::{Drive, Volume, drive_serial, drives};
+use winfinite_ntfs::volume::{Drive, Volume, drives};
 
 const POLL_JOURNAL: Duration = Duration::from_millis(1000);
 const CHECK_IDLE: Duration = Duration::from_secs(1);
@@ -212,13 +213,13 @@ impl Volumes<'_> {
 
     fn start(&self, root: &str, source: Source) -> io::Result<JoinHandle<()>> {
         let letter = root.trim_end_matches([':', '\\']);
-        let volume_root = root.to_owned();
+        let [volume_root, listed_root] = [root, root].map(str::to_owned);
         let worker = VolumeWorker {
             root: root.to_owned(),
             source,
             snapshot: self.folder.join(format!("{letter}.index")),
             open: move || Volume::open(&volume_root),
-            serial: drive_serial,
+            list: move |source| DriveFolders::open(&listed_root, source),
             poll_every: POLL_JOURNAL,
             board: Arc::clone(self.board),
             log: Arc::clone(self.log),

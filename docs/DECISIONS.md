@@ -52,13 +52,22 @@ The target is 60 MB. Both open equally fast on a machine without a graphics card
 
 ## Who sees which results
 
-The service asks Windows to open every folder above a result as the person who searches. It opens
-them by file id on a drive handle of its own. A path could lead somewhere else for that person, or
-belong to another folder by now. Drives without a change journal have no usable ids, so they are
-checked by path, without following links.
+The service asks Windows to open every folder above a result as the person who searches, relative
+to a drive handle of its own and without following links. Drive letters can lead somewhere else for
+each person.
 
-Folders found to be hidden are left out of the next pass, and only visible results decide whether
-to look for similar names.
+| Drive | Listed by | Checked by |
+| --- | --- | --- |
+| NTFS with a change journal | File table | File id |
+| NTFS without one | File id | Path, and the folder there must have the id that was listed |
+| Others | Path | Path |
+
+Listing by id means that swapping a folder for a link while the service works shows nothing new.
+An index that was saved earlier is only searched after it caught up with the journal.
+
+User folders and folders named in the search are checked before anything is searched. Those found to
+be hidden later are left out of the next pass, and only visible results decide whether to look for
+similar names. Each logon session gets one search at a time.
 
 ## Removing personal data
 

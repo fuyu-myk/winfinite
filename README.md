@@ -71,7 +71,7 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 - Programs can only ask it to search and for its status, over a local pipe that refuses network connections. Messages, results, connections and time are limited.
 - Results only contain files in folders that the person asking could browse themselves. A file you could open directly but not find by browsing stays hidden.
 - Ordinary users can start the service. They can't stop it, change it or read its index.
-- A search takes longer the more names match, including names the person can't see. Someone patient could learn that such names exist.
+- A search takes longer the more names match, including names the person can't see. The folders below `Users` are left out from the start, but for other private folders someone patient could work out names from the time that many searches take.
 - Files are opened through the Windows shell. Nothing runs as administrator unless you press Ctrl+Shift+Enter.
 
 ## Privacy
@@ -80,9 +80,8 @@ WinFinite never connects to the internet. The index stays in `%ProgramData%\WinF
 
 ## Known limits
 
-- Fixed NTFS drives only, unless you add others. FAT and exFAT drives have no change journal, so changes on them appear up to 10 minutes late.
+- Fixed NTFS drives only, unless you add others. Drives without a change journal are listed every 10 minutes, so changes on them appear late. That goes for FAT, exFAT and many second drives.
 - A file with several hard links is listed under one of its names.
-- On drives without a change journal, permissions are checked by path. If a folder was replaced since the last listing, names from the old one can show until the next.
 - A USB drive that you add can't be ejected while the service runs.
 - Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.
 - With Everything as the source, full-width and half-width forms match only partly.

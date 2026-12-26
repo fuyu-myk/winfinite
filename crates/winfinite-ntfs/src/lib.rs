@@ -4,6 +4,7 @@
 
 mod bytes;
 pub mod changes;
+pub mod listing;
 pub mod mft;
 pub mod record;
 pub mod tracker;

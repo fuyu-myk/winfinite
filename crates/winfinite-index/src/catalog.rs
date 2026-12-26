@@ -1,9 +1,9 @@
 use crate::index::{Change, FileId, Index, IndexError};
 use crate::results::{Results, to_hit};
-use crate::search::{Pass, SearchLimits, SearchPlan};
+use crate::search::{Pass, SearchLimits, SearchPlan, user_folders};
 use crate::snapshot::{JournalPosition, Snapshot, SnapshotError};
 use std::path::Path;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use winfinite_core::rank::FUZZY_BELOW;
 use winfinite_core::{
     BackendError, BackendStatus, CancelToken, Capabilities, SearchBackend, SearchRequest,
@@ -21,25 +21,34 @@ pub struct Volume {
 
 pub struct VolumeState {
     pub index: Index,
+    user_folders: OnceLock<Vec<usize>>,
+}
+
+impl VolumeState {
+    fn new(index: Index) -> VolumeState {
+        VolumeState {
+            index,
+            user_folders: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn user_folders(&self) -> &[usize] {
+        self.user_folders.get_or_init(|| user_folders(&self.index))
+    }
 }
 
 impl Volume {
-    /// `root` is the path prefix of every entry, such as `C:\`. The index has to use the ids of the
-    /// file system.
+    /// `root` is the path prefix of every entry, such as `C:\`. Only for searches that show
+    /// everything, because nothing says which drive this is.
     pub fn new(root: impl Into<String>, index: Index) -> Volume {
-        Volume::with_lookup(root, index, Lookup::Id)
+        Volume::on_drive(root, index, Lookup::Id { serial: 0 })
     }
 
-    /// For an index with made-up ids of the drive with this serial number.
-    pub fn walked(root: impl Into<String>, index: Index, serial: u64) -> Volume {
-        Volume::with_lookup(root, index, Lookup::Path { serial })
-    }
-
-    fn with_lookup(root: impl Into<String>, index: Index, lookup: Lookup) -> Volume {
+    pub fn on_drive(root: impl Into<String>, index: Index, lookup: Lookup) -> Volume {
         Volume {
             root: root.into(),
             lookup,
-            state: RwLock::new(VolumeState { index }),
+            state: RwLock::new(VolumeState::new(index)),
         }
     }
 
@@ -64,13 +73,14 @@ impl Volume {
         let mut changes = changes.into_iter().peekable();
         while changes.peek().is_some() {
             let mut state = self.write();
+            state.user_folders = OnceLock::new();
             for change in changes.by_ref().take(CHANGES_PER_LOCK) {
                 state.index.apply(change)?;
             }
         }
         if self.read().index.needs_compaction() {
             let compacted = self.read().index.compacted()?;
-            self.write().index = compacted;
+            *self.write() = VolumeState::new(compacted);
         }
         Ok(())
     }
@@ -80,13 +90,23 @@ impl Volume {
     }
 }
 
-/// How the folders of a volume can be found on the disk again.
+/// How the folders of a volume can be found on the disk again. The serial number tells apart drives
+/// that use the same letter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
-    /// By id, because the index uses those of the file system.
-    Id,
-    /// By path, on the drive with this serial number.
-    Path { serial: u64 },
+    /// By id. The index follows every change, so all folders are where it says.
+    Id { serial: u32 },
+    /// By path, because folders may have moved since they were listed. With ids, the folder there
+    /// also has to be the one that was listed.
+    Path { serial: u32, has_ids: bool },
+}
+
+impl Lookup {
+    pub fn serial(self) -> u32 {
+        match self {
+            Lookup::Id { serial } | Lookup::Path { serial, .. } => serial,
+        }
+    }
 }
 
 /// A folder above a search result.
@@ -98,7 +118,7 @@ pub struct FolderRef<'a> {
 }
 
 /// Decides which folders a caller may list. Asked about all folders above a result, from the root
-/// down, and once per folder in each search.
+/// down, and once per folder in each search. User folders and those named in filters come first.
 pub trait Visibility {
     fn may_list(&mut self, folder: &FolderRef<'_>) -> bool;
 }
@@ -170,6 +190,7 @@ impl Catalog {
         }
         let plan = SearchPlan::new(&request.query, request.sort)?;
         let mut results = Results::new(&volumes, &plan, limits, visibility);
+        results.look_ahead()?;
         let wanted = request.limit + 1;
         let mut found = results.best(Pass::Exact, wanted)?;
         // Only visible matches count, or the switch would tell that there are hidden ones.

@@ -15,6 +15,7 @@ use winfinite_core::{BackendError, CancelToken, Kind, Sort, fold};
 const CHUNK: usize = 32 * 1024;
 const MAX_FOLDER_FILTERS: usize = 32;
 const MAX_FOLDER_DEPTH: usize = 1024;
+const MAX_USER_FOLDERS: usize = 64;
 
 /// A query prepared once and run against every volume.
 pub struct SearchPlan<'a> {
@@ -85,6 +86,22 @@ impl<'a> SearchPlan<'a> {
 
     pub(crate) fn has_text(&self) -> bool {
         self.text.has_required()
+    }
+
+    /// The folders on this volume that `in:` filters name.
+    pub(crate) fn scopes(
+        &self,
+        index: &Index,
+        root: &str,
+        limits: SearchLimits<'_>,
+    ) -> Result<Vec<usize>, BackendError> {
+        let mut found = Vec::new();
+        for (filter, _) in self.query.filters() {
+            if let Filter::In(scopes) = filter {
+                found.extend(ResolvedScope::new(index, root, scopes, limits)?.entries);
+            }
+        }
+        Ok(found)
     }
 
     /// The best `limit` matches of one volume that aren't below a hidden folder, best first.
@@ -269,6 +286,19 @@ fn find_folders(index: &Index, parts: &[&[u8]]) -> Vec<usize> {
         }
     }
     found
+}
+
+/// The folders below `Users`, which are private more often than any others.
+pub(crate) fn user_folders(index: &Index) -> Vec<usize> {
+    let folders_in = |parent: FileId| {
+        (0..index.slots()).filter(move |&entry| {
+            index.parent[entry] == parent.record && index.is_live(entry) && index.is_dir(entry)
+        })
+    };
+    folders_in(index.root())
+        .find(|&entry| index.folded_name(entry) == b"users")
+        .map(|users| folders_in(index.id(users)).take(MAX_USER_FOLDERS).collect())
+        .unwrap_or_default()
 }
 
 fn has_ancestors(index: &Index, entry: usize, ancestors: &[&[u8]]) -> bool {

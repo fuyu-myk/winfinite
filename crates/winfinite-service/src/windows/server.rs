@@ -19,14 +19,22 @@ pub struct Server {
     pub stop: Arc<Stop>,
     pub log: Arc<Log>,
     last_request: Mutex<Instant>,
-    /// Open connections by logon session, so that one person can't lock out another.
-    sessions: Mutex<HashMap<u32, usize>>,
+    /// By logon session, so that one person can't lock out or slow down another.
+    sessions: Mutex<HashMap<u32, Session>>,
+}
+
+#[derive(Default)]
+struct Session {
+    connections: usize,
+    /// Held by the connection that is searching.
+    turn: Arc<Mutex<()>>,
 }
 
 /// Counts one connection for as long as it lives.
 struct Seat {
     server: Arc<Server>,
     session: u32,
+    turn: Arc<Mutex<()>>,
 }
 
 impl Server {
@@ -78,18 +86,19 @@ impl Server {
     fn seat(self: &Arc<Self>, pipe: &Pipe) -> Option<Seat> {
         let session = pipe.client_session().ok()?;
         let mut sessions = self.sessions();
-        let open = sessions.entry(session).or_default();
-        if *open >= MAX_PER_SESSION {
+        let entry = sessions.entry(session).or_default();
+        if entry.connections >= MAX_PER_SESSION {
             return None;
         }
-        *open += 1;
+        entry.connections += 1;
         Some(Seat {
             server: Arc::clone(self),
             session,
+            turn: Arc::clone(&entry.turn),
         })
     }
 
-    fn sessions(&self) -> MutexGuard<'_, HashMap<u32, usize>> {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<u32, Session>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -104,9 +113,9 @@ impl Server {
 impl Drop for Seat {
     fn drop(&mut self) {
         let mut sessions = self.server.sessions();
-        if let Some(open) = sessions.get_mut(&self.session) {
-            *open -= 1;
-            if *open == 0 {
+        if let Some(entry) = sessions.get_mut(&self.session) {
+            entry.connections -= 1;
+            if entry.connections == 0 {
                 sessions.remove(&self.session);
             }
         }
@@ -141,6 +150,8 @@ impl Seat {
     fn answer(&self, request: Request, client: &Pipe, verdicts: &mut Verdicts) -> Reply {
         let server = &self.server;
         server.touch();
+        let _turn = matches!(request, Request::Search { .. })
+            .then(|| self.turn.lock().unwrap_or_else(PoisonError::into_inner));
         let mut view = ClientView::new(client, verdicts);
         let catalog = server.board.catalog();
         let reply = answer(request, catalog, server.stop.token(), &mut view);

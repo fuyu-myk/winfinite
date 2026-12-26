@@ -22,6 +22,7 @@ winfinite-ipc.workspace = true
 winfinite-ntfs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+bytemuck.workspace = true
 windows = { workspace = true, features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",

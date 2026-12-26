@@ -3985,6 +3985,7 @@ dependencies = [
 name = "winfinite-service"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "jiff",
  "serde",
  "tempfile",

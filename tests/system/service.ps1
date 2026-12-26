@@ -107,6 +107,26 @@ Copy-Item $attack.FullName "$Shared\redirect.exe"
 $text = Invoke-As $other "`"$Shared\redirect.exe`" --ignored --nocapture"
 Check 'nor by pointing C: somewhere else' ($text -match 'nothing was revealed') $text
 
+Write-Host '--- a drive without a change journal'
+$fsutil = fsutil usn queryjournal D: 2>&1 | Out-String
+Check 'D: has no journal' ($LASTEXITCODE -ne 0) $fsutil
+New-Item -ItemType Directory 'D:\wf-shared\mine' | Out-Null
+'x' | Set-Content 'D:\wf-shared\wfeveryone.txt'
+'x' | Set-Content 'D:\wf-shared\mine\wfdiary.txt'
+icacls 'D:\wf-shared' /grant 'Users:(OI)(CI)F' | Out-Null
+icacls 'D:\wf-shared\mine' /inheritance:r /grant 'SYSTEM:(OI)(CI)F' 'wfowner:(OI)(CI)F' | Out-Null
+net.exe stop WinFiniteIndex | Out-Null
+# The old listing is shown until the new one is ready.
+$listed = Wait-Until 60 { (Search $owner 'wfdiary') -match 'wfdiary' }
+Check 'the owner finds a private file there' ($null -ne $listed)
+Check 'another user finds a shared one' ((Search $other 'wfeveryone') -match 'wfeveryone')
+$text = Search $other 'wfdiary'
+Check 'but not the private one' ($text -notmatch 'wfdiary.txt') $text
+Invoke-As $other 'ren D:\wf-shared\mine old & mkdir D:\wf-shared\mine' | Out-Null
+Check 'the private folder can be swapped' ((Test-Path 'D:\wf-shared\old\wfdiary.txt') -and (Test-Path 'D:\wf-shared\mine'))
+$text = Search $other 'wfdiary'
+Check 'nor after putting another folder in its place' ($text -notmatch 'wfdiary.txt') $text
+
 Write-Host '--- live changes'
 'x' | Set-Content "$Shared\wflive.txt"
 $seconds = Wait-Until 10 { (Search $owner 'wflive') -match 'wflive' }

@@ -2,15 +2,11 @@
 
 use crate::index::{FileId, FileRecord, Index, IndexError, Metadata};
 use rayon::prelude::*;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::UNIX_EPOCH;
+use std::{fs, io};
 use winfinite_core::{CancelToken, wtf8};
-
-const ROOT: FileId = FileId {
-    record: 0,
-    sequence: 1,
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WalkError {
@@ -22,45 +18,70 @@ pub enum WalkError {
     Index(#[from] IndexError),
 }
 
-struct Listed {
-    name: Vec<u8>,
-    is_dir: bool,
-    metadata: Option<Metadata>,
-    path: PathBuf,
+/// An item in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: FileId,
+    /// WTF-8.
+    pub name: Vec<u8>,
+    pub is_dir: bool,
+    pub metadata: Option<Metadata>,
 }
 
-/// Indexes everything below `root`. Links are recorded but not followed, and folders that can't be
-/// read are skipped.
+/// Lists the folders of one tree.
+pub trait Folders: Sync {
+    fn root(&self) -> FileId;
+    /// Must not follow links, whatever has happened to the folder since it was found.
+    fn list(&self, folder: FileId, path: &Path) -> io::Result<Vec<Listed>>;
+}
+
+/// Makes up ids for files that don't have any.
+#[derive(Debug, Default)]
+pub struct MadeUpIds(AtomicU32);
+
+impl MadeUpIds {
+    pub const ROOT: FileId = FileId {
+        record: 0,
+        sequence: 1,
+    };
+
+    pub fn next(&self) -> FileId {
+        FileId {
+            record: self.0.fetch_add(1, Ordering::Relaxed) + 1,
+            sequence: 1,
+        }
+    }
+}
+
+/// Indexes everything below `root`, using [`ByPath`].
 pub fn walk(root: &Path, cancel: &CancelToken) -> Result<Index, WalkError> {
-    fs::read_dir(root).map_err(WalkError::Unreadable)?;
-    let mut index = Index::new(ROOT);
-    let mut next_record = 1;
-    let mut level = vec![(ROOT, root.to_path_buf())];
+    walk_folders(root, &ByPath::default(), cancel)
+}
+
+/// Indexes everything below `root`. Folders that can't be read are skipped.
+pub fn walk_folders(
+    root: &Path,
+    folders: &impl Folders,
+    cancel: &CancelToken,
+) -> Result<Index, WalkError> {
+    if cancel.is_cancelled() {
+        return Err(WalkError::Cancelled);
+    }
+    let top = folders.list(folders.root(), root);
+    let top = top.map_err(WalkError::Unreadable)?;
+    let mut index = Index::new(folders.root());
+    let mut level = Vec::new();
+    add(&mut index, folders.root(), root, top, &mut level)?;
     while !level.is_empty() {
         let mut below = Vec::new();
         for batch in level.chunks(1024) {
             if cancel.is_cancelled() {
                 return Err(WalkError::Cancelled);
             }
-            let listings: Vec<Vec<Listed>> = batch.par_iter().map(|(_, path)| list(path)).collect();
-            for ((parent, _), listing) in batch.iter().zip(listings) {
-                for item in listing {
-                    let id = FileId {
-                        record: next_record,
-                        sequence: 1,
-                    };
-                    next_record += 1;
-                    index.upsert(&FileRecord {
-                        id,
-                        parent: *parent,
-                        name: item.name,
-                        is_dir: item.is_dir,
-                        metadata: item.metadata,
-                    })?;
-                    if item.is_dir {
-                        below.push((id, item.path));
-                    }
-                }
+            let list = |(id, path): &(FileId, PathBuf)| folders.list(*id, path);
+            let listings: Vec<_> = batch.par_iter().map(list).collect();
+            for ((id, path), items) in batch.iter().zip(listings) {
+                add(&mut index, *id, path, items.unwrap_or_default(), &mut below)?;
             }
         }
         level = below;
@@ -69,22 +90,57 @@ pub fn walk(root: &Path, cancel: &CancelToken) -> Result<Index, WalkError> {
     Ok(index)
 }
 
-fn list(folder: &Path) -> Vec<Listed> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
+fn add(
+    index: &mut Index,
+    parent: FileId,
+    path: &Path,
+    items: Vec<Listed>,
+    below: &mut Vec<(FileId, PathBuf)>,
+) -> Result<(), IndexError> {
+    for item in items {
+        // Someone who keeps moving a folder ahead of the walk can't keep it going for ever.
+        let is_new = !index.contains(item.id);
+        if item.is_dir
+            && is_new
+            && let Ok(name) = wtf8::to_path(&item.name)
+        {
+            below.push((item.id, path.join(name)));
+        }
+        index.upsert(&FileRecord {
+            id: item.id,
+            parent,
+            name: item.name,
+            is_dir: item.is_dir,
+            metadata: item.metadata,
+        })?;
+    }
+    Ok(())
+}
+
+/// Lists what the current user can see. Not for services, because a folder that somebody replaces
+/// with a link in the meantime is followed.
+#[derive(Debug, Default)]
+pub struct ByPath(MadeUpIds);
+
+impl Folders for ByPath {
+    fn root(&self) -> FileId {
+        MadeUpIds::ROOT
+    }
+
+    fn list(&self, _: FileId, path: &Path) -> io::Result<Vec<Listed>> {
+        let ByPath(ids) = self;
+        let entries = fs::read_dir(path)?.filter_map(Result::ok);
+        let listed = entries.filter_map(|entry| {
             let kind = entry.file_type().ok()?;
             Some(Listed {
+                id: ids.next(),
                 name: wtf8::from_path(Path::new(&entry.file_name())),
                 is_dir: kind.is_dir(),
                 metadata: entry.metadata().ok().map(|m| convert(&m)),
-                path: entry.path(),
             })
-        })
-        .collect()
+        });
+        Ok(listed.collect())
+    }
 }
 
 fn convert(metadata: &fs::Metadata) -> Metadata {
@@ -120,6 +176,35 @@ mod tests {
         assert_eq!(paths, ["a", "a/b", "a/b/file.txt"]);
         let file = index.file_records().find(|file| !file.is_dir).unwrap();
         assert!(file.metadata.is_some());
+    }
+
+    /// A folder that somebody moves into itself again and again while it is listed.
+    struct Restless;
+
+    impl Folders for Restless {
+        fn root(&self) -> FileId {
+            MadeUpIds::ROOT
+        }
+
+        fn list(&self, folder: FileId, _: &Path) -> io::Result<Vec<Listed>> {
+            let next = FileId {
+                record: folder.record % 2 + 1,
+                sequence: 1,
+            };
+            Ok(vec![Listed {
+                id: next,
+                name: b"again".to_vec(),
+                is_dir: true,
+                metadata: None,
+            }])
+        }
+    }
+
+    #[test]
+    fn moving_folders_cannot_keep_the_walk_going() {
+        let index = walk_folders(Path::new("/"), &Restless, &CancelToken::new()).unwrap();
+        assert_eq!(index.len(), 2);
+        assert!(index.paths(b'/').count() <= 2);
     }
 
     #[test]

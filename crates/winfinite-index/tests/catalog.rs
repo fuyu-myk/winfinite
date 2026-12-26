@@ -110,6 +110,39 @@ fn hidden_results_leave_no_trace() {
 }
 
 #[test]
+fn likely_private_folders_are_checked_before_searching() {
+    let mut index = Index::new(ROOT);
+    let users = file(30, ROOT, "Users", true);
+    let alice = file(31, users.id, "alice", true);
+    let work = file(32, ROOT, "work", true);
+    let bob = file(33, work.id, "bob", true);
+    for folder in [&users, &alice, &work, &bob] {
+        index.upsert(folder).unwrap();
+    }
+    index
+        .upsert(&file(40, bob.id, "secret.txt", false))
+        .unwrap();
+    let volume = Arc::new(Volume::new("C:\\", index));
+    let catalog = Catalog::new();
+    catalog.insert(Arc::clone(&volume));
+    let asked = |text: &str| {
+        let mut view = Only::new("nobody");
+        assert_eq!(search_as(&catalog, &mut view, text, 10).0, [""; 0]);
+        let paths = view.asked.iter().map(|path| path.to_str().unwrap());
+        paths.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let always = ["C:\\", "C:\\Users", "C:\\Users\\alice"];
+    assert_eq!(asked("matches nothing"), always);
+    let named = [&always[..], &["C:\\work", "C:\\work\\bob"]].concat();
+    assert_eq!(asked(r"in:C:\work\bob nothing"), named);
+    assert_eq!(asked(r"in:C:\work\bob secret"), named);
+
+    let carol = file(34, users.id, "carol", true);
+    volume.apply(vec![Change::Upsert(carol)]).unwrap();
+    assert!(asked("matches nothing").contains(&"C:\\Users\\carol".to_owned()));
+}
+
+#[test]
 fn hidden_matches_do_not_change_how_the_rest_is_searched() {
     let with_owner = |owner: &str| {
         let mut index = Index::new(ROOT);

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +8,8 @@ use winfinite_core::{
     BackendStatus, CancelToken, KnownFolder, ParseContext, SearchBackend, SearchRequest, Sort,
     parse,
 };
-use winfinite_index::{FileId, FileRecord, FolderRef, Visibility};
+use winfinite_index::walk::ByPath;
+use winfinite_index::{FileId, FileRecord, FolderRef, Lookup, Visibility};
 use winfinite_ipc::protocol::{Failure, Reply, Request};
 use winfinite_ntfs::ROOT;
 use winfinite_ntfs::changes::FileLookup;
@@ -17,7 +18,7 @@ use winfinite_ntfs::tracker::{Journal, NtfsVolume, VolumeError};
 use winfinite_ntfs::usn::{REASON_FILE_CREATE, UsnRecord};
 use winfinite_service::{Board, Log, Source, Stop, VolumeWorker, answer};
 
-static SERIAL: AtomicU64 = AtomicU64::new(7);
+static SERIAL: AtomicU32 = AtomicU32::new(7);
 
 #[derive(Default)]
 struct Disk {
@@ -30,6 +31,8 @@ struct Disk {
     /// Can't be continued from, although it is within the journal.
     bad_usn: Option<i64>,
     broken: bool,
+    /// Reading the journal waits while this is set.
+    is_slow: bool,
 }
 
 /// A volume whose journal position is the number of records written.
@@ -104,6 +107,9 @@ impl NtfsVolume for FakeVolume {
     }
 
     fn read_journal(&self, id: u64, from: i64) -> Result<(i64, Vec<UsnRecord>), VolumeError> {
+        while self.disk().is_slow {
+            thread::sleep(Duration::from_millis(1));
+        }
         let disk = self.disk();
         if id != disk.journal_id || from < disk.first_usn || disk.bad_usn == Some(from) {
             return Err(VolumeError::JournalGap);
@@ -134,7 +140,13 @@ impl Running {
                 }
                 Ok(volume.clone())
             },
-            serial: |_| Ok(SERIAL.load(Ordering::Relaxed)),
+            list: |_| {
+                let lookup = Lookup::Path {
+                    serial: SERIAL.load(Ordering::Relaxed),
+                    has_ids: false,
+                };
+                Ok((lookup, ByPath::default()))
+            },
             poll_every: Duration::from_millis(1),
             board: Arc::clone(&board),
             log: Arc::new(Log::none()),
@@ -213,6 +225,26 @@ fn follows_changes_and_resumes_without_scanning_again() {
     assert_eq!(running.found("txt").len(), 3);
     running.finish();
     assert_eq!(volume.disk().scans, 1);
+}
+
+#[test]
+fn a_saved_index_is_not_searched_before_it_caught_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let volume = FakeVolume::default();
+    volume.create(120, "moved since.txt");
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("scan finishes", || !running.found("moved").is_empty());
+    running.finish();
+
+    volume.disk().is_slow = true;
+    let running = Running::start(&volume, r"C:\", folder.path());
+    eventually("index is loaded", || {
+        running.board.catalog().status() == BackendStatus::CatchingUp
+    });
+    assert_eq!(running.found("moved"), [""; 0]);
+    volume.disk().is_slow = false;
+    eventually("caught up", || !running.found("moved").is_empty());
+    running.finish();
 }
 
 #[test]

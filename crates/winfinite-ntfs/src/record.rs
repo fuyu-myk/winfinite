@@ -77,7 +77,7 @@ impl MftRecord {
     }
 }
 
-fn clamp_time(seconds: i64) -> u32 {
+pub(crate) fn clamp_time(seconds: i64) -> u32 {
     seconds.clamp(0, i64::from(u32::MAX)) as u32
 }
 
