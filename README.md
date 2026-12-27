@@ -125,6 +125,8 @@ The island reads the current song from Windows' own media controls and doesn't s
 - A file with several hard links is listed under one of its names.
 - A USB drive that you add can't be ejected while the service runs.
 - Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.
+- The island takes no colour from a wallpaper on a server, because reading it would mean connecting there.
+- The island follows programs that report their music to Windows. Others don't show up.
 - With Everything as the source, full-width and half-width forms match only partly.
 
 ## Everything
