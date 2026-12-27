@@ -52,7 +52,7 @@ fn kind(class: &str, program: &str) -> Kind {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{class_of, front, program_of};
+pub(crate) use system::{class_of, front, is_open_app, program_of};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -146,12 +146,16 @@ mod system {
     }
 
     extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
-        let is_app = is_shown(window) && kind_of(window) == Kind::App;
+        let is_app = is_open_app(window);
         if is_app {
             // SAFETY: points to the variable of the caller, which waits for this.
             unsafe { *(found.0 as *mut bool) = true };
         }
         BOOL::from(!is_app)
+    }
+
+    pub fn is_open_app(window: HWND) -> bool {
+        is_shown(window) && kind_of(window) == Kind::App
     }
 
     fn is_shown(window: HWND) -> bool {

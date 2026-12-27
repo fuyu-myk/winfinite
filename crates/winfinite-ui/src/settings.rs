@@ -147,6 +147,7 @@ mod tests {
             x: -1200,
             y: 40,
             scale: 150,
+            screen: (-1920, 0, 1920, 1040),
         };
         let changed = Settings {
             hotkey: "Ctrl+Space".parse().unwrap(),

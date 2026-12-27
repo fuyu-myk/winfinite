@@ -14,6 +14,7 @@ use iced::{Element, Size, Subscription, Task, event, keyboard, mouse, touch, win
 use std::time::Instant;
 use winfinite_platform::desktop::{DesktopEvent, Subject};
 use winfinite_platform::media::Track;
+use winfinite_platform::pinned;
 use winfinite_platform::power;
 use winfinite_platform::window::{self as native, Area, Handle, Screen};
 
@@ -77,6 +78,13 @@ impl IslandWindow {
             // Drawing a list of results again and again would take too long for a smooth motion.
             self.leaving = Some(before).filter(|face| *face != Face::Search);
         }
+    }
+
+    /// How far down the mouse is, counted from the upper edge of the window.
+    fn pointer(&self) -> Option<f32> {
+        let frame = pinned::frame(self.handle?)?;
+        let (_, y) = pinned::cursor()?;
+        Some((y - frame.y) as f32 * self.size.height / frame.height as f32)
     }
 
     fn strengthen(&mut self, live: &Live) {
@@ -387,16 +395,20 @@ impl App {
         self.settle()
     }
 
-    /// Pulling the pill down opens the search.
+    /// Pulling the pill down opens the search. Without a position, it was let go.
     pub(super) fn on_drag(&mut self, y: Option<f32>) -> Task<Message> {
-        let Some(y) = y else {
-            return self.on_island(Event::Released);
+        let Some(island) = self.island.as_ref().filter(|island| island.is_pressed) else {
+            return Task::none();
         };
-        let is_pulled = self
-            .island
-            .as_ref()
-            .is_some_and(|island| island.is_pressed && y > GAP + island.motion.target().height);
-        if is_pulled { self.show() } else { Task::none() }
+        // On a busy machine, the whole movement can arrive at once.
+        let reached = y.or_else(|| island.pointer());
+        if reached.is_some_and(|y| y > GAP + island.motion.target().height) {
+            return self.show();
+        }
+        match y {
+            Some(_) => Task::none(),
+            None => self.on_island(Event::Released),
+        }
     }
 
     pub(super) fn island_view<'a>(
@@ -424,28 +436,37 @@ impl App {
     }
 
     pub(super) fn island_events(&self) -> Subscription<Message> {
+        let Some(live) = &self.live else {
+            return Subscription::none();
+        };
+        // This can't wait for the press, because both may come at once.
+        let mut events = vec![event::listen_with(let_go)];
         let is_pressed = self.island.as_ref().is_some_and(|island| island.is_pressed);
-        let face = self.live.as_ref().map(|live| live.rules.face());
         if is_pressed || self.widgets.is_dragged() {
-            event::listen_with(drag)
-        } else if matches!(face, Some(Face::Panel(_))) {
-            event::listen_with(escape)
-        } else {
-            Subscription::none()
+            events.push(event::listen_with(drag));
         }
+        if matches!(live.rules.face(), Face::Panel(_)) {
+            events.push(event::listen_with(escape));
+        }
+        Subscription::batch(events)
+    }
+}
+
+fn let_go(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | iced::Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            Some(Message::Dragged(window, None))
+        }
+        _ => None,
     }
 }
 
 fn drag(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
     match event {
-        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position })
+        | iced::Event::Touch(touch::Event::FingerMoved { position, .. }) => {
             Some(Message::Dragged(window, Some(position.y)))
-        }
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::Dragged(window, None))
-        }
-        iced::Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-            Some(Message::Dragged(window, None))
         }
         _ => None,
     }

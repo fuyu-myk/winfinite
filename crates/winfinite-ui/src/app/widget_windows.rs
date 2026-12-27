@@ -8,7 +8,7 @@ use crate::look::Look;
 use crate::view::island as island_view;
 use crate::view::panels::scale;
 use crate::view::widgets::{self as widgets_view, Event};
-use crate::widget::layout::{enlarge, first_free, keep_inside, snap};
+use crate::widget::layout::{carry_over, first_free, snap};
 use crate::widget::{Kind, Place, is_on};
 use iced::{Element, Size, Task, window};
 use jiff::civil::Weekday;
@@ -40,6 +40,32 @@ struct Hold {
     is_moved: bool,
 }
 
+impl WidgetWindow {
+    /// Moves to the mouse, and returns the new place with its screen.
+    fn follow(&mut self, others: &[Frame]) -> Option<(Frame, Room)> {
+        let (hold, handle) = (self.held.as_mut()?, self.handle?);
+        let (x, y) = pinned::cursor()?;
+        let (frame, room) = (pinned::frame(handle)?, pinned::room_near(x, y)?);
+        let moved = Frame {
+            // It is smaller on some screens.
+            x: x - hold.at.0.min(frame.width),
+            y: y - hold.at.1.min(frame.height),
+            ..frame
+        };
+        // A click alone doesn't line it up.
+        if moved == frame {
+            return Some((frame, room));
+        }
+        let (gap, reach) = (pixels(widgets_view::GAP, room), pixels(REACH, room));
+        let place = snap(moved, others, room.frame, gap, reach);
+        if place != frame {
+            hold.is_moved = true;
+            pinned::move_to(handle, place.x, place.y);
+        }
+        Some((place, room))
+    }
+}
+
 impl Widgets {
     pub(super) fn shown(&self, is_on_desktop: bool) -> Shown {
         let shown = self
@@ -62,7 +88,7 @@ impl Widgets {
         for handle in self.windows.iter().filter_map(|widget| widget.handle) {
             match front {
                 Front::App => pinned::send_back(handle),
-                Front::Desktop => pinned::raise_above_desktop(handle),
+                Front::Desktop => pinned::settle(handle),
             }
         }
     }
@@ -134,7 +160,7 @@ impl App {
             pinned::send_back(handle);
             native::show(handle);
             if self.live.as_ref().is_some_and(Live::is_on_desktop) {
-                pinned::raise_above_desktop(handle);
+                pinned::settle(handle);
             }
         }
         self.settle()
@@ -145,7 +171,7 @@ impl App {
         let Some((kind, size, handle)) = self
             .widgets
             .find(id)
-            .filter(|widget| widget.held.is_none())
+            .filter(|widget| widget.held.is_none() || !pinned::is_button_down())
             .and_then(|widget| Some((widget.kind, widget.size, widget.handle?)))
         else {
             return;
@@ -165,11 +191,8 @@ impl App {
         };
         let scale = percent(room, &live.look);
         if let Some(place) = choice.place {
-            let kept = if place.scale == scale {
-                keep_inside(frame, room.frame)
-            } else {
-                enlarge(frame, room.frame, place.factor_to(scale))
-            };
+            let factor = place.factor_to(scale);
+            let kept = carry_over(frame, place.screen(), room.frame, factor);
             pinned::move_to(handle, kept.x, kept.y);
             return;
         }
@@ -178,11 +201,7 @@ impl App {
             others.push(island_place(room, &live.look));
         }
         let free = first_free(frame, &others, room.frame, pixels(widgets_view::GAP, room));
-        choice.place = Some(Place {
-            x: free.x,
-            y: free.y,
-            scale,
-        });
+        choice.place = Some(Place::new(free, room.frame, scale));
         pinned::move_to(handle, free.x, free.y);
         self.save_settings();
     }
@@ -242,46 +261,24 @@ impl App {
 
     /// Follows the mouse until the button is let go.
     pub(super) fn drag_widget(&mut self, id: window::Id, is_held: bool) -> Task<Message> {
-        let others = self.widgets.others(id);
-        let Some(widget) = self.widgets.find_mut(id) else {
-            return Task::none();
-        };
-        let (Some(hold), Some(handle)) = (&mut widget.held, widget.handle) else {
-            return Task::none();
-        };
-        let Some(frame) = pinned::frame(handle) else {
-            return Task::none();
-        };
-        // The lock screen, for example, keeps the end of a drag to itself.
-        if !is_held || !pinned::is_button_down() {
-            let is_moved = widget.held.take().is_some_and(|hold| hold.is_moved);
-            let room = pinned::room_near(frame.x, frame.y);
-            if let (true, Some(live), Some(room)) = (is_moved, &self.live, room) {
-                let choice = self.settings.widgets.entry(widget.kind).or_default();
-                choice.place = Some(Place {
-                    x: frame.x,
-                    y: frame.y,
-                    scale: percent(room, &live.look),
-                });
-                self.save_settings();
-            }
+        // It was let go already, which is reported next. The lock screen keeps that to itself.
+        if is_held && !pinned::is_button_down() {
             return Task::none();
         }
-        if let Some((x, y)) = pinned::cursor()
-            && let Some(room) = pinned::room_near(x, y)
-        {
-            let moved = Frame {
-                // It is smaller on some screens.
-                x: x - hold.at.0.min(frame.width),
-                y: y - hold.at.1.min(frame.height),
-                ..frame
-            };
-            let (gap, reach) = (pixels(widgets_view::GAP, room), pixels(REACH, room));
-            let place = snap(moved, &others, room.frame, gap, reach);
-            if place != frame {
-                hold.is_moved = true;
-                pinned::move_to(handle, place.x, place.y);
-            }
+        let others = self.widgets.others(id);
+        let place = self
+            .widgets
+            .find_mut(id)
+            .and_then(|widget| widget.follow(&others));
+        let Some(widget) = self.widgets.find_mut(id).filter(|_| !is_held) else {
+            return Task::none();
+        };
+        let is_moved = widget.held.take().is_some_and(|hold| hold.is_moved);
+        let kind = widget.kind;
+        if let (true, Some((frame, room)), Some(live)) = (is_moved, place, &self.live) {
+            let choice = self.settings.widgets.entry(kind).or_default();
+            choice.place = Some(Place::new(frame, room.frame, percent(room, &live.look)));
+            self.save_settings();
         }
         Task::none()
     }

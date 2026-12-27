@@ -79,6 +79,10 @@ Write-Host "beside notepad, $([Desk]::InFront())"
 Check 'they stay behind it when the desktop is clicked' (-not ($Kinds | Where-Object { -not [Desk]::IsBehind((Get-Widget $_), $notepad.MainWindowHandle) }))
 Show-Desktop
 Check 'Win+D from the desktop shows them' (Wait-Seen 5) "$(Get-Seen), $([Desk]::InFront())"
+Show-Desktop
+Write-Host "after the second Win+D, $([Desk]::InFront())"
+Check 'and puts them behind it again' (Wait-Until 2 { -not ($Kinds | Where-Object { -not [Desk]::IsBehind((Get-Widget $_), $notepad.MainWindowHandle) }) })
+Show-Desktop
 Stop-Process $notepad
 Start-Sleep -Milliseconds 500
 Show-Desktop
@@ -134,6 +138,12 @@ Start-Sleep -Milliseconds 500
 $edge = [Desk]::Place($clock)
 Check 'it stays on the screen' ($edge.Left -eq $screen.Left -and $edge.Bottom -eq $screen.Bottom) "$($edge.Left),$($edge.Bottom)"
 
+[Desk]::Flick($edge.Left + 86, $edge.Top + 12, $edge.Left + 386, $edge.Top - 188)
+Start-Sleep -Milliseconds 500
+$flicked = [Desk]::Place($clock)
+Check 'it follows a quick flick to its end' ($flicked.Left -eq $edge.Left + 300 -and $flicked.Top -eq $edge.Top - 200) "$($flicked.Left),$($flicked.Top)"
+[Desk]::Drag($flicked.Left + 86, $flicked.Top + 12, $screen.Left - 200, $screen.Bottom + 300)
+Start-Sleep -Milliseconds 500
 foreach ($round in 1..5) {
     [Desk]::Tap($edge.Left + 86, $edge.Top + 12)
     foreach ($step in 1..8) { [Desk]::SetCursorPos($edge.Left + 86 + $step * 8, $edge.Top + 12 - $step * 8) | Out-Null; Start-Sleep -Milliseconds 20 }

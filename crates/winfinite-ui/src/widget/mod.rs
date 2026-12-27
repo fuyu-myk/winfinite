@@ -7,6 +7,7 @@ use crate::island::Shown;
 use serde::de::value::{Error, StringDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use winfinite_platform::pinned::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,9 +64,30 @@ pub struct Place {
     pub y: i32,
     /// How much the widget was enlarged there, in percent.
     pub scale: u32,
+    /// The free area of the screen it was on: left, top, width and height.
+    pub screen: (i32, i32, i32, i32),
 }
 
 impl Place {
+    pub fn new(widget: Frame, screen: Frame, scale: u32) -> Place {
+        Place {
+            x: widget.x,
+            y: widget.y,
+            scale,
+            screen: (screen.x, screen.y, screen.width, screen.height),
+        }
+    }
+
+    pub fn screen(self) -> Frame {
+        let (x, y, width, height) = self.screen;
+        Frame {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     /// How much larger everything is now.
     pub fn factor_to(self, scale: u32) -> f64 {
         f64::from(scale) / f64::from(self.scale.clamp(25, 2500))

@@ -183,6 +183,17 @@ public static class Desk {
         System.Threading.Thread.Sleep(80);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
+    // Like a drag, but faster than programs can follow, and let go on the way.
+    public static void Flick(int x, int y, int toX, int toY) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(100);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        for (int step = 1; step <= 10; step++) {
+            System.Threading.Thread.Sleep(5);
+            SetCursorPos(x + (toX - x) * step / 10, y + (toY - y) * step / 10);
+        }
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
     public static void DragDown(int x, int y, int distance) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(50);

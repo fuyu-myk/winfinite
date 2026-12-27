@@ -529,6 +529,7 @@ mod tests {
             x: -300,
             y: 40,
             scale: 100,
+            screen: (-1920, 0, 1920, 1040),
         };
         clock.place = Some(place);
         fixture.send(Event::Widget(Kind::Clock, false));

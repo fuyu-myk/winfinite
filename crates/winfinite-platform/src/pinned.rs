@@ -25,23 +25,21 @@ pub struct Room {
     pub scale: f32,
 }
 
-pub use system::{
-    cursor, frame, is_button_down, move_to, raise_above_desktop, room_near, send_back,
-};
+pub use system::{cursor, frame, is_button_down, move_to, room_near, send_back, settle};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
     use super::{Frame, Room};
-    use crate::front::{class_of, is_desktop};
+    use crate::front::{class_of, is_desktop, is_open_app};
     use crate::window::{Handle, hwnd, work_area};
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDPREV, GetCursorPos, GetWindow, GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST,
-        HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        GET_WINDOW_CMD, GW_HWNDNEXT, GW_HWNDPREV, GetCursorPos, GetWindow, GetWindowRect,
+        HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     };
 
     pub fn frame(window: Handle) -> Option<Frame> {
@@ -84,13 +82,20 @@ mod system {
         put(hwnd(window), Some(HWND_BOTTOM), (0, 0), STAY);
     }
 
-    /// Win+D brings the desktop in front of everything, also of the windows that belong on it.
-    /// Windows only lets one pass it that was topmost before.
-    pub fn raise_above_desktop(window: Handle) {
-        let window = hwnd(window);
-        if is_below_desktop(window) {
-            put(window, Some(HWND_TOPMOST), (0, 0), STAY);
-            put(window, Some(HWND_NOTOPMOST), (0, 0), STAY);
+    /// Puts the window right above the desktop, wherever that is. Win+D brings the desktop in front
+    /// of everything, also of the windows that belong on it, and takes it back the next time.
+    pub fn settle(window: Handle) {
+        let handle = hwnd(window);
+        let is_below_desktop = neighbours(handle, GW_HWNDPREV).any(is_open_desktop);
+        if is_below_desktop {
+            // Windows only lets one pass the desktop that was topmost before.
+            put(handle, Some(HWND_TOPMOST), (0, 0), STAY);
+            put(handle, Some(HWND_NOTOPMOST), (0, 0), STAY);
+        } else if neighbours(handle, GW_HWNDNEXT)
+            .take_while(|other| !is_open_desktop(*other))
+            .any(is_open_app)
+        {
+            send_back(window);
         }
     }
 
@@ -98,14 +103,16 @@ mod system {
     const MOST_WINDOWS: usize = 10_000;
     const STAY: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0);
 
-    fn is_below_desktop(window: HWND) -> bool {
+    /// The windows above or below this one, the nearest first.
+    fn neighbours(window: HWND, side: GET_WINDOW_CMD) -> impl Iterator<Item = HWND> {
         // SAFETY: asks for handles only. A window that is gone in the meantime ends the walk.
-        let above = |window: &HWND| unsafe { GetWindow(*window, GW_HWNDPREV) }.ok();
-        let mut windows = std::iter::successors(above(&window), above).take(MOST_WINDOWS);
-        windows.any(|other| {
-            // SAFETY: a window that is gone isn't visible.
-            unsafe { IsWindowVisible(other) }.as_bool() && is_desktop(&class_of(other))
-        })
+        let next = move |window: &HWND| unsafe { GetWindow(*window, side) }.ok();
+        std::iter::successors(next(&window), next).take(MOST_WINDOWS)
+    }
+
+    fn is_open_desktop(window: HWND) -> bool {
+        // SAFETY: a window that is gone isn't visible.
+        unsafe { IsWindowVisible(window) }.as_bool() && is_desktop(&class_of(window))
     }
 
     fn put(window: HWND, after: Option<HWND>, (x, y): (i32, i32), flags: SET_WINDOW_POS_FLAGS) {
@@ -149,5 +156,5 @@ mod system {
 
     pub fn send_back(_: Handle) {}
 
-    pub fn raise_above_desktop(_: Handle) {}
+    pub fn settle(_: Handle) {}
 }
