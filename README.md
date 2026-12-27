@@ -85,7 +85,11 @@ gh attestation verify winfinite-0.2.0-x64-setup.exe --repo fuyu-myk/winfinite
 
 Uninstalling removes the programs, the service and its index. Your settings, themes, history and any changes to Windows stay. To remove them too, first use the button at the end of Settings, General.
 
-Something doesn't work? `winfinite doctor` checks everything WinFinite needs.
+Something doesn't work? This checks everything WinFinite needs, in PowerShell:
+
+```powershell
+& "$env:ProgramFiles\WinFinite\winfinite.exe" doctor
+```
 
 ## Quieter Windows
 
