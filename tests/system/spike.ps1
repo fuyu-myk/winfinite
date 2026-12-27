@@ -49,9 +49,10 @@ foreach ($round in 1..8) {
 }
 Start-Process pwsh -ArgumentList '-File', "$PSScriptRoot\plain-window.ps1", 'Free', 80, 'Crimson' -WindowStyle Hidden
 Start-Process pwsh -ArgumentList '-File', "$PSScriptRoot\plain-window.ps1", 'Kept', 280, 'Gold', '-Keep' -WindowStyle Hidden
-$ok = Wait-Until 25 { [Desk]::FindWindow($null, 'Free') -ne [IntPtr]::Zero -and [Desk]::FindWindow($null, 'Kept') -ne [IntPtr]::Zero }
+function Find-Plain($Title) { [Desk]::FindWindow([NullString]::Value, $Title) }
+$ok = Wait-Until 25 { (Find-Plain 'Free') -ne [IntPtr]::Zero -and (Find-Plain 'Kept') -ne [IntPtr]::Zero }
 Check 'both windows open' $ok
-$free = [Desk]::FindWindow($null, 'Free'); $kept = [Desk]::FindWindow($null, 'Kept')
+$free = Find-Plain 'Free'; $kept = Find-Plain 'Kept'
 Move-To $free 1; Move-To $kept 1
 Look '1 behind everything'
 $notepad = Start-Process notepad -PassThru
@@ -63,17 +64,28 @@ Press-WinD
 Look '3 desktop shown'
 Move-To $free 0
 Look '4 free moved to the top'
-Move-To $free -1; Move-To $free -2
-Look '5 free topmost and back'
-Press-WinD
-Look '6 windows are back'
 Move-To $free 1
-Look '7 free at the bottom again'
-[Desk]::Click(600, 740)
-Look '8 taskbar or desktop clicked'
-(New-Object -ComObject Shell.Application).MinimizeAll()
-Look '9 all minimised'
-(New-Object -ComObject Shell.Application).UndoMinimizeAll()
-Look '10 undone'
+Look '5 free at the bottom'
+Move-To $free -1; Move-To $free -2
+Look '6 free topmost and back'
+Move-To $free 1; Move-To $free -1
+Look '7 free topmost'
+Press-WinD
+Look '8 windows are back'
+Move-To $free -2; Move-To $free 1
+Look '9 free at the bottom again'
+$shell = New-Object -ComObject Shell.Application
+$shell.MinimizeAll()
+Look '10 all minimised'
+$shell.UndoMinimizeAll()
+Look '11 undone'
+$shell.ToggleDesktop()
+Look '12 desktop shown by the shell'
+Move-To $free 0
+Look '13 free moved to the top again'
+[Desk]::Click(700, 300)
+Look '14 desktop clicked'
+$second = Start-Process notepad -PassThru
+Look '15 a program opened from the desktop'
 Get-Process notepad | Stop-Process
-Look '11 notepad closed'
+Look '16 programs closed'
