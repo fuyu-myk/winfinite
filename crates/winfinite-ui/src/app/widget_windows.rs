@@ -1,5 +1,6 @@
 //! The parts of the app that belong to the widgets.
 
+use super::live::Live;
 use super::windows::{announce, open_window};
 use super::{App, Message};
 use crate::island::{Front, Shown};
@@ -124,7 +125,9 @@ impl App {
             self.place_widget(id);
             pinned::send_back(handle);
             native::show(handle);
-            pinned::raise_above_desktop(handle);
+            if self.live.as_ref().is_some_and(Live::is_on_desktop) {
+                pinned::raise_above_desktop(handle);
+            }
         }
         self.settle()
     }

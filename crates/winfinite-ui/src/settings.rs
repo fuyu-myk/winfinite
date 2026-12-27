@@ -24,6 +24,7 @@ pub struct Settings {
     /// What was last chosen here. The service keeps its own copy, which only administrators can
     /// change.
     pub service: ServiceChoice,
+    #[serde(deserialize_with = "widget::read_choices")]
     pub widgets: widget::Choices,
 }
 
@@ -158,6 +159,20 @@ mod tests {
         std::fs::write(&path, "theme = \"slate\"\nunknown = 1").unwrap();
         let (partial, error) = store::load::<Settings>(&path);
         assert_eq!((partial.theme.as_str(), error), ("slate", None));
+    }
+
+    #[test]
+    fn widgets_from_another_version_are_skipped() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let text = "remember_opened = false\n[widgets.weather]\nis_on = true\n[widgets.clock]\nis_on = true";
+        std::fs::write(&path, text).unwrap();
+        let (settings, error) = store::load::<Settings>(&path);
+        assert_eq!((settings.remember_opened, error), (false, None));
+        assert_eq!(
+            settings.widgets.into_keys().collect::<Vec<_>>(),
+            [Kind::Clock]
+        );
     }
 
     #[test]

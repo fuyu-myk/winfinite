@@ -4,7 +4,8 @@ pub mod layout;
 pub mod month;
 
 use crate::island::Shown;
-use serde::{Deserialize, Serialize};
+use serde::de::value::{Error, StringDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -57,6 +58,16 @@ pub struct Choice {
 }
 
 pub type Choices = BTreeMap<Kind, Choice>;
+
+/// Skips widgets that this version doesn't know.
+pub fn read_choices<'de, D: Deserializer<'de>>(source: D) -> Result<Choices, D::Error> {
+    let known = |(name, choice)| {
+        let kind = Kind::deserialize(StringDeserializer::<Error>::new(name)).ok()?;
+        Some((kind, choice))
+    };
+    let named = BTreeMap::<String, Choice>::deserialize(source)?;
+    Ok(named.into_iter().filter_map(known).collect())
+}
 
 pub fn is_on(choices: &Choices, kind: Kind) -> bool {
     choices.get(&kind).is_some_and(|choice| choice.is_on)
