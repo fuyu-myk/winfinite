@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, installer, everything]
 
 permissions:
   contents: read
@@ -130,6 +130,22 @@ jobs:
         if: always()
         with:
           name: pictures-island
+          path: pictures
+          retention-days: 7
+
+  widgets:
+    if: inputs.job == 'widgets'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look at how windows stay on the desktop
+        shell: pwsh
+        run: tests/system/spike.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-widgets
           path: pictures
           retention-days: 7
 
