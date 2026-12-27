@@ -1,9 +1,14 @@
 mod island_window;
+mod live;
 mod settings_window;
+mod widget_windows;
 mod windows;
 
 use self::island_window::IslandWindow;
-use self::windows::{open_window, with_handle};
+use self::live::Live;
+use self::settings_window::needs_live;
+use self::widget_windows::Widgets;
+use self::windows::{open_main_window, with_handle};
 use crate::icon_store::IconStore;
 use crate::item::{Command, Item, Ranking};
 use crate::keys::Press;
@@ -14,6 +19,7 @@ use crate::searcher::{Found, Searcher};
 use crate::settings::{ServiceChoice, Settings};
 use crate::view::island as island_view;
 use crate::view::launcher as launcher_view;
+use crate::view::widgets as widgets_view;
 use crate::watch::FileWatch;
 use crate::{store, system};
 use iced::animation::{Animation, Easing};
@@ -53,11 +59,12 @@ pub enum Message {
     Frame(Instant),
     ThemeFileSaved,
     Island(island_view::Event),
-    IslandReady(window::Id, Handle),
-    /// The island asked to be woken up now.
+    Widget(window::Id, widgets_view::Event),
+    /// The window of the island or a widget is open.
+    Ready(window::Id, Handle),
+    /// The island or a widget asked to be woken up now.
     Paced,
-    /// The mouse moved to this height while it holds the pill.
-    /// How far down, or nothing when the button was let go.
+    /// The mouse moved to this height while it holds something, or let it go.
     Dragged(window::Id, Option<f32>),
     Escape(window::Id),
     Track(Option<Track>),
@@ -100,8 +107,11 @@ pub struct App {
     /// Windows can take the focus away for a moment before it is given.
     had_focus: bool,
     fade: Animation<bool>,
+    /// Only while the island or a widget is on.
+    live: Option<Live>,
     /// Takes the place of the launcher's own window when it is on.
     island: Option<IslandWindow>,
+    widgets: Widgets,
     settings_window: Option<window::Id>,
     page: Page,
     sample: Launcher,
@@ -134,12 +144,12 @@ impl App {
         // The backend says what it can really do once it is asked for its status.
         let launcher = Launcher::new(Capabilities::ALL);
         let window_size = launcher_view::size(&launcher, &look);
-        // Without threads of its own for the island, the launcher still works.
-        let island = settings
-            .island
-            .then(|| IslandWindow::start(&look, &mailbox).ok())
-            .flatten();
-        let (window, opened) = open_window(island.as_ref(), window_size, &mailbox);
+        // The launcher still works without the threads that the island and the widgets need.
+        let live = needs_live(&settings).then(|| Live::start(&look, &mailbox).ok());
+        let live = live.flatten();
+        let island = live.as_ref().filter(|_| settings.island);
+        let island = island.map(IslandWindow::new);
+        let (window, opened) = open_main_window(island.as_ref(), window_size, &mailbox);
         let page = Page::new(&settings, &library, page::Draft::new(&id, chosen));
         let mut app = App {
             searcher: Searcher::start(backend, {
@@ -168,7 +178,9 @@ impl App {
             window_size,
             is_visible: false,
             had_focus: false,
+            live,
             island,
+            widgets: Widgets::default(),
             settings_window: None,
             page,
             apps: Vec::new(),
@@ -185,7 +197,8 @@ impl App {
         ];
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
-        (app, Task::batch([messages, opened.chain(first)]))
+        let widgets = app.update_widgets();
+        (app, Task::batch([messages, opened.chain(first), widgets]))
     }
 
     /// Problems open the settings, where they can be fixed.
@@ -216,7 +229,7 @@ impl App {
         let desktop = Desktop::start(move |event| mailbox.send(Message::Desktop(event)))
             .map_err(|e| format!("The hotkey and tray icon can't be used: {e}"))?;
         desktop.pause_in(self.settings.paused_apps.clone());
-        desktop.follow_front(self.island.is_some());
+        desktop.follow_front(self.live.is_some());
         let result = desktop.set_hotkey(hotkey);
         self.desktop = Some(desktop);
         result.map_err(|e| format!("Choose another hotkey: {e}."))
@@ -263,11 +276,12 @@ impl App {
             }
             Message::NotOpened(failure) => self.report_failure(&failure),
             Message::Island(event) => self.on_island(event),
-            Message::IslandReady(id, handle) if id == self.window => self.island_ready(handle),
-            Message::IslandReady(..) => Task::none(),
+            Message::Widget(id, event) => self.on_widget(id, event),
+            Message::Ready(id, handle) if id == self.window => self.island_ready(handle),
+            Message::Ready(id, handle) => self.widget_ready(id, handle),
             Message::Paced => self.on_pace(),
             Message::Dragged(id, y) if id == self.window => self.on_drag(y),
-            Message::Dragged(..) => Task::none(),
+            Message::Dragged(id, y) => self.drag_widget(id, y.is_some()),
             Message::Escape(id) if id == self.window => self.leave(),
             Message::Escape(_) => Task::none(),
             Message::Track(track) => self.on_track(track),
@@ -303,19 +317,20 @@ impl App {
             DesktopEvent::TimeChanged => self.settle(),
             DesktopEvent::FrontChanged { window, is_app } => self.on_front(window, is_app),
             DesktopEvent::HideActivity => self.hide_activity(),
+            DesktopEvent::RemoveWidget => self.remove_widget(),
             DesktopEvent::MenuClosed => self.leave(),
             DesktopEvent::PreferencesChanged => {
                 let now = preferences::read();
                 if now == self.preferences {
                     // The screens or the taskbar may have changed.
-                    return self.dress_island();
+                    return self.dress_live();
                 }
                 self.preferences = now;
                 self.refresh_theme();
                 if self.is_visible || self.settings_window.is_some() {
                     self.watch.watch(Some(self.theme_file()));
                 }
-                Task::batch([self.fit(), self.dress()])
+                Task::batch([self.dress_live(), self.fit(), self.dress()])
             }
         }
     }
@@ -422,7 +437,7 @@ impl App {
             match event {
                 window::Event::Closed => self.close_page(),
                 window::Event::Focused => return self.on_settings_in_front(id),
-                window::Event::Unfocused if self.island.is_some() => {
+                window::Event::Unfocused if self.live.is_some() => {
                     if let Some(desktop) = &self.desktop {
                         desktop.look_again();
                     }
@@ -432,6 +447,7 @@ impl App {
             return Task::none();
         }
         if id != self.window {
+            self.on_widget_window(id, event);
             return Task::none();
         }
         match event {
@@ -460,8 +476,10 @@ impl App {
     /// Closes whatever is open and goes back to what was in front before. Windows only allows that
     /// to the program in front, so it comes first.
     fn leave(&mut self) -> Task<Message> {
-        if let Some(island) = &self.island {
-            island.give_focus_back();
+        // Windows chooses the next one itself when the launcher's own window closes.
+        let is_own_window = self.island.is_none() && self.is_visible;
+        if let Some(live) = self.live.as_ref().filter(|_| !is_own_window) {
+            live.give_focus_back();
         }
         self.collapse()
     }
@@ -576,7 +594,7 @@ impl App {
     /// Applies the theme's window material.
     fn dress(&mut self) -> Task<Message> {
         if self.island.is_some() {
-            return self.dress_island();
+            return Task::none();
         }
         let surface = self.look.resolved.theme.surface;
         let radius = self.look.resolved.theme.shape.radius;
@@ -678,8 +696,11 @@ impl App {
             return crate::view::settings::view(&self.page, &self.settings, &sample, &self.look)
                 .map(Message::Page);
         }
-        if let Some(island) = &self.island {
-            return self.island_view(island);
+        if let Some(widget) = self.widget_view(id) {
+            return widget;
+        }
+        if let Some((island, live)) = self.island.as_ref().zip(self.live.as_ref()) {
+            return self.island_view(island, live);
         }
         let look = self.faded.as_ref().unwrap_or(&self.look);
         launcher_view::view(&self.launcher, &self.icons, look).map(Message::Launcher)
@@ -688,6 +709,8 @@ impl App {
     pub fn title(&self, id: window::Id) -> String {
         if self.settings_window == Some(id) {
             format!("{DISPLAY_NAME} settings")
+        } else if let Some(widget) = self.widget_title(id) {
+            format!("{DISPLAY_NAME} {widget}")
         } else {
             DISPLAY_NAME.to_owned()
         }

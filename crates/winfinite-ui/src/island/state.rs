@@ -34,6 +34,28 @@ pub enum Front {
     App,
 }
 
+/// Things on the screen that change by themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub clock: bool,
+    pub timer: bool,
+    /// How far the music is.
+    pub track: bool,
+    pub bars: bool,
+}
+
+impl Shown {
+    #[must_use]
+    pub fn and(self, other: Shown) -> Shown {
+        Shown {
+            clock: self.clock || other.clock,
+            timer: self.timer || other.timer,
+            track: self.track || other.track,
+            bars: self.bars || other.bars,
+        }
+    }
+}
+
 /// Decides what the island shows. Drawing and Windows are left to others.
 #[derive(Debug, Default)]
 pub struct Island {
@@ -59,6 +81,10 @@ impl Island {
 
     pub fn timer(&self) -> &Timer {
         &self.timer
+    }
+
+    pub fn front(&self) -> Front {
+        self.front
     }
 
     /// It belongs to the desktop, and leaves while a program is in front.
@@ -174,16 +200,32 @@ impl Island {
         has_ended
     }
 
+    /// What changes on the island. `has_bars` tells whether the pill shows them.
+    pub fn shown(&self, has_bars: bool) -> Shown {
+        if !self.is_visible() || self.face == Face::Search {
+            return Shown::default();
+        }
+        let has_music = self.face == Face::Panel(Activity::Music);
+        Shown {
+            clock: true,
+            timer: true,
+            track: has_music,
+            bars: has_music || self.face == Face::Pill && has_bars,
+        }
+    }
+
     /// When something changes by itself next. `minute` is when the clock shows a new time.
-    pub fn next_change(&self, now: Instant, minute: Instant) -> Option<Instant> {
+    pub fn next_change(&self, now: Instant, minute: Instant, shown: Shown) -> Option<Instant> {
         let mut times = vec![self.timer.ends(), self.alert.map(|since| since + ALERT)];
-        if self.is_visible() && self.face != Face::Search {
+        if shown.clock {
             times.push(Some(minute));
-            times.push(self.timer.ends().map(|ends| second_before(ends, now)));
             times.push(self.paused.map(|paused| paused + PAUSED));
-            if self.face == Face::Panel(Activity::Music) {
-                times.push(self.next_second_of_track(now));
-            }
+        }
+        if shown.timer {
+            times.push(self.timer.ends().map(|ends| second_before(ends, now)));
+        }
+        if shown.track {
+            times.push(self.next_second_of_track(now));
         }
         times.into_iter().flatten().filter(|time| *time > now).min()
     }
@@ -329,21 +371,50 @@ mod tests {
     fn it_only_wakes_when_something_changes() {
         let now = Instant::now();
         let minute = after(now, 40);
+        let next = |island: &Island, now| island.next_change(now, minute, island.shown(false));
         let mut island = Island::default();
-        assert_eq!(island.next_change(now, minute), Some(minute));
+        assert_eq!(next(&island, now), Some(minute));
         island.set_front(Front::App);
-        assert_eq!(island.next_change(now, minute), None);
+        assert_eq!(next(&island, now), None);
         island.set_timer(Timer::default().set_minutes(5).toggle(now));
-        assert_eq!(island.next_change(now, minute), Some(after(now, 300)));
+        assert_eq!(next(&island, now), Some(after(now, 300)));
         island.set_front(Front::Desktop);
-        assert_eq!(island.next_change(now, minute), Some(after(now, 1)));
+        assert_eq!(next(&island, now), Some(after(now, 1)));
         let within = now + Duration::from_millis(1400);
-        assert_eq!(island.next_change(within, minute), Some(after(now, 2)));
+        assert_eq!(next(&island, within), Some(after(now, 2)));
         island.set_timer(Timer::default());
         island.set_track(track("A", true, now), now);
-        assert_eq!(island.next_change(now, minute), Some(minute));
+        assert_eq!(next(&island, now), Some(minute));
         island.open(None, now);
-        let next = now + Duration::from_millis(750);
-        assert_eq!(island.next_change(now, minute), Some(next));
+        let second = now + Duration::from_millis(750);
+        assert_eq!(next(&island, now), Some(second));
+    }
+
+    #[test]
+    fn widgets_wake_it_for_what_they_show() {
+        let now = Instant::now();
+        let minute = after(now, 40);
+        let mut island = with_timer(5, now);
+        island.set_track(track("A", true, now), now);
+        island.set_front(Front::App);
+        let next = |shown| island.next_change(now, minute, shown);
+        let nothing = Shown::default();
+        assert_eq!(next(nothing), Some(after(now, 300)));
+        let clock = Shown {
+            clock: true,
+            ..nothing
+        };
+        assert_eq!(next(clock), Some(minute));
+        let timer = Shown {
+            timer: true,
+            ..nothing
+        };
+        assert_eq!(next(timer.and(clock)), Some(after(now, 1)));
+        let track = Shown {
+            track: true,
+            ..nothing
+        };
+        let second = now + Duration::from_millis(750);
+        assert_eq!(next(track.and(timer)), Some(second));
     }
 }

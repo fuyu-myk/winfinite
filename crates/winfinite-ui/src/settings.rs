@@ -1,3 +1,4 @@
+use crate::widget;
 use serde::{Deserialize, Serialize};
 use winfinite_core::DISPLAY_NAME;
 use winfinite_platform::hotkey::Hotkey;
@@ -23,6 +24,7 @@ pub struct Settings {
     /// What was last chosen here. The service keeps its own copy, which only administrators can
     /// change.
     pub service: ServiceChoice,
+    pub widgets: widget::Choices,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +116,7 @@ impl Default for Settings {
             paused_apps: Vec::new(),
             remember_opened: true,
             service: ServiceChoice::default(),
+            widgets: widget::Choices::new(),
         }
     }
 }
@@ -132,6 +135,7 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::store;
+    use crate::widget::{Choice, Kind};
 
     #[test]
     fn settings_survive_a_restart() {
@@ -142,6 +146,11 @@ mod tests {
             hotkey: "Ctrl+Space".parse().unwrap(),
             backend: Backend::Everything,
             paused_apps: vec!["Discord".to_owned()],
+            widgets: Kind::ALL
+                .into_iter()
+                .zip([None, Some((-1200, 40))].into_iter().cycle())
+                .map(|(kind, place)| (kind, Choice { is_on: true, place }))
+                .collect(),
             ..Settings::default()
         };
         store::save(&path, &changed).unwrap();

@@ -1,0 +1,63 @@
+//! Small windows on the desktop. Drawing and Windows are left to others.
+
+pub mod layout;
+pub mod month;
+
+use crate::island::Shown;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Clock,
+    Calendar,
+    Music,
+    Timer,
+    Battery,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [
+        Kind::Clock,
+        Kind::Calendar,
+        Kind::Music,
+        Kind::Timer,
+        Kind::Battery,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Clock => "Clock",
+            Kind::Calendar => "Calendar",
+            Kind::Music => "Music",
+            Kind::Timer => "Timer",
+            Kind::Battery => "Battery",
+        }
+    }
+
+    pub fn shown(self) -> Shown {
+        let is_music = self == Kind::Music;
+        Shown {
+            clock: matches!(self, Kind::Clock | Kind::Calendar),
+            timer: self == Kind::Timer,
+            track: is_music,
+            bars: is_music,
+        }
+    }
+}
+
+/// What the user chose for one widget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub is_on: bool,
+    /// The top left corner in pixels, counted from the main screen.
+    pub place: Option<(i32, i32)>,
+}
+
+pub type Choices = BTreeMap<Kind, Choice>;
+
+pub fn is_on(choices: &Choices, kind: Kind) -> bool {
+    choices.get(&kind).is_some_and(|choice| choice.is_on)
+}

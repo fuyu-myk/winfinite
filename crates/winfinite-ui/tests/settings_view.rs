@@ -14,6 +14,7 @@ use winfinite_ui::look::Look;
 use winfinite_ui::page::{Draft, Event, Page, Tab, TweakRow};
 use winfinite_ui::settings::Settings;
 use winfinite_ui::view::settings::{Sample, view};
+use winfinite_ui::widget::Kind;
 
 fn sample() -> Launcher {
     let usage = UsageHistory::default();
@@ -86,7 +87,13 @@ fn every_tab_draws_and_changes_need_a_second_click() {
             let path = Path::new(&folder).join(format!("settings {}", tab.label()));
             assert!(picture.matches_image(path).unwrap());
         }
-        if tab == Tab::Windows {
+        if tab == Tab::Desktop {
+            // On the second switch, whose label can't be searched for.
+            ui.point_at(iced::Point::new(40.0, 250.0));
+            ui.simulate(iced_test::simulator::click());
+            let seen: Vec<Event> = ui.into_messages().collect();
+            assert!(matches!(seen[..], [Event::Widget(Kind::Calendar, true)]));
+        } else if tab == Tab::Windows {
             assert!(ui.find("Make this change").is_err());
             ui.click("Show the change").unwrap();
             let seen: Vec<Event> = ui.into_messages().collect();

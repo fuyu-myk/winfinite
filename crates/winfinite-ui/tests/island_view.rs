@@ -13,6 +13,7 @@ use winfinite_ui::island::{Activity, Face, Island};
 use winfinite_ui::launcher::Launcher;
 use winfinite_ui::look::Look;
 use winfinite_ui::view::island::{Event, GAP, Pill, Scene, gone, shape, view, window};
+use winfinite_ui::view::panels::Facts;
 
 const BATTERY: Option<Battery> = Some(Battery {
     percent: 82,
@@ -99,12 +100,16 @@ impl Stage {
             look: &content,
             leaving: None,
             pill: &pill,
-            battery: BATTERY,
-            cover: None,
-            seek: None,
-            beat: 0.7,
-            now: self.now,
-            time: &self.time,
+            facts: Facts {
+                track: self.island.track(),
+                timer: self.island.timer(),
+                battery: BATTERY,
+                cover: None,
+                seek: None,
+                beat: 0.7,
+                now: self.now,
+                time: &self.time,
+            },
             launcher: &self.launcher,
             icons: &self.icons,
         };

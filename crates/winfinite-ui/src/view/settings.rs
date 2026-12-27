@@ -4,6 +4,7 @@ use crate::look::Look;
 use crate::page::{Event, Page, Tab, TweakRow};
 use crate::settings::{Backend, Settings};
 use crate::view::launcher;
+use crate::widget::{Kind, is_on};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
@@ -44,6 +45,7 @@ pub fn view<'a>(
     let content = match page.tab {
         Tab::General => general(page, settings, look),
         Tab::Look => look_tab(page, settings, look),
+        Tab::Desktop => desktop(settings, look),
         Tab::Files => files(page, settings, look),
         Tab::Windows => windows(page, look),
     };
@@ -149,17 +151,6 @@ fn general<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Elemen
         ]
         .spacing(GAP),
         row(paused).spacing(GAP / 2.0).wrap(),
-        heading("Island"),
-        switch(
-            "Show the island at the top of the desktop",
-            settings.island,
-            Event::Island
-        ),
-        small(
-            "It shows the time, music and timers, and the search opens from it. It leaves while a \
-             program is in front.",
-            look
-        ),
         heading("Startup"),
         switch(
             "Start when I sign in",
@@ -176,6 +167,37 @@ fn general<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Elemen
         action("Clear history", Event::ClearHistory, look),
         heading("Before uninstalling"),
         clean_up(page.is_cleaning_up, look),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn desktop<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
+    let widgets = Kind::ALL.into_iter().map(|kind| {
+        let is_on = is_on(&settings.widgets, kind);
+        switch(kind.label(), is_on, move |wanted| {
+            Event::Widget(kind, wanted)
+        })
+    });
+    column![
+        heading("Island"),
+        switch(
+            "Show the island at the top of the desktop",
+            settings.island,
+            Event::Island
+        ),
+        small(
+            "It shows the time, music and timers, and the search opens from it. It leaves while a \
+             program is in front.",
+            look
+        ),
+        heading("Widgets"),
+        small(
+            "They stay on the desktop, behind your programs. Drag them where you like, and \
+             right-click one to remove it.",
+            look
+        ),
+        column(widgets).spacing(GAP),
     ]
     .spacing(GAP)
     .into()

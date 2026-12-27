@@ -1,12 +1,15 @@
 //! The parts of the app that belong to the settings window.
 
 use super::island_window::IslandWindow;
-use super::windows::{open_window, with_handle};
+use super::live::Live;
+use super::windows::{open_main_window, with_handle};
 use super::{App, Message};
 use crate::island::Front;
 use crate::look::Look;
 use crate::page::{self, Page};
+use crate::settings::Settings;
 use crate::view::launcher as launcher_view;
+use crate::widget::{Kind, is_on};
 use crate::{cleanup, system};
 use iced::{Size, Task, window};
 use std::{io, thread};
@@ -104,10 +107,7 @@ impl App {
                 }
                 self.watch.watch(Some(self.theme_file()));
                 self.page.notice = self.page.notice.take().or(notice);
-                if self.settings.island != self.island.is_some() {
-                    return self.switch_island();
-                }
-                return self.refit();
+                return Task::batch([self.follow_choices(), self.refit()]);
             }
             Effect::Preview => {
                 self.apply_draft();
@@ -148,39 +148,65 @@ impl App {
 
     /// Follows a changed theme.
     pub(super) fn refit(&mut self) -> Task<Message> {
+        let dressed = self.dress_live();
         if self.island.is_some() {
-            self.dress_island()
+            return dressed;
+        }
+        Task::batch([dressed, self.fit()])
+    }
+
+    /// Follows a changed theme or screen on the desktop.
+    pub(super) fn dress_live(&mut self) -> Task<Message> {
+        if let Some(live) = &mut self.live {
+            live.dress(&self.look);
+        }
+        Task::batch([self.dress_widgets(), self.dress_island()])
+    }
+
+    /// Shows the island and the widgets that are switched on, and nothing else.
+    pub(super) fn follow_choices(&mut self) -> Task<Message> {
+        if needs_live(&self.settings) != self.live.is_some() {
+            self.switch_live();
+        }
+        let has_island = self.settings.island && self.live.is_some();
+        let switched = if has_island == self.island.is_some() {
+            Task::none()
         } else {
-            self.fit()
+            self.switch_island()
+        };
+        Task::batch([switched, self.update_widgets()])
+    }
+
+    fn switch_live(&mut self) {
+        self.live = None;
+        if needs_live(&self.settings) {
+            match Live::start(&self.look, &self.mailbox) {
+                Ok(mut live) => {
+                    if self.settings_window.is_some() {
+                        live.rules.set_front(Front::App);
+                    }
+                    self.live = Some(live);
+                }
+                Err(e) => self
+                    .page
+                    .complain(format!("Nothing can be shown on the desktop: {e}")),
+            }
+        }
+        if let Some(desktop) = &self.desktop {
+            desktop.follow_front(self.live.is_some());
         }
     }
 
     /// The launcher and the island need different windows.
     fn switch_island(&mut self) -> Task<Message> {
-        if self.settings.island {
-            match IslandWindow::start(&self.look, &self.mailbox) {
-                Ok(mut island) => {
-                    // The settings are in front now.
-                    island.rules.set_front(Front::App);
-                    self.island = Some(island);
-                }
-                Err(e) => {
-                    self.page
-                        .complain(format!("The island can't be shown: {e}"));
-                    return Task::none();
-                }
-            }
-        } else {
-            self.island = None;
-        }
-        if let Some(desktop) = &self.desktop {
-            desktop.follow_front(self.settings.island);
-        }
+        let live = self.live.as_ref().filter(|_| self.settings.island);
+        self.island = live.map(IslandWindow::new);
         self.is_visible = false;
         self.had_focus = false;
         let close = window::close(self.window);
         self.window_size = launcher_view::size(&self.launcher, &self.look);
-        let (window, opened) = open_window(self.island.as_ref(), self.window_size, &self.mailbox);
+        let (window, opened) =
+            open_main_window(self.island.as_ref(), self.window_size, &self.mailbox);
         self.window = window;
         let settings = self.settings_window;
         let in_front = settings.map_or_else(Task::none, |id| self.on_settings_in_front(id));
@@ -223,6 +249,11 @@ impl App {
             mailbox.send(Message::ServiceConfigured(choice, result));
         });
     }
+}
+
+/// Whether anything is shown that follows the time and what is going on.
+pub(super) fn needs_live(settings: &Settings) -> bool {
+    settings.island || Kind::ALL.iter().any(|kind| is_on(&settings.widgets, *kind))
 }
 
 fn pick(is_export: bool) -> Task<Message> {

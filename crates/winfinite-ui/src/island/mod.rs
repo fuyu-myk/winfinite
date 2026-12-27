@@ -6,4 +6,4 @@ pub mod reveal;
 mod state;
 pub mod timer;
 
-pub use state::{Activity, Face, Front, Island};
+pub use state::{Activity, Face, Front, Island, Shown};

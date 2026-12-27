@@ -1,6 +1,7 @@
 //! The state of the settings window. Anything that reaches outside it is returned as an [`Effect`].
 
 use crate::settings::{Backend, ServiceChoice, Settings};
+use crate::widget::Kind;
 use std::path::{Path, PathBuf};
 use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::tweaks::{Preview, TWEAKS, Tweak, TweakState};
@@ -11,17 +12,25 @@ pub enum Tab {
     #[default]
     General,
     Look,
+    Desktop,
     Files,
     Windows,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::General, Tab::Look, Tab::Files, Tab::Windows];
+    pub const ALL: [Tab; 5] = [
+        Tab::General,
+        Tab::Look,
+        Tab::Desktop,
+        Tab::Files,
+        Tab::Windows,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
             Tab::Look => "Look",
+            Tab::Desktop => "Desktop",
             Tab::Files => "Files",
             Tab::Windows => "Windows",
         }
@@ -50,6 +59,7 @@ pub enum Event {
     LightTheme(ThemeChoice),
     MatchWindows(bool),
     Island(bool),
+    Widget(Kind, bool),
     ThemeName(String),
     ThemeFont(String),
     Surface(Surface),
@@ -229,6 +239,9 @@ impl Page {
             }
             Event::StartWithWindows(wanted) => Effect::StartWithWindows(wanted),
             Event::Island(wanted) => changed(&mut settings.island, wanted),
+            Event::Widget(kind, wanted) => {
+                changed(&mut settings.widgets.entry(kind).or_default().is_on, wanted)
+            }
             Event::RememberOpened(wanted) => changed(&mut settings.remember_opened, wanted),
             Event::ClearHistory => Effect::ClearHistory,
             Event::Backend(backend) => changed(&mut settings.backend, backend),
@@ -392,6 +405,7 @@ fn list(library: &Library) -> Vec<ThemeChoice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widget::is_on;
 
     struct Fixture {
         _folder: tempfile::TempDir,
@@ -499,6 +513,23 @@ mod tests {
         assert_eq!(fixture.send(Event::ApplyService), Effect::None);
         assert!(fixture.has_error());
         assert_eq!(fixture.settings, Settings::default());
+    }
+
+    #[test]
+    fn widgets_keep_their_place_while_they_are_off() {
+        let mut fixture = Fixture::new();
+        assert_eq!(
+            fixture.send(Event::Widget(Kind::Clock, true)),
+            Effect::Changed
+        );
+        assert!(is_on(&fixture.settings.widgets, Kind::Clock));
+        assert!(!is_on(&fixture.settings.widgets, Kind::Music));
+        let clock = fixture.settings.widgets.get_mut(&Kind::Clock).unwrap();
+        clock.place = Some((-300, 40));
+        fixture.send(Event::Widget(Kind::Clock, false));
+        assert!(!is_on(&fixture.settings.widgets, Kind::Clock));
+        let clock = fixture.settings.widgets[&Kind::Clock];
+        assert_eq!(clock.place, Some((-300, 40)));
     }
 
     #[test]

@@ -1,35 +1,36 @@
-use super::island_window::{IslandWindow, announce};
+use super::island_window::IslandWindow;
 use super::{Mailbox, Message};
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Size, Task, window};
 use winfinite_platform::window::{Handle, remove_buttons};
 
 /// Opens the window for the launcher or the island. It stays hidden until it is needed.
-pub(super) fn open_window(
+pub(super) fn open_main_window(
     island: Option<&IslandWindow>,
     launcher: Size,
     mailbox: &Mailbox,
 ) -> (window::Id, Task<Message>) {
     let size = island.map_or(launcher, IslandWindow::size);
-    let (id, opened) = window::open(window_settings(size));
+    let (id, opened) = open_window(size, window::Level::AlwaysOnTop);
     let prepared = if island.is_some() {
-        announce(id, mailbox.clone())
+        announce(id, mailbox)
     } else {
         with_handle(id, |handle| {
             remove_buttons(handle);
         })
     };
-    (id, opened.discard().chain(prepared))
+    (id, opened.chain(prepared))
 }
 
-fn window_settings(size: Size) -> window::Settings {
-    window::Settings {
+/// Opens a hidden window without a frame.
+pub(super) fn open_window(size: Size, level: window::Level) -> (window::Id, Task<Message>) {
+    let (id, opened) = window::open(window::Settings {
         size,
         visible: false,
         resizable: false,
         decorations: false,
         transparent: true,
-        level: window::Level::AlwaysOnTop,
+        level,
         exit_on_close_request: false,
         #[cfg(windows)]
         platform_specific: window::settings::PlatformSpecific {
@@ -38,7 +39,14 @@ fn window_settings(size: Size) -> window::Settings {
             ..Default::default()
         },
         ..window::Settings::default()
-    }
+    });
+    (id, opened.discard())
+}
+
+/// Sends the native handle of a new window.
+pub(super) fn announce(id: window::Id, mailbox: &Mailbox) -> Task<Message> {
+    let mailbox = mailbox.clone();
+    with_handle(id, move |handle| mailbox.send(Message::Ready(id, handle)))
 }
 
 pub(super) fn with_handle(

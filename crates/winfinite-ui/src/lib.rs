@@ -17,3 +17,4 @@ pub mod store;
 mod system;
 pub mod view;
 mod watch;
+pub mod widget;
