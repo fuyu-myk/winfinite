@@ -228,6 +228,20 @@ Test-Desktop 'started after it'
 Stop-Process $ui
 $ui.WaitForExit()
 
+Write-Host '--- next to the island'
+$Kinds | ForEach-Object { "[widgets.$($_.ToLower())]"; 'is_on = true' } | Set-Content "$Folder\settings.toml"
+Start-WinFinite
+Check 'all widgets show again' (Wait-Until 20 { (Get-Shown).Count -eq 5 }) (Get-Shown)
+Start-Sleep 1
+Save-Picture 'next to the island'
+Check 'new widgets leave its place free' (-not ($Kinds | Where-Object {
+    $place = [Desk]::Place((Get-Widget $_))
+    $place.Left -lt $middle + 150 -and $place.Right -gt $middle - 150 -and $place.Top -lt $screen.Top + 44
+}))
+Check 'and cover nothing' ((Get-Seen).Count -eq 5) (Get-Seen)
+Stop-Process $ui
+$ui.WaitForExit()
+
 Write-Host '--- the last widget'
 'island = false', '[widgets.clock]', 'is_on = true' | Set-Content "$Folder\settings.toml"
 Start-WinFinite

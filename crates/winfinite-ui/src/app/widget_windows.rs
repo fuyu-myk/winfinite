@@ -5,6 +5,7 @@ use super::windows::{announce, open_window};
 use super::{App, Message};
 use crate::island::{Front, Shown};
 use crate::look::Look;
+use crate::view::island as island_view;
 use crate::view::panels::scale;
 use crate::view::widgets::{self as widgets_view, Event};
 use crate::widget::layout::{enlarge, first_free, keep_inside, snap};
@@ -172,7 +173,10 @@ impl App {
             pinned::move_to(handle, kept.x, kept.y);
             return;
         }
-        let others = self.widgets.others(id);
+        let mut others = self.widgets.others(id);
+        if self.settings.island {
+            others.push(island_place(room, &live.look));
+        }
         let free = first_free(frame, &others, room.frame, pixels(widgets_view::GAP, room));
         choice.place = Some(Place {
             x: free.x,
@@ -305,6 +309,17 @@ impl App {
 
     pub(super) fn widget_title(&self, id: window::Id) -> Option<&'static str> {
         self.widgets.find(id).map(|widget| widget.kind.label())
+    }
+}
+
+fn island_place(room: Room, look: &Look) -> Frame {
+    let size = island_view::reach(look);
+    let width = pixels(size.width, room);
+    Frame {
+        x: room.frame.x + (room.frame.width - width) / 2,
+        y: room.frame.y,
+        width,
+        height: pixels(size.height, room),
     }
 }
 

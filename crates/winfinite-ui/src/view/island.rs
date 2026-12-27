@@ -160,6 +160,11 @@ pub struct Scene<'a> {
 }
 
 /// Drawn back into the edge of the screen.
+/// What the pill covers at most, from the upper edge of the screen.
+pub fn reach(look: &Look) -> Size {
+    Size::new(320.0 * scale(look), GAP + PILL * scale(look))
+}
+
 pub fn gone(look: &Look) -> Shape {
     Shape::new(120.0 * scale(look), 0.0, 0.0)
 }
