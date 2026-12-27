@@ -5,6 +5,7 @@ pub mod chips;
 pub mod cleanup;
 pub mod field;
 pub mod icon_store;
+pub mod island;
 pub mod item;
 pub mod keys;
 pub mod launcher;

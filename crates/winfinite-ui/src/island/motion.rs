@@ -1,0 +1,165 @@
+use iced::Size;
+use std::time::{Duration, Instant};
+
+/// How fast the spring swings, in radians per second.
+const SPEED: f32 = 20.0;
+/// 1 stops without going past the target. Slightly less feels alive.
+const DAMPING: f32 = 0.82;
+const DURATION: Duration = Duration::from_millis(420);
+/// The spring goes past its target by less than this share of the way.
+const OVERSHOOT: f32 = 0.02;
+
+/// The outline of the island in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+}
+
+impl Shape {
+    fn mix(self, other: Shape, share: f32) -> Shape {
+        let mix = |from: f32, to: f32| from + (to - from) * share;
+        Shape {
+            width: mix(self.width, other.width).max(0.0),
+            height: mix(self.height, other.height).max(0.0),
+            radius: mix(self.radius, other.radius).max(0.0),
+        }
+    }
+}
+
+/// Changes one shape into another like a spring. A new target can be set at any time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    from: Shape,
+    to: Shape,
+    started: Option<Instant>,
+}
+
+impl Motion {
+    pub fn resting(shape: Shape) -> Motion {
+        Motion {
+            from: shape,
+            to: shape,
+            started: None,
+        }
+    }
+
+    pub fn target(&self) -> Shape {
+        self.to
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.started.is_some()
+    }
+
+    #[must_use]
+    pub fn towards(self, shape: Shape, now: Instant) -> Motion {
+        if shape == self.to {
+            return self;
+        }
+        Motion {
+            from: self.shape(now),
+            to: shape,
+            started: Some(now),
+        }
+    }
+
+    /// Comes to rest once the time is over.
+    #[must_use]
+    pub fn advance(self, now: Instant) -> Motion {
+        if self.progress(now) < 1.0 {
+            self
+        } else {
+            Motion::resting(self.to)
+        }
+    }
+
+    /// The share of the time that is over, from 0 to 1.
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.started.map_or(1.0, |started| {
+            let passed = now.saturating_duration_since(started);
+            (passed.as_secs_f32() / DURATION.as_secs_f32()).min(1.0)
+        })
+    }
+
+    pub fn shape(&self, now: Instant) -> Shape {
+        match self.started {
+            Some(started) if self.progress(now) < 1.0 => {
+                let passed = now.saturating_duration_since(started).as_secs_f32();
+                self.from.mix(self.to, spring(passed))
+            }
+            _ => self.to,
+        }
+    }
+
+    /// Everything the shape can cover until it rests.
+    pub fn bounds(&self) -> Size {
+        let widest = |from: f32, to: f32| from.max(to + (to - from).max(0.0) * OVERSHOOT);
+        Size::new(
+            widest(self.from.width, self.to.width).ceil(),
+            widest(self.from.height, self.to.height).ceil(),
+        )
+    }
+}
+
+fn spring(seconds: f32) -> f32 {
+    let swing = SPEED * (1.0 - DAMPING * DAMPING).sqrt();
+    let fade = (-DAMPING * SPEED * seconds).exp();
+    let angle = swing * seconds;
+    1.0 - fade * (angle.cos() + DAMPING * SPEED / swing * angle.sin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PILL: Shape = Shape {
+        width: 240.0,
+        height: 36.0,
+        radius: 18.0,
+    };
+    const PANEL: Shape = Shape {
+        width: 420.0,
+        height: 200.0,
+        radius: 28.0,
+    };
+
+    #[test]
+    fn it_starts_and_ends_at_the_exact_shapes() {
+        let now = Instant::now();
+        let motion = Motion::resting(PILL).towards(PANEL, now);
+        assert_eq!(motion.shape(now), PILL);
+        assert!(motion.is_moving());
+        let done = motion.advance(now + DURATION);
+        assert_eq!((done.shape(now), done.is_moving()), (PANEL, false));
+    }
+
+    #[test]
+    fn it_never_leaves_its_bounds_and_ends_without_a_jump() {
+        let now = Instant::now();
+        for (from, to) in [(PILL, PANEL), (PANEL, PILL)] {
+            let motion = Motion::resting(from).towards(to, now);
+            let bounds = motion.bounds();
+            for step in 0..=420 {
+                let shape = motion.shape(now + Duration::from_millis(step));
+                assert!(shape.width <= bounds.width && shape.height <= bounds.height);
+            }
+            let last = motion.shape(now + DURATION - Duration::from_millis(1));
+            assert!((last.width - to.width).abs() < 0.5, "{last:?}");
+            assert!((last.height - to.height).abs() < 0.5, "{last:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_target_continues_from_where_it_is() {
+        let now = Instant::now();
+        let halfway = now + Duration::from_millis(60);
+        let motion = Motion::resting(PILL).towards(PANEL, now);
+        let shape = motion.shape(halfway);
+        let back = motion.towards(PILL, halfway);
+        assert_eq!(back.shape(halfway), shape);
+        assert_eq!(back.target(), PILL);
+        assert_eq!(back.towards(PILL, now + DURATION), back);
+    }
+}

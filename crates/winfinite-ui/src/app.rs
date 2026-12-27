@@ -666,7 +666,7 @@ fn unix_now() -> i64 {
 }
 
 /// What the preview on the settings page shows.
-fn sample() -> Launcher {
+pub fn sample() -> Launcher {
     let backend = winfinite_core::mock::MockBackend::sample(SystemTime::now());
     let mut launcher = Launcher::new(backend.capabilities());
     let usage = UsageHistory::default();

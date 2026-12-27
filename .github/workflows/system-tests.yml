@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, smoothness, installer, everything]
 
 permissions:
   contents: read
@@ -109,6 +109,36 @@ jobs:
         if: always()
         with:
           name: pictures-${{ matrix.os }}-${{ matrix.renderer }}
+          path: pictures
+          retention-days: 7
+
+  smoothness:
+    if: inputs.job == 'all' || inputs.job == 'smoothness'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, renderer: software, scale: 1 }
+          - { os: windows-2025, renderer: software, scale: 2 }
+          - { os: windows-11-arm, renderer: software, scale: 1 }
+          - { os: windows-11-arm, renderer: software, scale: 2 }
+          - { os: windows-2025, renderer: gpu, scale: 2, options: --features winfinite-ui/gpu }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-${{ matrix.renderer }}
+      - run: cargo build --release --locked -p winfinite-ui --example smoothness ${{ matrix.options }}
+      - name: Open and close the island
+        shell: pwsh
+        run: tests/system/smoothness.ps1 -Scale ${{ matrix.scale }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: island-${{ matrix.os }}-${{ matrix.renderer }}-${{ matrix.scale }}
           path: pictures
           retention-days: 7
 

@@ -4,25 +4,40 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handle(pub isize);
 
-pub use system::{activate, apply_surface, place_under_cursor, remove_buttons, set_app_icon};
+/// A part of a window, measured from its top left corner in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub use system::{
+    activate, apply_surface, limit_to, place_at_top, place_under_cursor, remove_buttons,
+    set_app_icon, wait_for_screen,
+};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::Handle;
+    use super::{Area, Handle};
     use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use std::thread;
+    use std::time::Duration;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
         DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
-        DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, SetWindowRgn,
     };
     use windows::Win32::UI::Controls::MARGINS;
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
@@ -124,20 +139,13 @@ mod system {
     /// needed to fit on the screen when it grows to the tallest height.
     pub fn place_under_cursor(window: Handle, width: f32, tallest: f32) -> Option<()> {
         let mut cursor = POINT::default();
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let (mut dpi, mut ignored) = (0, 0);
-        // SAFETY: all outputs are writable and correctly sized.
-        unsafe {
+        // SAFETY: the output is writable.
+        let monitor = unsafe {
             GetCursorPos(&raw mut cursor).ok()?;
-            let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-            GetMonitorInfoW(monitor, &raw mut info).ok().ok()?;
-            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut ignored).ok()?;
-        }
-        let work = info.rcWork;
-        let pixels = |logical: f32| (logical * dpi as f32 / NORMAL_DPI) as i32;
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        };
+        let (work, scale) = work_area(monitor)?;
+        let pixels = |logical: f32| (logical * scale) as i32;
         let free = work.bottom - work.top;
         let from_top = ((free as f32 * FROM_TOP) as i32).min(free - pixels(tallest));
         let x = work.left + (work.right - work.left - pixels(width)) / 2;
@@ -145,6 +153,65 @@ mod system {
         let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the window handle came from the UI toolkit.
         unsafe { SetWindowPos(hwnd(window), None, x, y, 0, 0, flags) }.ok()
+    }
+
+    /// Puts a window of this logical size at the top of the main screen, in the middle.
+    pub fn place_at_top(window: Handle, width: f32, height: f32) -> Option<()> {
+        // SAFETY: takes no pointers.
+        let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+        let (work, scale) = work_area(monitor)?;
+        let pixels = |logical: f32| (logical * scale).round() as i32;
+        let x = work.left + (work.right - work.left - pixels(width)) / 2;
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        let (width, height) = (pixels(width), pixels(height));
+        // SAFETY: the window handle came from the UI toolkit.
+        unsafe { SetWindowPos(hwnd(window), None, x, work.top, width, height, flags) }.ok()
+    }
+
+    /// Shows only this part of the window. Clicks anywhere else reach what is behind it.
+    pub fn limit_to(window: Handle, area: Area) -> bool {
+        let window = hwnd(window);
+        // SAFETY: the window handle came from the UI toolkit. Windows owns the region once it
+        // accepted it, and it is deleted here otherwise.
+        unsafe {
+            let scale = GetDpiForWindow(window) as f32 / NORMAL_DPI;
+            let start = |logical: f32| (logical * scale).floor() as i32;
+            let end = |logical: f32| (logical * scale).ceil() as i32;
+            let region = CreateRectRgn(
+                start(area.x),
+                start(area.y),
+                end(area.x + area.width),
+                end(area.y + area.height),
+            );
+            let is_set = SetWindowRgn(window, Some(region), true) != 0;
+            if !is_set {
+                DeleteObject(region.into()).ok().ok();
+            }
+            is_set
+        }
+    }
+
+    /// Returns when the screen starts to show the next picture.
+    pub fn wait_for_screen() {
+        // SAFETY: takes no arguments.
+        if unsafe { DwmFlush() }.is_err() {
+            thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    /// The free area of a screen in pixels, and how much things are enlarged on it.
+    fn work_area(monitor: HMONITOR) -> Option<(RECT, f32)> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (mut dpi, mut ignored) = (0, 0);
+        // SAFETY: all outputs are writable and correctly sized.
+        unsafe {
+            GetMonitorInfoW(monitor, &raw mut info).ok().ok()?;
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut ignored).ok()?;
+        }
+        Some((info.rcWork, dpi as f32 / NORMAL_DPI))
     }
 
     /// Gives the window the keyboard. Windows allows this right after the hotkey was pressed.
@@ -170,7 +237,9 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::Handle;
+    use super::{Area, Handle};
+    use std::thread;
+    use std::time::Duration;
     use winfinite_theme::Surface;
 
     pub fn apply_surface(_: Handle, _: Surface, _: bool, _: f32) -> bool {
@@ -179,6 +248,18 @@ mod system {
 
     pub fn place_under_cursor(_: Handle, _: f32, _: f32) -> Option<()> {
         None
+    }
+
+    pub fn place_at_top(_: Handle, _: f32, _: f32) -> Option<()> {
+        None
+    }
+
+    pub fn limit_to(_: Handle, _: Area) -> bool {
+        false
+    }
+
+    pub fn wait_for_screen() {
+        thread::sleep(Duration::from_millis(16));
     }
 
     pub fn activate(_: Handle) -> bool {
