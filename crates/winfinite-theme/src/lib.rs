@@ -5,6 +5,7 @@ mod color;
 mod library;
 mod resolve;
 mod theme;
+mod wallpaper;
 
 pub use color::Color;
 pub use library::{Library, LibraryError, ThemeInfo};
@@ -13,3 +14,4 @@ pub use theme::{
     COLOR_SLOTS, ColorSlot, Colors, Layout, Motion, NUMBERS, Number, Shape, Surface, Text, Theme,
     ThemeError,
 };
+pub use wallpaper::accent_of;
