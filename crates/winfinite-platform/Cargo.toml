@@ -48,3 +48,6 @@ windows-registry.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Media", "Win32_System_WinRT"] }
