@@ -39,6 +39,9 @@ function Show-Notepad {
     [Desk]::Click([int](($place.Left + $place.Right) / 2), $place.Bottom - 60)
 }
 
+# Windows Server greets with a message about its paging file, which is a program in front.
+$greeting = [Desk]::FindWindow('#32770', 'System Properties')
+if ($greeting -ne [IntPtr]::Zero) { [Desk]::Close($greeting) }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep 1
 Click-Desktop
@@ -65,7 +68,7 @@ Show-Notepad
 Check 'leaves when a program is in front' (Wait-Until 3 { -not (Test-Shown) })
 Save-Picture 'notepad in front'
 [Desk]::ShowWindow($notepad.MainWindowHandle, 6) | Out-Null
-Check 'returns when the program is minimised' (Wait-Until 3 { Test-Shown })
+Check 'returns when the program is minimised' (Wait-Until 3 { Test-Shown }) ([Desk]::InFront())
 Show-Notepad
 Check 'leaves again' (Wait-Until 3 { -not (Test-Shown) })
 
@@ -82,7 +85,7 @@ Check 'is as wide as the launcher' ((Get-Width) -gt 700)
 Start-Sleep -Milliseconds 200
 [Desk]::Press(@($Escape))
 Check 'escape closes it' (Wait-Until 3 { -not (Test-Shown) })
-Check 'and gives the keyboard back' ([Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle)
+Check 'and gives the keyboard back' ([Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle) ([Desk]::InFront())
 [Desk]::ShowWindow($notepad.MainWindowHandle, 6) | Out-Null
 Wait-Until 3 { Test-Shown } | Out-Null
 Start-Sleep -Milliseconds 600
@@ -111,6 +114,7 @@ $narrow = Get-Width
 
 Write-Host '--- music'
 $player = Start-Process target\release\examples\player.exe -PassThru -RedirectStandardOutput player.txt -WindowStyle Hidden
+$desktop = [Desk]::GetForegroundWindow()
 Check 'the player starts' (Wait-Until 10 { (Get-Content player.txt -Raw -ErrorAction Ignore) -match 'ready' })
 Check 'music joins the timer' (Wait-Until 5 { (Get-Width) -gt $narrow + 60 }) (Get-Width)
 Start-Sleep 1
@@ -122,8 +126,10 @@ Start-Sleep -Milliseconds 600
 Save-Picture 'music'
 Click-Panel 210 178
 Check 'pausing reaches the player' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'pause' })
+Start-Sleep 1
+Save-Picture 'paused'
 Click-Panel 264 178
-Check 'so does the next piece' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'next' })
+Check 'so does the next piece' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'next' }) (Get-Content player.txt -Raw)
 Start-Sleep 1
 Save-Picture 'next piece'
 [Desk]::Press(@($Escape))
@@ -135,6 +141,7 @@ Check 'a right click opens a menu' (Wait-Until 3 { [Desk]::FindWindow('#32768', 
 Save-Picture 'menu'
 Send-Text '{DOWN}{ENTER}'
 Check 'which hides the music' (Wait-Until 3 { [Math]::Abs((Get-Width) - $narrow) -lt 12 }) (Get-Width)
+Check 'and gives the keyboard back' (Wait-Until 2 { [Desk]::GetForegroundWindow() -eq $desktop }) ([Desk]::InFront())
 Stop-Process $player
 
 Write-Host '--- the end of a timer'
@@ -154,7 +161,7 @@ Save-Picture 'time is up'
 Check 'without taking the keyboard' ([Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle)
 Check 'and leaves again' (Wait-Until 15 { -not (Test-Shown) })
 Stop-Process $notepad
-Check 'closing the program brings it back' (Wait-Until 3 { Test-Shown })
+Check 'closing the program brings it back' (Wait-Until 3 { Test-Shown }) ([Desk]::InFront())
 
 Write-Host '--- the switch in the settings'
 Start-Sleep -Milliseconds 600
@@ -165,14 +172,35 @@ Click-Panel 151 28
 Check 'the settings open' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero })
 Start-Sleep 1
 Check 'the island leaves for them' (Wait-Until 3 { -not (Test-Shown) })
-$settings = [Desk]::Place([Desk]::Find($ui.Id, 'WinFinite settings'))
-foreach ($y in 300, 310, 320, 330, 340, 350) {
-    [Desk]::Click($settings.Left + 48, $settings.Top + 31 + $y)
-    Start-Sleep -Milliseconds 400
-    if ((Get-Content "$Folder\settings.toml" -Raw) -match 'island = false') { break }
-}
+$settings = [Desk]::Find($ui.Id, 'WinFinite settings')
+[Desk]::UntilVisible($window, $true, @($Alt, $Space)) | Out-Null
+Start-Sleep -Milliseconds 600
+[Desk]::Press(@($Escape))
+Check 'the search opens above them and goes back to them' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $settings }) ([Desk]::InFront())
+function Test-Switch($Wanted) { (Get-Content "$Folder\settings.toml" -Raw) -match "island = $Wanted" }
+$place = [Desk]::Place($settings)
+$row = 300, 310, 320, 330, 340, 350 | Where-Object {
+    if (Test-Switch 'true') {
+        [Desk]::Click($place.Left + 48, $place.Top + 31 + $_)
+        Start-Sleep -Milliseconds 400
+        Test-Switch 'false'
+    }
+} | Select-Object -First 1
 Save-Picture 'settings'
-Check 'the switch turns it off' ((Get-Content "$Folder\settings.toml" -Raw) -match 'island = false')
+Check 'the switch turns it off' (Test-Switch 'false')
+[Desk]::Click($place.Left + 48, $place.Top + 31 + $row)
+Check 'and on again' (Wait-Until 3 { Test-Switch 'true' })
+Start-Sleep 1
+$window = [Desk]::Find($ui.Id, 'WinFinite')
+Check 'but not above the settings' (-not (Test-Shown))
+Save-Picture 'on again'
+[Desk]::ShowWindow($settings, 6) | Out-Null
+Check 'minimising them shows it' (Wait-Until 3 { Test-Shown }) ([Desk]::InFront())
+[Desk]::ShowWindow($settings, 9) | Out-Null
+Start-Sleep 1
+Check 'and restoring them hides it' (-not (Test-Shown))
+[Desk]::Click($place.Left + 48, $place.Top + 31 + $row)
+Check 'it can be turned off for good' (Wait-Until 3 { Test-Switch 'false' })
 Send-Text '%{F4}'
 Start-Sleep 1
 $window = [Desk]::Find($ui.Id, 'WinFinite')

@@ -10,6 +10,9 @@ public static class Desk {
     [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    public static void Close(IntPtr window) { PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
@@ -87,18 +90,29 @@ public static class Desk {
     }
     public static bool TakeHotkey() { return RegisterHotKey(IntPtr.Zero, 1, 1, 0x20); }
     public static bool FreeHotkey() { return UnregisterHotKey(IntPtr.Zero, 1); }
-    public static void Click(int x, int y) {
+    // Nobody can press a button in the same moment as the pointer arrives.
+    static void Tap(int x, int y, uint down, uint up) {
+        SetCursorPos(x + 2, y);
+        System.Threading.Thread.Sleep(30);
         SetCursorPos(x, y);
-        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(30);
+        mouse_event(down, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(30);
+        mouse_event(up, 0, 0, 0, UIntPtr.Zero);
     }
-    public static void RightClick(int x, int y) {
-        SetCursorPos(x, y);
-        mouse_event(8, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(16, 0, 0, 0, UIntPtr.Zero);
+    public static void Click(int x, int y) { Tap(x, y, 2, 4); }
+    public static void RightClick(int x, int y) { Tap(x, y, 8, 16); }
+    public static string InFront() {
+        var title = new StringBuilder(80);
+        var type = new StringBuilder(80);
+        IntPtr window = GetForegroundWindow();
+        GetWindowText(window, title, title.Capacity);
+        GetClassName(window, type, type.Capacity);
+        return "in front: " + type + " '" + title + "'";
     }
     public static void DragDown(int x, int y, int distance) {
         SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(50);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         for (int step = 0; step <= distance; step += 6) {
             System.Threading.Thread.Sleep(15);
