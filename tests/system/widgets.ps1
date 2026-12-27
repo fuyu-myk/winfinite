@@ -216,8 +216,12 @@ function Test-Desktop($Name) {
     Stop-Process $notepad
     Start-Sleep -Milliseconds 500
 }
+$before = [Desk]::Layout()
 [Desk]::SplitDesktop()
 Start-Sleep 1
+Write-Host "Explorer had $before"
+Write-Host "and now has  $([Desk]::Layout())"
+Check 'Explorer splits the desktop' ([Desk]::Layout() -ne $before)
 Test-Desktop 'started before it'
 Stop-Process $ui
 $ui.WaitForExit()

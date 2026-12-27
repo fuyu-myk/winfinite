@@ -140,6 +140,22 @@ public static class Desk {
         return cycles / CyclesPerMs;
     }
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint wait, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+    // Where Explorer keeps the icons and the picture.
+    public static string Layout() {
+        var text = "";
+        EnumWindows((window, data) => {
+            var type = new StringBuilder(64);
+            GetClassName(window, type, 64);
+            if ((type.ToString() == "WorkerW" || type.ToString() == "Progman") && IsWindowVisible(window)) {
+                bool icons = FindWindowEx(window, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero;
+                bool picture = FindWindowEx(window, IntPtr.Zero, "WorkerW", null) != IntPtr.Zero;
+                text += type + (icons ? " with icons" : "") + (picture ? " with a picture" : "") + "; ";
+            }
+            return true;
+        }, IntPtr.Zero);
+        return text;
+    }
     // Programs for moving wallpapers ask Explorer like this to put the icons into a window of their own.
     public static void SplitDesktop() {
         IntPtr result;
