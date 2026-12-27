@@ -1,11 +1,21 @@
 //! What is playing on this computer, in any program that tells Windows about it.
 
 use crate::icons::Icon;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// Reports are never exact. Anything longer means that someone jumped.
 #[cfg_attr(not(windows), allow(dead_code))]
 const JUMP: Duration = Duration::from_millis(1500);
+/// Programs often send many signals for one change.
+#[cfg_attr(not(windows), allow(dead_code))]
+const GATHER: Duration = Duration::from_millis(100);
+/// Radio stations can claim to be endless.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LONGEST: Duration = Duration::from_secs(100 * 60 * 60);
+/// Programs choose these texts, and web pages can choose them too.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LONGEST_TEXT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -51,20 +61,97 @@ pub enum MediaCommand {
     Seek(u16),
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Signal {
+    /// Another program plays now.
+    Session,
+    /// Another piece, or its cover arrived.
+    Piece,
+    /// It was paused, went on or jumped.
+    Progress,
+    Do(MediaCommand),
+    End,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct News {
+    session: bool,
+    piece: bool,
+}
+
+/// Waits for something new and for what follows shortly after. Commands run at once. Returns
+/// nothing at the end.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gather(signals: &Receiver<Signal>, run: impl Fn(MediaCommand)) -> Option<News> {
+    let mut news = News::default();
+    let mut until: Option<Instant> = None;
+    loop {
+        let signal = match until.map(|until| until.saturating_duration_since(Instant::now())) {
+            None => signals.recv().ok()?,
+            Some(Duration::ZERO) => return Some(news),
+            Some(left) => match signals.recv_timeout(left) {
+                Ok(signal) => signal,
+                Err(RecvTimeoutError::Timeout) => return Some(news),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            },
+        };
+        match signal {
+            Signal::End => return None,
+            Signal::Do(command) => {
+                run(command);
+                continue;
+            }
+            Signal::Session => news.session = true,
+            Signal::Piece => news.piece = true,
+            Signal::Progress => {}
+        }
+        until = until.or_else(|| Some(Instant::now() + GATHER));
+    }
+}
+
+/// Windows counts time in units of 100 ns.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn span(units: i64) -> Duration {
+    Duration::from_nanos(u64::try_from(units).unwrap_or(0).saturating_mul(100))
+}
+
+/// Zero means unknown.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn known_length(length: Duration) -> Duration {
+    if length > LONGEST {
+        Duration::ZERO
+    } else {
+        length
+    }
+}
+
+/// Keeps a text on one line and in its own order.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clean(text: &str) -> String {
+    let turns = |letter: char| matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.trim()
+        .chars()
+        .map(|letter| if letter.is_whitespace() { ' ' } else { letter })
+        .filter(|letter| !letter.is_control() && !turns(*letter))
+        .take(LONGEST_TEXT)
+        .collect()
+}
+
 pub use system::{Media, play_alarm};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{MediaCommand, Track};
+    use super::{MediaCommand, Signal, Track, clean, gather, known_length, span};
     use crate::com::Com;
     use crate::icons::Icon;
     use crate::picture;
     use std::io;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-    use windows::Foundation::TypedEventHandler;
+    use windows::Foundation::{AsyncOperationCompletedHandler, IAsyncOperation, TypedEventHandler};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -72,27 +159,17 @@ mod system {
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     };
     use windows::Storage::Streams::DataReader;
+    use windows::Win32::Foundation::ERROR_TIMEOUT;
     use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
-    use windows::core::{HSTRING, Result, w};
+    use windows::core::{Error, HSTRING, Interface, Result, RuntimeType, w};
 
     const COVER_SIDE: u32 = 192;
     const LARGEST_COVER: u64 = 8 << 20;
-    /// Programs choose these texts, and web pages can choose them too.
-    const LONGEST_TEXT: usize = 200;
-    /// Windows counts time in units of 100 ns since 1601.
+    /// A program that hangs can't answer, and others should still be followed.
+    const PATIENCE: Duration = Duration::from_secs(3);
+    /// Windows counts from the year 1601.
     const UNITS_PER_SECOND: u64 = 10_000_000;
     const SECONDS_TO_1970: u64 = 11_644_473_600;
-
-    enum Signal {
-        /// Another program plays now.
-        Session,
-        /// Another piece, or its cover arrived.
-        Piece,
-        /// It was paused, went on or jumped.
-        Progress,
-        Do(MediaCommand),
-        End,
-    }
 
     /// Follows what is playing until it is dropped.
     pub struct Media(Sender<Signal>);
@@ -168,7 +245,7 @@ mod system {
         report: &dyn Fn(Option<Track>),
     ) -> Result<()> {
         let _com = Com::start_for_events()?;
-        let manager = Manager::RequestAsync()?.join()?;
+        let manager = wait(Manager::RequestAsync())?;
         let changed = events.clone();
         let token = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
             changed.send(Signal::Session).ok();
@@ -181,22 +258,17 @@ mod system {
         let mut watched = current();
         let mut track = watched.as_ref().and_then(|watched| read(watched, None));
         report(track.clone());
-        while let Ok(signal) = signals.recv() {
-            let next = match (signal, &watched) {
-                (Signal::End, _) => break,
-                (Signal::Do(command), Some(watched)) => {
-                    // Programs may refuse, and then nothing changes.
-                    run(&watched.session, command, track.as_ref()).ok();
-                    continue;
-                }
-                (Signal::Session, _) => {
-                    watched = current();
-                    watched.as_ref().and_then(|watched| read(watched, None))
-                }
-                (Signal::Piece, Some(watched)) => read(watched, None),
-                (Signal::Progress, Some(watched)) => read(watched, track.as_ref()),
-                (_, None) => continue,
-            };
+        while let Some(news) = gather(signals, |command| {
+            if let Some(watched) = &watched {
+                // Programs may refuse, and then nothing changes.
+                run(&watched.session, command, track.as_ref()).ok();
+            }
+        }) {
+            if news.session {
+                watched = current();
+            }
+            let known = track.as_ref().filter(|_| !news.session && !news.piece);
+            let next = watched.as_ref().and_then(|watched| read(watched, known));
             let is_expected = match (&next, &track) {
                 (Some(next), Some(track)) => next.is_expected(track),
                 (next, track) => next.is_none() && track.is_none(),
@@ -223,21 +295,21 @@ mod system {
                 known.cover.clone(),
             )
         } else {
-            let piece = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-            let text = |text: Result<HSTRING>| shorten(&text.unwrap_or_default());
+            let piece = wait(session.TryGetMediaPropertiesAsync()).ok()?;
+            let text = |text: Result<HSTRING>| clean(&text.unwrap_or_default().to_string_lossy());
             (text(piece.Title()), text(piece.Artist()), cover(&piece))
         };
         if title.is_empty() {
             return None;
         }
         let timeline = session.GetTimelineProperties().ok()?;
-        let time = |units: i64| Duration::from_nanos(u64::try_from(units).unwrap_or(0) * 100);
-        let start = time(timeline.StartTime().ok()?.duration);
+        let start = span(timeline.StartTime().ok()?.duration);
         let is_playing = status == Status::Playing;
         // The position is only right at the time it was reported.
         let age = age(timeline.LastUpdatedTime().ok()?.universal_time).filter(|_| is_playing);
-        let length = time(timeline.EndTime().ok()?.duration).saturating_sub(start);
-        let position = time(timeline.Position().ok()?.duration).saturating_sub(start);
+        let length = span(timeline.EndTime().ok()?.duration).saturating_sub(start);
+        let length = known_length(length);
+        let position = span(timeline.Position().ok()?.duration).saturating_sub(start);
         Some(Track {
             title,
             artist,
@@ -257,25 +329,34 @@ mod system {
         SystemTime::now().duration_since(reported).ok()
     }
 
-    fn shorten(text: &HSTRING) -> String {
-        let text = text.to_string_lossy();
-        let shown = text.trim().chars().filter(|letter| !letter.is_control());
-        shown.take(LONGEST_TEXT).collect()
+    fn wait<T: RuntimeType + 'static>(operation: Result<IAsyncOperation<T>>) -> Result<T> {
+        let operation = operation?;
+        let (sender, done) = sync_channel(1);
+        operation.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
+            sender.try_send(()).ok();
+            Ok(())
+        }))?;
+        if done.recv_timeout(PATIENCE).is_err() {
+            operation.Cancel().ok();
+            return Err(Error::from_hresult(ERROR_TIMEOUT.to_hresult()));
+        }
+        operation.GetResults()
     }
 
     fn cover(piece: &Properties) -> Option<Icon> {
-        let stream = piece.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+        let stream = wait(piece.Thumbnail().ok()?.OpenReadAsync()).ok()?;
         let size = stream.Size().ok().filter(|size| *size <= LARGEST_COVER)?;
         let size = u32::try_from(size).ok()?;
         let reader = DataReader::CreateDataReader(&stream).ok()?;
-        let loaded = reader.LoadAsync(size).ok()?.join().ok()?;
+        let load = reader.LoadAsync(size).ok()?.cast::<IAsyncOperation<u32>>();
+        let loaded = wait(load).ok()?;
         let mut bytes = vec![0; loaded as usize];
         reader.ReadBytes(&mut bytes).ok()?;
         picture::from_bytes(&bytes, COVER_SIDE)
     }
 
     fn run(session: &Session, command: MediaCommand, track: Option<&Track>) -> Result<bool> {
-        match command {
+        wait(match command {
             MediaCommand::Toggle => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
@@ -286,8 +367,7 @@ mod system {
                 let units = i64::try_from(position.as_nanos() / 100).unwrap_or(0);
                 session.TryChangePlaybackPositionAsync(start.saturating_add(units))
             }
-        }?
-        .join()
+        })
     }
 
     /// Plays the alarm chosen in the sound settings of Windows.
@@ -326,6 +406,8 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn the_position_follows_the_time_while_it_plays() {
@@ -345,6 +427,52 @@ mod tests {
         assert_eq!(track.position(end), Duration::from_secs(100));
         track.is_playing = false;
         assert_eq!(track.position(later), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn many_signals_become_one_and_commands_run_at_once() {
+        let (sender, signals) = channel();
+        let commands = RefCell::new(Vec::new());
+        let gather = || gather(&signals, |command| commands.borrow_mut().push(command));
+        for _ in 0..50 {
+            sender.send(Signal::Piece).unwrap();
+            sender.send(Signal::Progress).unwrap();
+        }
+        sender.send(Signal::Do(MediaCommand::Next)).unwrap();
+        let piece = News {
+            session: false,
+            piece: true,
+        };
+        assert_eq!(gather(), Some(piece));
+        assert_eq!(*commands.borrow(), [MediaCommand::Next]);
+        sender.send(Signal::Progress).unwrap();
+        assert_eq!(gather(), Some(News::default()));
+        sender.send(Signal::Session).unwrap();
+        sender.send(Signal::End).unwrap();
+        assert_eq!(gather(), None);
+        drop(sender);
+        assert_eq!(super::gather(&signals, |_| ()), None);
+    }
+
+    #[test]
+    fn a_flood_of_signals_still_gets_an_answer() {
+        let (sender, signals) = channel();
+        let flood = std::thread::spawn(move || while sender.send(Signal::Piece).is_ok() {});
+        let started = Instant::now();
+        assert!(gather(&signals, |_| ()).is_some());
+        assert!(started.elapsed() < 20 * GATHER);
+        drop(signals);
+        flood.join().unwrap();
+    }
+
+    #[test]
+    fn times_and_texts_of_other_programs_are_limited() {
+        assert_eq!(span(15_000_000), Duration::from_millis(1500));
+        assert_eq!(span(-1), Duration::ZERO);
+        assert_eq!(known_length(span(i64::MAX)), Duration::ZERO);
+        assert_eq!(known_length(span(20_000_000)), Duration::from_secs(2));
+        assert_eq!(clean("  A\u{202e}B\u{2028}C\nD\u{7}\u{2067}  "), "AB C D");
+        assert_eq!(clean(&"é".repeat(500)).chars().count(), LONGEST_TEXT);
     }
 
     #[test]

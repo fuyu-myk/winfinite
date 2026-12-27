@@ -6,6 +6,15 @@ use std::path::Path;
 /// Nothing larger is worth showing on the island.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_BYTES: usize = 16 << 20;
+/// A small file can hold a picture that takes gigabytes to read.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_PIXELS_IN_MEMORY: u64 = 16 << 20;
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_PIXELS_IN_FILE: u64 = 64 << 20;
+/// Other programs choose these pictures, so only the most common codecs see them: JPEG, PNG and
+/// bitmaps.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FORMATS: [&[u8]; 3] = [b"\xff\xd8\xff", b"\x89PNG", b"BM"];
 
 /// Scales the picture down so that it fits into a square with this side.
 pub fn from_file(path: &Path, side: u32) -> Option<Icon> {
@@ -17,10 +26,12 @@ pub fn from_bytes(bytes: &[u8], side: u32) -> Option<Icon> {
 }
 
 /// The largest size with the same proportions that fits, never larger than the picture itself.
+/// Nothing for pictures with more than `most` pixels.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn fit(width: u32, height: u32, side: u32) -> Option<(u32, u32)> {
+fn fit(width: u32, height: u32, side: u32, most: u64) -> Option<(u32, u32)> {
     let longest = width.max(height);
-    if width == 0 || height == 0 || side == 0 {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > most || side == 0 {
         return None;
     }
     if longest <= side {
@@ -36,7 +47,7 @@ fn fit(width: u32, height: u32, side: u32) -> Option<(u32, u32)> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{Icon, MAX_BYTES, Path, fit};
+    use super::{FORMATS, Icon, MAX_BYTES, MAX_PIXELS_IN_FILE, MAX_PIXELS_IN_MEMORY, Path, fit};
     use crate::com::Com;
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::{
@@ -60,12 +71,15 @@ mod system {
                 WICDecodeMetadataCacheOnDemand,
             )
         };
-        scaled(&factory, &decoder.ok()?, side).ok().flatten()
+        scaled(&factory, &decoder.ok()?, side, MAX_PIXELS_IN_FILE)
+            .ok()
+            .flatten()
     }
 
     /// COM has to be ready on this thread.
     pub fn from_bytes(bytes: &[u8], side: u32) -> Option<Icon> {
-        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        let is_known = FORMATS.iter().any(|start| bytes.starts_with(start));
+        if !is_known || bytes.len() > MAX_BYTES {
             return None;
         }
         let factory = factory().ok()?;
@@ -79,7 +93,9 @@ mod system {
                 WICDecodeMetadataCacheOnDemand,
             )
         };
-        scaled(&factory, &decoder.ok()?, side).ok().flatten()
+        scaled(&factory, &decoder.ok()?, side, MAX_PIXELS_IN_MEMORY)
+            .ok()
+            .flatten()
     }
 
     fn factory() -> Result<IWICImagingFactory> {
@@ -91,13 +107,14 @@ mod system {
         factory: &IWICImagingFactory,
         decoder: &IWICBitmapDecoder,
         side: u32,
+        most: u64,
     ) -> Result<Option<Icon>> {
         // SAFETY: all outputs are writable, and the buffer has room for every row.
         unsafe {
             let frame = decoder.GetFrame(0)?;
             let (mut width, mut height) = (0, 0);
             frame.GetSize(&raw mut width, &raw mut height)?;
-            let Some((width, height)) = fit(width, height, side) else {
+            let Some((width, height)) = fit(width, height, side, most) else {
                 return Ok(None);
             };
             let small = factory.CreateBitmapScaler()?;
@@ -141,11 +158,19 @@ mod tests {
 
     #[test]
     fn pictures_keep_their_proportions() {
-        assert_eq!(fit(4000, 2000, 100), Some((100, 50)));
-        assert_eq!(fit(20, 10, 100), Some((20, 10)));
-        assert_eq!(fit(100_000, 1, 100), Some((100, 1)));
-        assert_eq!(fit(0, 10, 100), None);
-        assert_eq!(fit(u32::MAX, u32::MAX, 64), Some((64, 64)));
+        let fit = |width, height| fit(width, height, 100, u64::MAX);
+        assert_eq!(fit(4000, 2000), Some((100, 50)));
+        assert_eq!(fit(20, 10), Some((20, 10)));
+        assert_eq!(fit(100_000, 1), Some((100, 1)));
+        assert_eq!(fit(0, 10), None);
+        assert_eq!(fit(u32::MAX, u32::MAX), Some((100, 100)));
+    }
+
+    #[test]
+    fn huge_pictures_are_refused() {
+        assert_eq!(fit(4096, 4096, 64, MAX_PIXELS_IN_MEMORY), Some((64, 64)));
+        assert_eq!(fit(4097, 4096, 64, MAX_PIXELS_IN_MEMORY), None);
+        assert_eq!(fit(u32::MAX, u32::MAX, 64, MAX_PIXELS_IN_FILE), None);
     }
 
     #[cfg(windows)]

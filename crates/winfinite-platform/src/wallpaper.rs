@@ -12,10 +12,13 @@ mod system {
     use crate::picture;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
-    use std::path::Path;
+    use std::path::{Component, Path, Prefix};
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
+    use windows::core::HSTRING;
 
     const LONGEST_PATH: usize = 1024;
+    const DRIVE_REMOTE: u32 = 4;
 
     pub fn load(side: u32) -> Option<Icon> {
         let mut path = [0_u16; LONGEST_PATH];
@@ -31,8 +34,40 @@ mod system {
         .ok()?;
         let length = path.iter().position(|unit| *unit == 0)?;
         let path = OsString::from_wide(&path[..length]);
-        // Without a picture, the desktop has a plain colour.
-        (length > 0).then(|| picture::from_file(Path::new(&path), side))?
+        let path = Path::new(&path);
+        // Without a picture, the path is empty and the desktop has a plain colour.
+        is_on_this_computer(path).then(|| picture::from_file(path, side))?
+    }
+
+    /// Reading a picture from a server would mean signing in there.
+    fn is_on_this_computer(path: &Path) -> bool {
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let Prefix::Disk(letter) = prefix.kind() else {
+            return false;
+        };
+        let drive = HSTRING::from(format!(r"{}:\", char::from(letter)));
+        // SAFETY: the name is null-terminated.
+        unsafe { GetDriveTypeW(&drive) != DRIVE_REMOTE }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn pictures_on_servers_are_left_alone() {
+            assert!(is_on_this_computer(Path::new(r"C:\Windows\Web\a.jpg")));
+            for path in [
+                "",
+                r"\\server\share\a.jpg",
+                r"\\?\UNC\server\share\a.jpg",
+                "a.jpg",
+            ] {
+                assert!(!is_on_this_computer(Path::new(path)), "{path}");
+            }
+        }
     }
 }
 
