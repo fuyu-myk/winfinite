@@ -191,4 +191,21 @@ function Save-Picture($Name) {
     $picture.Dispose()
 }
 
+# Opens and closes the island at this place five times. Each turn takes 420 ms, which is 25 pictures
+# on a screen with 60 per second.
+function Measure-Turns($Process, $X, $Y) {
+    $Process.Refresh()
+    $before = $Process.TotalProcessorTime
+    foreach ($round in 1..5) {
+        [Desk]::Click($X, $Y)
+        Start-Sleep -Milliseconds 700
+        [Desk]::Press(@($Escape))
+        Start-Sleep -Milliseconds 700
+    }
+    $Process.Refresh()
+    $each = ($Process.TotalProcessorTime - $before).TotalMilliseconds / 250
+    Write-Host ('opening and closing: {0:N1} ms of processor time for each picture' -f $each)
+    Check 'opening and closing keeps up with the screen' ($each -gt 0 -and $each -lt 10) $each
+}
+
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }

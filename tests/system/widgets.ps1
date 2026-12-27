@@ -171,6 +171,7 @@ Check 'and shows on the desktop' (Wait-Until 3 { [Desk]::IsWindowVisible($island
 Check 'with all widgets' (Wait-Seen 5) (Get-Seen)
 Save-Picture 'island and widgets'
 Measure-Work 'the island with five widgets' 2
+Measure-Turns $ui $middle ($screen.Top + 26)
 
 Write-Host '--- after a restart'
 $before = $Kinds | ForEach-Object { $p = [Desk]::Place((Get-Widget $_)); "$($p.Left),$($p.Top)" }

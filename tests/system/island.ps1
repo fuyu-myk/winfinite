@@ -65,6 +65,7 @@ Write-Host "covers $($area.Left),$($area.Top) to $($area.Right),$($area.Bottom)"
 Check 'is small and in the middle' ((Get-Width) -lt 200 -and (Get-Height) -lt 60 -and [Math]::Abs(($area.Left + $area.Right) / 2 - $middle) -le 2)
 Save-Picture 'clock'
 Measure-Work 'the clock' 1
+Measure-Turns $ui $middle $pill
 
 Write-Host '--- programs in front'
 $notepad = Start-Process notepad -PassThru
