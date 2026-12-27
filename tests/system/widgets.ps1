@@ -82,8 +82,9 @@ Check 'Win+D from the desktop shows them' (Wait-Seen 5) "$(Get-Seen), $([Desk]::
 Show-Desktop
 Write-Host "after the second Win+D, $([Desk]::InFront())"
 Check 'and puts them behind it again' (Wait-Until 2 { -not ($Kinds | Where-Object { -not [Desk]::IsBehind((Get-Widget $_), $notepad.MainWindowHandle) }) })
-Show-Desktop
 [Desk]::MoveWindow($notepad.MainWindowHandle, $screen.Left, $screen.Top, $screen.Width, $screen.Height, $true) | Out-Null
+Start-Sleep -Milliseconds 300
+Show-Desktop
 [Desk]::SetCursorPos($places[0].Left + 86, $places[0].Top + 60) | Out-Null
 Start-Sleep -Milliseconds 300
 Show-Desktop

@@ -4,7 +4,7 @@ mod settings_window;
 mod widget_windows;
 mod windows;
 
-use self::island_window::IslandWindow;
+use self::island_window::{Drag, IslandWindow};
 use self::live::Live;
 use self::settings_window::needs_live;
 use self::widget_windows::Widgets;
@@ -65,7 +65,7 @@ pub enum Message {
     /// The island or a widget asked to be woken up now.
     Paced,
     /// The mouse moved to this height while it holds something, or let it go.
-    Dragged(window::Id, Option<f32>),
+    Dragged(window::Id, Drag),
     Escape(window::Id),
     Track(Option<Track>),
     Accent(Option<winfinite_theme::Color>),
@@ -280,8 +280,8 @@ impl App {
             Message::Ready(id, handle) if id == self.window => self.island_ready(handle),
             Message::Ready(id, handle) => self.widget_ready(id, handle),
             Message::Paced => self.on_pace(),
-            Message::Dragged(id, y) if id == self.window => self.on_drag(y),
-            Message::Dragged(id, y) => self.drag_widget(id, y.is_some()),
+            Message::Dragged(id, drag) if id == self.window => self.on_drag(drag),
+            Message::Dragged(id, drag) => self.drag_widget(id, matches!(drag, Drag::At(_))),
             Message::Escape(id) if id == self.window => self.leave(),
             Message::Escape(_) => Task::none(),
             Message::Track(track) => self.on_track(track),

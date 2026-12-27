@@ -18,6 +18,14 @@ use winfinite_platform::pinned;
 use winfinite_platform::power;
 use winfinite_platform::window::{self as native, Area, Handle, Screen};
 
+/// What a mouse or a finger that holds something does, counted from the upper edge of the window.
+#[derive(Debug, Clone, Copy)]
+pub enum Drag {
+    At(f32),
+    /// The mouse doesn't tell where.
+    LetGo(Option<f32>),
+}
+
 pub(super) struct IslandWindow {
     handle: Option<Handle>,
     size: Size,
@@ -395,19 +403,22 @@ impl App {
         self.settle()
     }
 
-    /// Pulling the pill down opens the search. Without a position, it was let go.
-    pub(super) fn on_drag(&mut self, y: Option<f32>) -> Task<Message> {
+    /// Pulling the pill down opens the search.
+    pub(super) fn on_drag(&mut self, drag: Drag) -> Task<Message> {
         let Some(island) = self.island.as_ref().filter(|island| island.is_pressed) else {
             return Task::none();
         };
-        // On a busy machine, the whole movement can arrive at once.
-        let reached = y.or_else(|| island.pointer());
+        let reached = match drag {
+            Drag::At(y) | Drag::LetGo(Some(y)) => Some(y),
+            // On a busy machine, the whole movement can arrive at once.
+            Drag::LetGo(None) => island.pointer(),
+        };
         if reached.is_some_and(|y| y > GAP + island.motion.target().height) {
             return self.show();
         }
-        match y {
-            Some(_) => Task::none(),
-            None => self.on_island(Event::Released),
+        match drag {
+            Drag::At(_) => Task::none(),
+            Drag::LetGo(_) => self.on_island(Event::Released),
         }
     }
 
@@ -453,20 +464,21 @@ impl App {
 }
 
 fn let_go(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
-    match event {
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-        | iced::Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-            Some(Message::Dragged(window, None))
-        }
-        _ => None,
-    }
+    let y = match event {
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => None,
+        iced::Event::Touch(
+            touch::Event::FingerLifted { position, .. } | touch::Event::FingerLost { position, .. },
+        ) => Some(position.y),
+        _ => return None,
+    };
+    Some(Message::Dragged(window, Drag::LetGo(y)))
 }
 
 fn drag(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Mouse(mouse::Event::CursorMoved { position })
         | iced::Event::Touch(touch::Event::FingerMoved { position, .. }) => {
-            Some(Message::Dragged(window, Some(position.y)))
+            Some(Message::Dragged(window, Drag::At(position.y)))
         }
         _ => None,
     }

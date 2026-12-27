@@ -45,6 +45,33 @@ fn along(widget: (i32, i32), old: (i32, i32), new: (i32, i32), factor: f64) -> i
     (new.0 + start).round() as i32
 }
 
+/// A widget on the screen that it belongs to now.
+#[derive(Debug, Clone, Copy)]
+pub struct Carried {
+    pub frame: Frame,
+    pub room: Frame,
+    pub gap: i32,
+    /// The screen or its scale isn't the one that the place was chosen on.
+    pub is_changed: bool,
+}
+
+/// There may be less room than before. Then widgets that would cover earlier ones move to a free
+/// place, which isn't where `island` is. Whatever was arranged on this screen stays as it is.
+pub fn untangle(widgets: impl Iterator<Item = Carried>, island: Option<Frame>) -> Vec<Frame> {
+    widgets.fold(Vec::new(), |mut placed, widget| {
+        let Carried { frame, room, .. } = widget;
+        let is_covering = placed.iter().any(|other| are_near(frame, *other, 0));
+        let place = if widget.is_changed && is_covering {
+            let others: Vec<Frame> = placed.iter().copied().chain(island).collect();
+            first_free(frame, &others, room, widget.gap)
+        } else {
+            frame
+        };
+        placed.push(place);
+        placed
+    })
+}
+
 /// The first free place, from the top right corner down and then to the left.
 pub fn first_free(widget: Frame, others: &[Frame], room: Frame, gap: i32) -> Frame {
     let at = |x, y| Frame { x, y, ..widget };
@@ -181,6 +208,26 @@ mod tests {
         let widget = frame(3652, 16, 172, 172);
         let moved = carry_over(widget, second, monitor, 1.0);
         assert_eq!((moved.x, moved.y), (1732, 16));
+    }
+
+    #[test]
+    fn widgets_dont_cover_each_other_on_a_smaller_screen() {
+        let old = frame(0, 0, 1920, 1032);
+        let new = frame(0, 0, 2880, 1704);
+        let untangled = |is_changed| {
+            let widgets = [16, 204, 392, 580].map(|y| Carried {
+                frame: carry_over(frame(1732, y, 344, 344), old, new, 2.0),
+                room: new,
+                gap: 32,
+                is_changed,
+            });
+            untangle(widgets.into_iter(), None)
+        };
+        let rows: Vec<i32> = untangled(true).iter().map(|place| place.y).collect();
+        assert_eq!(rows, [32, 408, 784, 1160]);
+        // Someone wanted it like this.
+        let rows: Vec<i32> = untangled(false).iter().map(|place| place.y).collect();
+        assert!(rows[3] < 1128);
     }
 
     #[test]

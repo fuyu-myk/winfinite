@@ -91,7 +91,8 @@ If the desktop has the keyboard already, Windows 11 24H2 reports no change of fo
 the order of Explorer's windows changes, so that is watched too.
 
 A place is saved with the free area of its screen and the scale. After either changes, a widget keeps
-its distance to the nearer edges, so an arrangement stays together.
+its distance to the nearer edges. If it would cover another one there, it moves to a free place until
+the old screen is back.
 
 Bars that move with the music rest while a program is in front.
 

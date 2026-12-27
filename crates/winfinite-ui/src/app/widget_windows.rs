@@ -8,16 +8,19 @@ use crate::look::Look;
 use crate::view::island as island_view;
 use crate::view::panels::scale;
 use crate::view::widgets::{self as widgets_view, Event};
-use crate::widget::layout::{carry_over, first_free, snap};
+use crate::widget::layout::{Carried, carry_over, first_free, snap, untangle};
 use crate::widget::{Kind, Place, is_on};
 use iced::{Element, Size, Task, window};
 use jiff::civil::Weekday;
+use std::time::{Duration, Instant};
 use winfinite_platform::desktop::Subject;
 use winfinite_platform::pinned::{self, Frame, Room};
 use winfinite_platform::window::{self as native, Handle};
 
 /// How close a widget has to be to line up with others, in logical pixels.
 const REACH: f32 = 10.0;
+/// How long the end of a drag can take to arrive.
+const LONGEST_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Widgets {
@@ -38,14 +41,28 @@ struct Hold {
     /// Where the mouse holds the widget, counted from its corner.
     at: (i32, i32),
     is_moved: bool,
+    /// When the button was still down.
+    seen: Instant,
+}
+
+impl Hold {
+    /// Nobody holds it, but the end was never reported. The lock screen keeps that to itself.
+    fn is_lost(&self) -> bool {
+        !pinned::is_button_down() && self.seen.elapsed() > LONGEST_DELAY
+    }
 }
 
 impl WidgetWindow {
     /// Moves to the mouse, and returns the new place with its screen.
     fn follow(&mut self, others: &[Frame]) -> Option<(Frame, Room)> {
         let (hold, handle) = (self.held.as_mut()?, self.handle?);
+        let frame = pinned::frame(handle)?;
+        if hold.is_lost() {
+            return Some((frame, pinned::room_near(frame.x, frame.y)?));
+        }
+        hold.seen = Instant::now();
         let (x, y) = pinned::cursor()?;
-        let (frame, room) = (pinned::frame(handle)?, pinned::room_near(x, y)?);
+        let room = pinned::room_near(x, y)?;
         let moved = Frame {
             // It is smaller on some screens.
             x: x - hold.at.0.min(frame.width),
@@ -168,42 +185,45 @@ impl App {
 
     /// Puts a widget where it was left, or finds a place for a new one.
     fn place_widget(&mut self, id: window::Id) {
-        let Some((kind, size, handle)) = self
+        let Some((kind, handle)) = self
             .widgets
             .find(id)
             .filter(|widget| widget.held.is_none() || !pinned::is_button_down())
-            .and_then(|widget| Some((widget.kind, widget.size, widget.handle?)))
+            .and_then(|widget| Some((widget.kind, widget.handle?)))
         else {
             return;
         };
-        let choice = self.settings.widgets.entry(kind).or_default();
-        // The main screen starts at zero.
-        let (x, y) = choice.place.map_or((0, 0), |place| (place.x, place.y));
-        let Some((live, room)) = self.live.as_ref().zip(pinned::room_near(x, y)) else {
-            return;
-        };
-        // Windows may not have changed the size for this screen yet.
-        let frame = Frame {
-            x,
-            y,
-            width: pixels(size.width, room),
-            height: pixels(size.height, room),
-        };
-        let scale = percent(room, &live.look);
-        if let Some(place) = choice.place {
-            let factor = place.factor_to(scale);
-            let kept = carry_over(frame, place.screen(), room.frame, factor);
+        if let Some(kept) = self.kept_place(kind) {
             pinned::move_to(handle, kept.x, kept.y);
             return;
         }
+        let Some((live, room)) = self.live.as_ref().zip(main_room()) else {
+            return;
+        };
         let mut others = self.widgets.others(id);
         if self.settings.island {
             others.push(island_place(room, &live.look));
         }
-        let free = first_free(frame, &others, room.frame, pixels(widgets_view::GAP, room));
-        choice.place = Some(Place::new(free, room.frame, scale));
+        let widget = frame_of(kind, (0, 0), room, &live.look);
+        let free = first_free(widget, &others, room.frame, pixels(widgets_view::GAP, room));
+        let place = Place::new(free, room.frame, percent(room, &live.look));
+        self.settings.widgets.entry(kind).or_default().place = Some(place);
         pinned::move_to(handle, free.x, free.y);
         self.save_settings();
+    }
+
+    /// Where a widget that has a place goes on the screens of today.
+    fn kept_place(&self, kind: Kind) -> Option<Frame> {
+        let look = &self.live.as_ref()?.look;
+        let widgets = &self.settings.widgets;
+        let last = carry(kind, widgets.get(&kind)?.place?, look)?;
+        let earlier = widgets
+            .iter()
+            .filter(|(other, choice)| **other < kind && choice.is_on)
+            .filter_map(|(other, choice)| carry(*other, choice.place?, look));
+        let island = main_room().filter(|_| self.settings.island);
+        let island = island.map(|room| island_place(room, look));
+        untangle(earlier.chain([last]), island).pop()
     }
 
     pub(super) fn dress_widgets(&mut self) -> Task<Message> {
@@ -241,6 +261,7 @@ impl App {
                 widget.held = pinned::cursor().zip(corner).map(|((x, y), corner)| Hold {
                     at: (x - corner.x, y - corner.y),
                     is_moved: false,
+                    seen: Instant::now(),
                 });
             }
             Event::Released => return self.drag_widget(id, false),
@@ -261,8 +282,13 @@ impl App {
 
     /// Follows the mouse until the button is let go.
     pub(super) fn drag_widget(&mut self, id: window::Id, is_held: bool) -> Task<Message> {
-        // It was let go already, which is reported next. The lock screen keeps that to itself.
-        if is_held && !pinned::is_button_down() {
+        let hold = self
+            .widgets
+            .find(id)
+            .and_then(|widget| widget.held.as_ref());
+        let is_lost = hold.is_some_and(Hold::is_lost);
+        // It was let go already, which is reported next.
+        if is_held && !is_lost && !pinned::is_button_down() {
             return Task::none();
         }
         let others = self.widgets.others(id);
@@ -270,7 +296,7 @@ impl App {
             .widgets
             .find_mut(id)
             .and_then(|widget| widget.follow(&others));
-        let Some(widget) = self.widgets.find_mut(id).filter(|_| !is_held) else {
+        let Some(widget) = self.widgets.find_mut(id).filter(|_| !is_held || is_lost) else {
             return Task::none();
         };
         let is_moved = widget.held.take().is_some_and(|hold| hold.is_moved);
@@ -307,6 +333,35 @@ impl App {
     pub(super) fn widget_title(&self, id: window::Id) -> Option<&'static str> {
         self.widgets.find(id).map(|widget| widget.kind.label())
     }
+}
+
+fn main_room() -> Option<Room> {
+    // The main screen starts at zero.
+    pinned::room_near(0, 0)
+}
+
+/// Windows may not have changed the size of the window for this screen yet.
+fn frame_of(kind: Kind, (x, y): (i32, i32), room: Room, look: &Look) -> Frame {
+    let size = widgets_view::size(kind, look);
+    Frame {
+        x,
+        y,
+        width: pixels(size.width, room),
+        height: pixels(size.height, room),
+    }
+}
+
+fn carry(kind: Kind, place: Place, look: &Look) -> Option<Carried> {
+    let room = pinned::room_near(place.x, place.y)?;
+    let scale = percent(room, look);
+    let widget = frame_of(kind, (place.x, place.y), room, look);
+    let factor = place.factor_to(scale);
+    Some(Carried {
+        frame: carry_over(widget, place.screen(), room.frame, factor),
+        room: room.frame,
+        gap: pixels(widgets_view::GAP, room),
+        is_changed: place.scale != scale || place.screen() != room.frame,
+    })
 }
 
 fn island_place(room: Room, look: &Look) -> Frame {
