@@ -20,6 +20,7 @@
 | Drives | Fixed NTFS drives. Others are opt-in. |
 | Shared PCs | Permission filtering is always on |
 | Windows toggles | Opt-in, with preview and undo |
+| Island | On by default, with a switch in the settings. Visible on the desktop, hidden while a program is in front. |
 | Taskbar or status bar | Later goal. The theme lives in its own crate so it can be reused. |
 
 ## One pass over the file table
@@ -51,6 +52,29 @@ Measured hidden in the background on Windows Server 2025:
 The target is 60 MB. On these machines, which have no graphics card, the first opening after a start
 takes 30 to 75 ms with the software renderer. With the GPU renderer it takes 0.3 to 0.9 s, and once
 took more than 6 s. Later openings are equally fast.
+
+The island uses the software renderer too. Time between pictures while it moves, on GitHub's machines
+without a graphics card (median, and processor time for each picture):
+
+| Machine, scaling | Bars on the pill | Panel opening | Search with a full list |
+| --- | --- | --- | --- |
+| x64, 100 % | 15.8 ms, 0.5 ms | 15.8 ms, 0.4 ms | 15.8 ms, 9.0 ms |
+| x64, 200 % | 15.9 ms, 0.8 ms | 15.9 ms, 2.1 ms | 19.5 ms, 14.6 ms |
+| ARM, 100 % | 15.9 ms, 0.7 ms | 15.8 ms, 1.4 ms | 15.8 ms, 7.8 ms |
+| ARM, 200 % | 21.2 ms, 0.9 ms | 15.7 ms, 1.5 ms | 16.0 ms, 11.1 ms |
+
+Panels keep up with the screen. A full result list is too heavy to move at 200 %, so the pill grows
+into the empty search field and results appear at their full size. Real graphics cards and screens
+faster than 60 Hz haven't been measured.
+
+## The island's window
+
+One transparent window of a fixed size stays at the top of the screen, and the shape moves inside it.
+A window region keeps the rest open to clicks. Moving or resizing the window for every picture would
+depend on when Windows gets to it.
+
+Nothing is loaded into Explorer or other programs. Windows reports which window is in front, and the
+music comes from its media controls.
 
 ## Who sees which results
 

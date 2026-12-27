@@ -18,6 +18,20 @@ Press **Alt+Space**, type, press Enter.
 | Ctrl+, | Settings |
 | Esc | Clear, then close |
 
+## Island
+
+A small pill at the top of the desktop shows the time, the battery, the music that is playing and a timer. Its accent colour comes from your wallpaper. It leaves while a program is in front. Alt+Space still opens the search then, and a timer that ends shows for a moment.
+
+| Do this | To |
+|---|---|
+| Click the pill | Open the music or the timer |
+| Click elsewhere, or Esc | Close it |
+| Click the small circle beside it | Switch to the second activity |
+| Pull the pill down, or Alt+Space | Search |
+| Right-click the pill | Hide the music or the timer |
+
+Turn it off under Settings, General. The launcher then opens in a window of its own.
+
 ## Search
 
 ```
@@ -102,6 +116,8 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 ## Privacy
 
 WinFinite never connects to the internet. The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+
+The island reads the current song from Windows' own media controls and doesn't store it.
 
 ## Known limits
 
