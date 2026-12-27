@@ -205,7 +205,11 @@ Save-Picture 'on again'
 Check 'minimising them shows it' (Wait-Until 3 { Test-Shown }) ([Desk]::InFront())
 [Desk]::ShowWindow($settings, 9) | Out-Null
 Start-Sleep 1
-Check 'and restoring them hides it' (-not (Test-Shown))
+$front = [Desk]::InFront()
+# Windows may restore them behind the desktop. A click changes nothing if they are in front already.
+[Desk]::Click($place.Right - 60, $place.Top + 200)
+Check 'and going back to them hides it' (Wait-Until 3 { -not (Test-Shown) }) "after restoring, $front"
+Write-Host "after restoring, $front"
 [Desk]::Click($place.Left + 48, $place.Top + 31 + $row)
 Check 'it can be turned off for good' (Wait-Until 3 { Test-Switch 'false' })
 Send-Text '%{F4}'
