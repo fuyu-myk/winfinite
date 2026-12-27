@@ -186,7 +186,9 @@ Start-Sleep -Milliseconds 600
 Check 'the search opens above them and goes back to them' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $settings }) ([Desk]::InFront())
 function Test-Switch($Wanted) { (Get-Content "$Folder\settings.toml" -Raw) -match "island = $Wanted" }
 $place = [Desk]::Place($settings)
-$row = 300, 310, 320, 330, 340, 350 | Where-Object {
+[Desk]::Click($place.Left + 208, $place.Top + 69)
+Start-Sleep -Milliseconds 400
+$row = 90, 98, 106, 114, 122 | Where-Object {
     if (Test-Switch 'true') {
         [Desk]::Click($place.Left + 48, $place.Top + 31 + $_)
         Start-Sleep -Milliseconds 400

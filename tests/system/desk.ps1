@@ -110,6 +110,27 @@ public static class Desk {
         GetClassName(window, type, type.Capacity);
         return "in front: " + type + " '" + title + "'";
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint which);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint which);
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    // The window that someone sees there.
+    public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2); }
+    public static bool IsBehind(IntPtr window, IntPtr other) {
+        for (var next = GetWindow(other, 2); next != IntPtr.Zero; next = GetWindow(next, 2)) if (next == window) return true;
+        return false;
+    }
+    public static void Drag(int x, int y, int toX, int toY) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        for (int step = 1; step <= 30; step++) {
+            System.Threading.Thread.Sleep(15);
+            SetCursorPos(x + (toX - x) * step / 30, y + (toY - y) * step / 30);
+        }
+        System.Threading.Thread.Sleep(80);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
     public static void DragDown(int x, int y, int distance) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(50);

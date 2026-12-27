@@ -134,18 +134,24 @@ jobs:
           retention-days: 7
 
   widgets:
-    if: inputs.job == 'widgets'
+    if: inputs.job == 'all' || inputs.job == 'widgets'
     strategy:
       fail-fast: false
       matrix:
+        # Win+D works differently before Windows 11 24H2.
         system: [windows-2022, windows-2025]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Look at how windows stay on the desktop
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --bins --example player
+      - name: Use the widgets
         shell: pwsh
-        run: tests/system/spike.ps1
+        run: tests/system/widgets.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
