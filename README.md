@@ -30,7 +30,16 @@ A small pill at the top of the desktop shows the time, the battery, the music th
 | Pull the pill down, or Alt+Space | Search |
 | Right-click the pill | Hide the music or the timer |
 
-Turn it off under Settings, General. The launcher then opens in a window of its own.
+Turn it off under Settings, Desktop. The launcher then opens in a window of its own.
+
+## Widgets
+
+A clock, a calendar, music, a timer and the battery can stay on the desktop, behind your programs. Switch on the ones you want under Settings, Desktop. Win+D shows them.
+
+| Do this | To |
+|---|---|
+| Drag a widget | Move it. It lines up with the others and the edges of the screen |
+| Right-click it | Remove it, or open the settings |
 
 ## Search
 
@@ -80,7 +89,7 @@ Something doesn't work? `winfinite doctor` checks everything WinFinite needs.
 
 ## Quieter Windows
 
-The settings page can hide the search box on the taskbar, turn off web results in Windows search and hide Widgets. All of it is off until you choose it. Each switch shows the exact change first and can restore the previous value.
+The settings page can hide the search box on the taskbar, turn off web results in Windows search and hide Windows' own Widgets on the taskbar. All of it is off until you choose it. Each switch shows the exact change first and can restore the previous value.
 
 ## Speed
 
@@ -117,16 +126,17 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 
 WinFinite never connects to the internet. The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
 
-The island reads the current song from Windows' own media controls and doesn't store it.
+The island and the widgets read the current song from Windows' own media controls and don't store it.
 
 ## Known limits
 
 - Fixed NTFS drives only, unless you add others. Drives without a change journal are listed every 10 minutes, so changes on them appear late. That goes for FAT, exFAT and many second drives. ReFS drives (such as a Dev Drive) aren't supported.
 - A file with several hard links is listed under one of its names.
 - A USB drive that you add can't be ejected while the service runs.
-- Windows protects its Widgets setting on current versions of Windows 11, so WinFinite can't change it there.
-- The island takes no colour from a wallpaper on a server, because reading it would mean connecting there.
-- The island follows programs that report their music to Windows. Others don't show up.
+- Windows protects the setting for its own Widgets on current versions of Windows 11, so WinFinite can't change it there.
+- The island and the widgets take no colour from a wallpaper on a server, because reading it would mean connecting there.
+- Music comes from programs that report it to Windows. Others don't show up.
+- The calendar shows the month, not your appointments.
 - With Everything as the source, full-width and half-width forms match only partly.
 
 ## Everything

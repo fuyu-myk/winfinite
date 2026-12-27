@@ -21,6 +21,7 @@
 | Shared PCs | Permission filtering is always on |
 | Windows toggles | Opt-in, with preview and undo |
 | Island | On by default, with a switch in the settings. Visible on the desktop, hidden while a program is in front. |
+| Widgets | Off until switched on, each on its own. Clock, calendar, music, timer and battery. |
 | Taskbar or status bar | Later goal. The theme lives in its own crate so it can be reused. |
 
 ## One pass over the file table
@@ -75,6 +76,18 @@ depend on when Windows gets to it.
 
 Nothing is loaded into Explorer or other programs. Windows reports which window is in front, and the
 music comes from its media controls.
+
+## The widgets' windows
+
+Each widget is a small window of its own behind all programs. It never takes the keyboard.
+
+Win+D doesn't minimise them. It raises the desktop above them, which Windows calls `WorkerW` or, since
+Windows 11 24H2, `Progman`. An ordinary window can't pass it, but one that was topmost for a moment
+can. So the widgets do that when the desktop comes to the front above them, and return to the bottom
+when a program does. Making them children of the desktop window would also work, but then a hang in
+WinFinite could freeze Explorer.
+
+Bars that move with the music rest while a program is in front.
 
 ## Who sees which results
 
