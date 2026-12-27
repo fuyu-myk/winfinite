@@ -3,7 +3,8 @@
 use std::marker::PhantomData;
 use std::path::Path;
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::SHParseDisplayName;
@@ -14,8 +15,17 @@ pub struct Com(PhantomData<*const ()>);
 
 impl Com {
     pub fn start() -> Result<Com> {
+        Com::with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+    }
+
+    /// For threads that wait for events without handling window messages.
+    pub fn start_for_events() -> Result<Com> {
+        Com::with(COINIT_MULTITHREADED)
+    }
+
+    fn with(model: COINIT) -> Result<Com> {
         // SAFETY: balanced by `CoUninitialize` on the same thread, because `Com` can't be sent.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok()?;
+        unsafe { CoInitializeEx(None, model) }.ok()?;
         Ok(Com(PhantomData))
     }
 }

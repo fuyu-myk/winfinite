@@ -270,6 +270,10 @@ impl App {
                     .complain(format!("Choose another hotkey: {error}."));
                 task
             }
+            DesktopEvent::WallpaperChanged
+            | DesktopEvent::PowerChanged
+            | DesktopEvent::FrontChanged { .. }
+            | DesktopEvent::HideActivity => Task::none(),
             DesktopEvent::PreferencesChanged => {
                 let now = preferences::read();
                 if now == self.preferences {

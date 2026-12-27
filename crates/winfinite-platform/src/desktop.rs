@@ -12,6 +12,14 @@ pub enum DesktopEvent {
     HotkeyLost(HotkeyError),
     /// Colours, contrast, animation or text size changed.
     PreferencesChanged,
+    WallpaperChanged,
+    PowerChanged,
+    /// A program came to the front, or the desktop did. Only sent when asked for.
+    FrontChanged {
+        is_app: bool,
+    },
+    /// Chosen from the menu of an activity.
+    HideActivity,
 }
 
 /// Whether the hotkey should stay away while this program is in front.
@@ -35,6 +43,7 @@ pub use system::{Desktop, is_only_instance, quit_running_copy};
 #[allow(unsafe_code)]
 mod system {
     use super::{DesktopEvent, is_paused_in};
+    use crate::front::{is_app_in_front, program_of};
     use crate::hotkey::{Hotkey, HotkeyError, Key};
     use std::cell::{Cell, OnceCell, RefCell};
     use std::ffi::c_void;
@@ -43,13 +52,12 @@ mod system {
     use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
     use std::thread::{self, JoinHandle};
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HANDLE,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError,
         HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+        CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -61,16 +69,17 @@ mod system {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowW,
-        GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
-        HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
-        MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-        SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
+        GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED,
+        LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PBT_APMPOWERSTATUSCHANGE,
+        PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+        SPI_SETDESKWALLPAPER, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU,
-        WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
-        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST,
+        WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
-    use windows::core::{PCWSTR, PWSTR, w};
+    use windows::core::{PCWSTR, w};
     use winfinite_core::DISPLAY_NAME;
 
     const CLASS: PCWSTR = w!("WinFiniteDesktop");
@@ -87,6 +96,7 @@ mod system {
     const MENU_OPEN: usize = 1;
     const MENU_SETTINGS: usize = 2;
     const MENU_QUIT: usize = 3;
+    const MENU_HIDE: usize = 4;
 
     /// Tells a copy that is already running to show itself. Returns whether this is the first one.
     pub fn is_only_instance() -> bool {
@@ -130,6 +140,8 @@ mod system {
     enum Command {
         SetHotkey(Hotkey, SyncSender<Result<(), HotkeyError>>),
         PauseIn(Vec<String>),
+        FollowFront(bool),
+        AskToHide,
         Stop,
     }
 
@@ -181,6 +193,16 @@ mod system {
             self.send(Command::PauseIn(apps));
         }
 
+        /// Tells when a program or the desktop comes to the front, starting with how it is now.
+        pub fn follow_front(&self, is_wanted: bool) {
+            self.send(Command::FollowFront(is_wanted));
+        }
+
+        /// Shows the menu of an activity at the mouse pointer.
+        pub fn ask_to_hide(&self) {
+            self.send(Command::AskToHide);
+        }
+
         fn send(&self, command: Command) {
             if self.commands.send(command).is_ok() {
                 let window = HWND(self.window as *mut c_void);
@@ -217,7 +239,9 @@ mod system {
         /// Another program took the hotkey, which has been reported.
         is_lost: Cell<bool>,
         paused_apps: RefCell<Vec<String>>,
-        hook: Cell<Option<HWINEVENTHOOK>>,
+        follows_front: Cell<bool>,
+        is_app_in_front: Cell<Option<bool>>,
+        hooks: RefCell<Vec<HWINEVENTHOOK>>,
     }
 
     fn run_messages() {
@@ -271,14 +295,16 @@ mod system {
                 is_registered: Cell::new(false),
                 is_lost: Cell::new(false),
                 paused_apps: RefCell::default(),
-                hook: Cell::new(None),
+                follows_front: Cell::new(false),
+                is_app_in_front: Cell::new(None),
+                hooks: RefCell::default(),
             });
             state.add_tray_icon();
             STATE.with(|slot| slot.set(state)).ok();
             Ok(window)
         }
 
-        fn handle(&self, message: u32, lparam: LPARAM) -> bool {
+        fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
             match message {
                 WM_HOTKEY | WM_SHOW => (self.events)(DesktopEvent::Show),
                 WM_LEAVE => (self.events)(DesktopEvent::Quit),
@@ -288,13 +314,23 @@ mod system {
                     WM_RBUTTONUP | WM_CONTEXTMENU => self.show_menu(),
                     _ => {}
                 },
+                WM_POWERBROADCAST => {
+                    if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
+                        (self.events)(DesktopEvent::PowerChanged);
+                    }
+                    return false;
+                }
+                WM_SETTINGCHANGE if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize => {
+                    (self.events)(DesktopEvent::WallpaperChanged);
+                    return false;
+                }
                 WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
                     (self.events)(DesktopEvent::PreferencesChanged);
                     return false;
                 }
                 WM_DESTROY => {
                     self.unregister();
-                    self.set_hook(false);
+                    self.set_hooks(false);
                     self.remove_tray_icon();
                     // SAFETY: ends the message loop of this thread.
                     unsafe { PostQuitMessage(0) };
@@ -318,6 +354,17 @@ mod system {
                             self.is_lost.set(false);
                         }
                         self.follow_foreground();
+                    }
+                    Command::FollowFront(is_wanted) => {
+                        self.follows_front.set(is_wanted);
+                        self.is_app_in_front.set(None);
+                        self.follow_foreground();
+                    }
+                    Command::AskToHide => {
+                        let items = [(MENU_HIDE, w!("Hide this activity"))];
+                        if self.choose_from_menu(&items) == Some(MENU_HIDE) {
+                            (self.events)(DesktopEvent::HideActivity);
+                        }
                     }
                     Command::Stop => {
                         // SAFETY: the window belongs to this thread and is destroyed once.
@@ -372,13 +419,20 @@ mod system {
                 !apps.is_empty()
                     && foreground_program().is_some_and(|program| is_paused_in(&program, &apps))
             };
+            if self.follows_front.get()
+                && let Some(is_app) = is_app_in_front()
+                && self.is_app_in_front.replace(Some(is_app)) != Some(is_app)
+            {
+                (self.events)(DesktopEvent::FrontChanged { is_app });
+            }
             if is_paused {
                 self.unregister();
             } else {
                 self.reclaim();
             }
             // A lost hotkey may be free again once another window is in front.
-            self.set_hook(self.is_lost.get() || !self.paused_apps.borrow().is_empty());
+            let has_paused_apps = !self.paused_apps.borrow().is_empty();
+            self.set_hooks(self.is_lost.get() || self.follows_front.get() || has_paused_apps);
         }
 
         /// Reports a lost hotkey once, although it is tried again with every window change.
@@ -394,23 +448,24 @@ mod system {
 
         /// Watches which window is in front. This only receives notifications and doesn't load
         /// anything into other programs.
-        fn set_hook(&self, wanted: bool) {
-            match (wanted, self.hook.get()) {
-                (true, None) => {
-                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-                    let event = EVENT_SYSTEM_FOREGROUND;
+        fn set_hooks(&self, wanted: bool) {
+            // Minimising the last program doesn't always bring something else to the front.
+            const EVENTS: [u32; 2] = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART];
+            let mut hooks = self.hooks.borrow_mut();
+            if wanted && hooks.is_empty() {
+                let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                hooks.extend(EVENTS.into_iter().filter_map(|event| {
                     // SAFETY: the callback lives as long as the program and runs on this thread.
                     let hook = unsafe {
                         SetWinEventHook(event, event, None, Some(on_foreground), 0, 0, flags)
                     };
-                    self.hook.set((!hook.is_invalid()).then_some(hook));
-                }
-                (false, Some(hook)) => {
+                    (!hook.is_invalid()).then_some(hook)
+                }));
+            } else if !wanted {
+                for hook in hooks.drain(..) {
                     // SAFETY: installed by this thread and removed once.
                     unsafe { UnhookWinEvent(hook) }.ok().ok();
-                    self.hook.set(None);
                 }
-                _ => {}
             }
         }
 
@@ -447,7 +502,12 @@ mod system {
         }
 
         fn show_menu(&self) {
-            match self.choose_from_menu() {
+            let items = [
+                (MENU_OPEN, w!("Search")),
+                (MENU_SETTINGS, w!("Settings")),
+                (MENU_QUIT, w!("Quit")),
+            ];
+            match self.choose_from_menu(&items) {
                 Some(MENU_OPEN) => (self.events)(DesktopEvent::Show),
                 Some(MENU_SETTINGS) => (self.events)(DesktopEvent::OpenSettings),
                 Some(MENU_QUIT) => (self.events)(DesktopEvent::Quit),
@@ -455,17 +515,20 @@ mod system {
             }
         }
 
-        fn choose_from_menu(&self) -> Option<usize> {
+        /// Quitting is set apart from the rest.
+        fn choose_from_menu(&self, items: &[(usize, PCWSTR)]) -> Option<usize> {
             let mut cursor = POINT::default();
             let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
             // SAFETY: the menu is created, shown and destroyed here. The window has to be in
             // front, or the menu wouldn't close when the user clicks elsewhere.
             unsafe {
                 let menu = CreatePopupMenu().ok()?;
-                AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Search")).ok()?;
-                AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings")).ok()?;
-                AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
-                AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit")).ok()?;
+                for (id, label) in items {
+                    if *id == MENU_QUIT {
+                        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
+                    }
+                    AppendMenuW(menu, MF_STRING, *id, *label).ok()?;
+                }
                 GetCursorPos(&raw mut cursor).ok()?;
                 SetForegroundWindow(self.window).ok().ok();
                 let chosen =
@@ -483,7 +546,7 @@ mod system {
         lparam: LPARAM,
     ) -> LRESULT {
         let state = STATE.with(|slot| slot.get().cloned());
-        if state.is_some_and(|state| state.handle(message, lparam)) {
+        if state.is_some_and(|state| state.handle(message, wparam, lparam)) {
             return LRESULT(0);
         }
         // SAFETY: passes on exactly what Windows sent.
@@ -526,20 +589,8 @@ mod system {
     }
 
     fn foreground_program() -> Option<String> {
-        let mut process = 0;
-        let mut name = [0u16; 1024];
-        let mut len = name.len() as u32;
-        // SAFETY: the outputs are writable. The process is only opened to ask for its name.
-        unsafe {
-            GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut process));
-            let handle: HANDLE =
-                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
-            let text = PWSTR(name.as_mut_ptr());
-            let result = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, text, &raw mut len);
-            CloseHandle(handle).ok()?;
-            result.ok()?;
-        }
-        Some(String::from_utf16_lossy(&name[..len as usize]))
+        // SAFETY: takes no arguments.
+        program_of(unsafe { GetForegroundWindow() })
     }
 
     fn codes(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, u32) {
@@ -630,6 +681,10 @@ mod system {
         }
 
         pub fn pause_in(&self, _: Vec<String>) {}
+
+        pub fn follow_front(&self, _: bool) {}
+
+        pub fn ask_to_hide(&self) {}
     }
 
     pub fn is_only_instance() -> bool {
