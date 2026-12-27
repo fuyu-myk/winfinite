@@ -11,6 +11,27 @@ pub fn keep_inside(widget: Frame, room: Frame) -> Frame {
     }
 }
 
+/// Where a widget goes after everything was enlarged by this factor. It keeps its distance to the
+/// nearer edges of the screen, which grows as well. `widget` has the old place and the new size.
+pub fn enlarge(widget: Frame, room: Frame, factor: f64) -> Frame {
+    let along = |at: i32, size: i32, start: i32, length: i32| {
+        let (at, size) = (f64::from(at) - f64::from(start), f64::from(size));
+        let (old, length) = (size / factor, f64::from(length));
+        let new = if at + old / 2.0 > length / 2.0 {
+            length - (length - at - old) * factor - size
+        } else {
+            at * factor
+        };
+        (new + f64::from(start)).round() as i32
+    };
+    let place = Frame {
+        x: along(widget.x, widget.width, room.x, room.width),
+        y: along(widget.y, widget.height, room.y, room.height),
+        ..widget
+    };
+    keep_inside(place, room)
+}
+
 /// The first free place, from the top right corner down and then to the left.
 pub fn first_free(widget: Frame, others: &[Frame], room: Frame, gap: i32) -> Frame {
     let at = |x, y| Frame { x, y, ..widget };
@@ -103,6 +124,38 @@ mod tests {
         // Larger than the screen: the top left corner stays visible.
         let large = keep_inside(frame(50, 50, 2000, 900), ROOM);
         assert_eq!((large.x, large.y), (0, 0));
+    }
+
+    #[test]
+    fn a_larger_scale_keeps_the_arrangement() {
+        let room = frame(0, 0, 1920, 1040);
+        let column = [
+            (1732, 16, 172, 172),
+            (1544, 204, 360, 172),
+            (16, 852, 172, 172),
+        ];
+        let larger = column.map(|(x, y, width, height)| {
+            let grown = frame(x, y, width * 3 / 2, height * 3 / 2);
+            enlarge(grown, room, 1.5)
+        });
+        let expected = [
+            frame(1638, 24, 258, 258),
+            frame(1356, 306, 540, 258),
+            frame(24, 758, 258, 258),
+        ];
+        assert_eq!(larger, expected);
+        let back = larger.map(|place| {
+            let shrunk = Frame {
+                width: place.width * 2 / 3,
+                height: place.height * 2 / 3,
+                ..place
+            };
+            let place = enlarge(shrunk, room, 1.0 / 1.5);
+            (place.x, place.y, place.width, place.height)
+        });
+        assert_eq!(back, column);
+        let far = enlarge(frame(i32::MIN, i32::MAX, 172, 172), room, 10.0);
+        assert_eq!((far.x, far.y), (0, 868));
     }
 
     #[test]

@@ -116,7 +116,7 @@ fn every_widget_is_drawn_and_can_be_held_at_its_edge() {
         let mut stage = Stage::new(&environment);
         for kind in Kind::ALL {
             let seen = stage.show(name, kind, Point::new(5.0, 60.0));
-            assert_eq!(seen, [Event::Held], "{kind:?}");
+            assert_eq!(seen, [Event::Held, Event::Released], "{kind:?}");
         }
         stage.track = None;
         stage.battery = None;

@@ -23,15 +23,6 @@ function Click-Panel($X, $Y) { [Desk]::Click($middle - 210 + $X, $top + 8 + $Y);
 function Click-Desktop { [Desk]::Click($middle, $screen.Bottom - 60) }
 function Wait-Open { Wait-Until 3 { (Get-Height) -gt 200 } }
 function Wait-Closed { Wait-Until 3 { (Get-Height) -lt 60 } }
-function Measure-Work($Name, $Limit) {
-    $ui.Refresh()
-    $before = $ui.TotalProcessorTime
-    Start-Sleep 6
-    $ui.Refresh()
-    $share = ($ui.TotalProcessorTime - $before).TotalMilliseconds / 60
-    Write-Host ('{0}: {1:N1} % of one processor, private memory {2:N0} MB' -f $Name, $share, ($ui.PrivateMemorySize64 / 1MB))
-    Check "$Name costs less than $Limit %" ($share -lt $Limit) $share
-}
 function Show-Notepad {
     [Desk]::ShowWindow($notepad.MainWindowHandle, 9) | Out-Null
     Start-Sleep -Milliseconds 400
@@ -65,7 +56,7 @@ Write-Host "covers $($area.Left),$($area.Top) to $($area.Right),$($area.Bottom)"
 Check 'is small and in the middle' ((Get-Width) -lt 200 -and (Get-Height) -lt 60 -and [Math]::Abs(($area.Left + $area.Right) / 2 - $middle) -le 2)
 Save-Picture 'clock'
 Measure-Work 'the clock' 1
-Measure-Turns $ui $middle $pill
+Measure-Turns $middle $pill
 
 Write-Host '--- programs in front'
 $notepad = Start-Process notepad -PassThru

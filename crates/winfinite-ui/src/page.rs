@@ -405,7 +405,7 @@ fn list(library: &Library) -> Vec<ThemeChoice> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::is_on;
+    use crate::widget::{Place, is_on};
 
     struct Fixture {
         _folder: tempfile::TempDir,
@@ -525,11 +525,16 @@ mod tests {
         assert!(is_on(&fixture.settings.widgets, Kind::Clock));
         assert!(!is_on(&fixture.settings.widgets, Kind::Music));
         let clock = fixture.settings.widgets.get_mut(&Kind::Clock).unwrap();
-        clock.place = Some((-300, 40));
+        let place = Place {
+            x: -300,
+            y: 40,
+            scale: 100,
+        };
+        clock.place = Some(place);
         fixture.send(Event::Widget(Kind::Clock, false));
         assert!(!is_on(&fixture.settings.widgets, Kind::Clock));
         let clock = fixture.settings.widgets[&Kind::Clock];
-        assert_eq!(clock.place, Some((-300, 40)));
+        assert_eq!(clock.place, Some(place));
     }
 
     #[test]

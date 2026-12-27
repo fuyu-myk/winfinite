@@ -731,7 +731,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let events = window::events().map(|(id, event)| Message::Window(id, event));
         if self.is_visible && self.faded.is_some() {
-            return Subscription::batch([events, window::frames().map(Message::Frame)]);
+            let frames = window::frames().map(Message::Frame);
+            return Subscription::batch([events, frames, self.island_events()]);
         }
         Subscription::batch([events, self.island_events()])
     }

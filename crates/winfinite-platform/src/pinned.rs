@@ -25,7 +25,9 @@ pub struct Room {
     pub scale: f32,
 }
 
-pub use system::{cursor, frame, move_to, raise_above_desktop, room_near, send_back};
+pub use system::{
+    cursor, frame, is_button_down, move_to, raise_above_desktop, room_near, send_back,
+};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -35,6 +37,7 @@ mod system {
     use crate::window::{Handle, hwnd, work_area};
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GW_HWNDPREV, GetCursorPos, GetWindow, GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST,
         HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -66,6 +69,12 @@ mod system {
         Some((cursor.x, cursor.y))
     }
 
+    /// Whether the left mouse button was held at the time of the current message.
+    pub fn is_button_down() -> bool {
+        // SAFETY: takes no pointers.
+        unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+    }
+
     pub fn move_to(window: Handle, x: i32, y: i32) {
         put(hwnd(window), None, (x, y), SWP_NOSIZE | SWP_NOZORDER);
     }
@@ -85,12 +94,15 @@ mod system {
         }
     }
 
+    /// The order can change while it is walked, and then the walk may never end.
+    const MOST_WINDOWS: usize = 10_000;
     const STAY: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0);
 
     fn is_below_desktop(window: HWND) -> bool {
         // SAFETY: asks for handles only. A window that is gone in the meantime ends the walk.
         let above = |window: &HWND| unsafe { GetWindow(*window, GW_HWNDPREV) }.ok();
-        std::iter::successors(above(&window), above).any(|other| {
+        let mut windows = std::iter::successors(above(&window), above).take(MOST_WINDOWS);
+        windows.any(|other| {
             // SAFETY: a window that is gone isn't visible.
             unsafe { IsWindowVisible(other) }.as_bool() && is_desktop(&class_of(other))
         })
@@ -127,6 +139,10 @@ mod system {
 
     pub fn cursor() -> Option<(i32, i32)> {
         None
+    }
+
+    pub fn is_button_down() -> bool {
+        true
     }
 
     pub fn move_to(_: Handle, _: i32, _: i32) {}

@@ -20,7 +20,8 @@ public static class Desk {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
-    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool redraw);
     [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
     [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -116,6 +117,41 @@ public static class Desk {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     // The window that someone sees there.
     public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2); }
+    [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    [DllImport("kernel32.dll")] static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    static readonly double CyclesPerMs = Calibrate();
+    static double Calibrate() {
+        double most = 0;
+        for (int round = 0; round < 10; round++) {
+            ulong before, after;
+            QueryThreadCycleTime(GetCurrentThread(), out before);
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed.TotalMilliseconds < 20) { }
+            QueryThreadCycleTime(GetCurrentThread(), out after);
+            most = Math.Max(most, (after - before) / watch.Elapsed.TotalMilliseconds);
+        }
+        return most;
+    }
+    // Milliseconds of processor time. The usual counter misses work that is shorter than 16 ms.
+    public static double Work(IntPtr process) {
+        ulong cycles;
+        QueryProcessCycleTime(process, out cycles);
+        return cycles / CyclesPerMs;
+    }
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint wait, out IntPtr result);
+    // Programs for moving wallpapers ask Explorer like this to put the icons into a window of their own.
+    public static void SplitDesktop() {
+        IntPtr result;
+        SendMessageTimeout(FindWindow("Progman", null), 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out result);
+    }
+    // Pressed and let go before anyone can react.
+    public static void Tap(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(100);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
     public static bool IsBehind(IntPtr window, IntPtr other) {
         for (var next = GetWindow(other, 2); next != IntPtr.Zero; next = GetWindow(next, 2)) if (next == window) return true;
         return false;
@@ -191,21 +227,31 @@ function Save-Picture($Name) {
     $picture.Dispose()
 }
 
+function Measure-Work($Name, $Limit) {
+    $before = [Desk]::Work($ui.Handle)
+    Start-Sleep 6
+    $share = ([Desk]::Work($ui.Handle) - $before) / 60
+    $ui.Refresh()
+    Write-Host ('{0}: {1:N2} % of one processor, private memory {2:N0} MB' -f $Name, $share, ($ui.PrivateMemorySize64 / 1MB))
+    Check "$Name costs less than $Limit %" ($share -lt $Limit) $share
+}
+
 # Opens and closes the island at this place five times. Each turn takes 420 ms, which is 25 pictures
 # on a screen with 60 per second.
-function Measure-Turns($Process, $X, $Y) {
-    $Process.Refresh()
-    $before = $Process.TotalProcessorTime
+function Measure-Turns($X, $Y) {
+    $before = [Desk]::Work($ui.Handle)
+    $opened = 0
     foreach ($round in 1..5) {
         [Desk]::Click($X, $Y)
+        if (Wait-Until 1 { [Desk]::GetForegroundWindow() -eq [Desk]::Find($ui.Id, 'WinFinite') }) { $opened++ }
         Start-Sleep -Milliseconds 700
         [Desk]::Press(@($Escape))
         Start-Sleep -Milliseconds 700
     }
-    $Process.Refresh()
-    $each = ($Process.TotalProcessorTime - $before).TotalMilliseconds / 250
+    $each = ([Desk]::Work($ui.Handle) - $before) / 250
     Write-Host ('opening and closing: {0:N1} ms of processor time for each picture' -f $each)
-    Check 'opening and closing keeps up with the screen' ($each -gt 0 -and $each -lt 10) $each
+    Check 'the island opens every time' ($opened -eq 5) $opened
+    Check 'and keeps up with the screen' ($each -gt 0 -and $each -lt 10) $each
 }
 
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }

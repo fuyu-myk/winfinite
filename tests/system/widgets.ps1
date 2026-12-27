@@ -34,15 +34,6 @@ function Click-Widget($Kind, $X, $Y) {
 }
 function Show-Desktop { [Desk]::Press(@(0x5B, 0x44)); Start-Sleep -Milliseconds 900 }
 function Get-Settings { Get-Content "$Folder\settings.toml" -Raw }
-function Measure-Work($Name, $Limit) {
-    $ui.Refresh()
-    $before = $ui.TotalProcessorTime
-    Start-Sleep 6
-    $ui.Refresh()
-    $share = ($ui.TotalProcessorTime - $before).TotalMilliseconds / 60
-    Write-Host ('{0}: {1:N1} % of one processor, private memory {2:N0} MB' -f $Name, $share, ($ui.PrivateMemorySize64 / 1MB))
-    Check "$Name costs less than $Limit %" ($share -lt $Limit) $share
-}
 
 # Windows Server greets with dialogs about its paging file, which are programs in front.
 foreach ($round in 1..10) {
@@ -96,7 +87,6 @@ Show-Desktop
 Check 'and after another one' (Wait-Seen 5) "$(Get-Seen), $([Desk]::InFront())"
 
 Write-Host '--- buttons'
-Get-Service 'NPSMSvc*' -ErrorAction Ignore | ForEach-Object { Write-Host "$($_.Name) $($_.Status) $($_.StartType)" }
 $front = [Desk]::GetForegroundWindow()
 $player = Start-Process target\release\examples\player.exe -PassThru -RedirectStandardOutput player.txt -WindowStyle Hidden
 Check 'the player starts' (Wait-Until 10 { (Get-Content player.txt -Raw -ErrorAction Ignore) -match 'ready' })
@@ -106,10 +96,18 @@ Click-Widget 'Timer' 323 49
 Start-Sleep 2
 Save-Picture 'music and timer'
 Measure-Work 'music and a timer' 6
-Click-Widget 'Music' 180 139
-Check 'pausing reaches the player' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'pause' }) (Get-Content player.txt -Raw)
-Click-Widget 'Music' 234 139
-Check 'so does the next piece' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'next' }) (Get-Content player.txt -Raw)
+# Windows Server 2022 doesn't tell anyone what is playing.
+$asks = '[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media, ContentType = WindowsRuntime] | Out-Null; $asked = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync(); foreach ($i in 1..30) { if ($asked.Status -ne 0) { break }; Start-Sleep -Milliseconds 100 }; "$($asked.Status), $(@($asked.GetResults().GetSessions()).Count) sessions"'
+$known = powershell -NoProfile -Command $asks 2>&1 | Out-String
+Write-Host "Windows knows about the music: $($known.Trim())"
+if ($known -match 'Completed, [1-9]') {
+    Click-Widget 'Music' 180 139
+    Check 'pausing reaches the player' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'pause' }) (Get-Content player.txt -Raw)
+    Click-Widget 'Music' 234 139
+    Check 'so does the next piece' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'next' }) (Get-Content player.txt -Raw)
+} else {
+    Check 'only an old system knows nothing about music' ([Environment]::OSVersion.Version.Build -lt 22000) $known
+}
 Check 'without taking the keyboard' ([Desk]::GetForegroundWindow() -eq $front) ([Desk]::InFront())
 Stop-Process $player
 Start-Sleep 1
@@ -124,11 +122,18 @@ $to = [Desk]::Place($clock)
 Write-Host "from $($from.Left),$($from.Top) to $($to.Left),$($to.Top)"
 Save-Picture 'moved'
 Check 'the clock lines up with the corner' ($to.Left -eq $screen.Left + 16 -and $to.Bottom -eq $screen.Bottom - 16)
-Check 'its place is kept' ((Get-Settings) -match "place = \[\s*$($to.Left),\s*$($to.Top),?\s*\]") (Get-Settings)
+Check 'its place is kept' ((Get-Settings) -match "(?s)clock\.place\]\s*x = $($to.Left)\s*y = $($to.Top)\s*scale = 100") (Get-Settings)
 [Desk]::Drag($to.Left + 86, $to.Top + 12, $screen.Left - 200, $screen.Bottom + 300)
 Start-Sleep -Milliseconds 500
 $edge = [Desk]::Place($clock)
 Check 'it stays on the screen' ($edge.Left -eq $screen.Left -and $edge.Bottom -eq $screen.Bottom) "$($edge.Left),$($edge.Bottom)"
+
+foreach ($round in 1..5) {
+    [Desk]::Tap($edge.Left + 86, $edge.Top + 12)
+    foreach ($step in 1..8) { [Desk]::SetCursorPos($edge.Left + 86 + $step * 8, $edge.Top + 12 - $step * 8) | Out-Null; Start-Sleep -Milliseconds 20 }
+}
+$after = [Desk]::Place($clock)
+Check 'a short click does not take it along' ($after.Left -eq $edge.Left -and $after.Top -eq $edge.Top) "$($after.Left),$($after.Top)"
 
 Write-Host '--- removing'
 $place = [Desk]::Place((Get-Widget 'Battery'))
@@ -172,7 +177,7 @@ Check 'and shows on the desktop' (Wait-Until 3 { [Desk]::IsWindowVisible($island
 Check 'with all widgets' (Wait-Seen 5) (Get-Seen)
 Save-Picture 'island and widgets'
 Measure-Work 'the island with five widgets' 2
-Measure-Turns $ui $middle ($screen.Top + 26)
+Measure-Turns $middle ($screen.Top + 26)
 
 Write-Host '--- after a restart'
 $before = $Kinds | ForEach-Object { $p = [Desk]::Place((Get-Widget $_)); "$($p.Left),$($p.Top)" }
@@ -184,5 +189,54 @@ Start-Sleep 1
 $after = $Kinds | ForEach-Object { $p = [Desk]::Place((Get-Widget $_)); "$($p.Left),$($p.Top)" }
 Check 'where they were' ("$before" -eq "$after") "$before / $after"
 Check 'is still running' (-not $ui.HasExited)
+
+Write-Host '--- with a moving wallpaper'
+function Test-Desktop($Name) {
+    [Desk]::Click($middle, $screen.Bottom - 20)
+    Check "$Name, all show" (Wait-Seen 5) "$(Get-Seen), $([Desk]::InFront())"
+    $notepad = Start-Process notepad -PassThru
+    Wait-Until 15 { $notepad.Refresh(); $notepad.MainWindowHandle -ne [IntPtr]::Zero } | Out-Null
+    [Desk]::ShowWindow($notepad.MainWindowHandle, 9) | Out-Null
+    Start-Sleep -Milliseconds 700
+    $place = [Desk]::Place($notepad.MainWindowHandle)
+    $free = 200, ($screen.Right - 40) | Where-Object { $_ -lt $place.Left -or $_ -gt $place.Right } | Select-Object -First 1
+    [Desk]::Click($(if ($free) { $free } else { $middle }), $screen.Bottom - 20)
+    Start-Sleep -Milliseconds 700
+    Write-Host "beside notepad, $([Desk]::InFront())"
+    Check "$Name, they stay behind programs" (-not ($Kinds | Where-Object { -not [Desk]::IsBehind((Get-Widget $_), $notepad.MainWindowHandle) }))
+    Save-Picture $Name
+    Show-Desktop
+    Check "$Name, Win+D shows them" (Wait-Seen 5) "$(Get-Seen), $([Desk]::InFront())"
+    Stop-Process $notepad
+    Start-Sleep -Milliseconds 500
+}
+[Desk]::SplitDesktop()
+Start-Sleep 1
+Test-Desktop 'started before it'
+Stop-Process $ui
+$ui.WaitForExit()
+Start-WinFinite
+Wait-Until 20 { (Get-Shown).Count -eq 5 } | Out-Null
+Start-Sleep 1
+Test-Desktop 'started after it'
+Stop-Process $ui
+$ui.WaitForExit()
+
+Write-Host '--- the last widget'
+'island = false', '[widgets.clock]', 'is_on = true' | Set-Content "$Folder\settings.toml"
+Start-WinFinite
+Check 'only the clock shows' (Wait-Until 20 { "$(Get-Shown)" -eq 'Clock' }) (Get-Shown)
+$notepad = Start-Process notepad -PassThru
+Check 'notepad has the keyboard' (Wait-Until 15 { $notepad.Refresh(); $notepad.MainWindowHandle -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle }) ([Desk]::InFront())
+[Desk]::MoveWindow($notepad.MainWindowHandle, $screen.Left, $screen.Top, 500, 400, $true) | Out-Null
+Start-Sleep -Milliseconds 500
+$place = [Desk]::Place((Get-Widget 'Clock'))
+[Desk]::RightClick($place.Left + 86, $place.Top + 60)
+Start-Sleep -Milliseconds 500
+Send-Text '{DOWN}{ENTER}'
+Check 'it can be removed' (Wait-Until 3 { (Get-Widget 'Clock') -eq [IntPtr]::Zero })
+Check 'and notepad gets the keyboard back' (Wait-Until 2 { [Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle }) ([Desk]::InFront())
+Stop-Process $notepad
+Check 'is still running at the end' (-not $ui.HasExited)
 Stop-Process $ui
 if ($script:Failed) { throw "$($script:Failed) checks failed" }

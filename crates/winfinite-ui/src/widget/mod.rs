@@ -53,8 +53,23 @@ impl Kind {
 #[serde(default)]
 pub struct Choice {
     pub is_on: bool,
-    /// The top left corner in pixels, counted from the main screen.
-    pub place: Option<(i32, i32)>,
+    pub place: Option<Place>,
+}
+
+/// The top left corner in pixels, counted from the main screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    /// How much the widget was enlarged there, in percent.
+    pub scale: u32,
+}
+
+impl Place {
+    /// How much larger everything is now.
+    pub fn factor_to(self, scale: u32) -> f64 {
+        f64::from(scale) / f64::from(self.scale.clamp(25, 2500))
+    }
 }
 
 pub type Choices = BTreeMap<Kind, Choice>;

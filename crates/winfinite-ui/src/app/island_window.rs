@@ -10,7 +10,7 @@ use crate::look::Look;
 use crate::view::island::{self as island_view, Event, GAP, Pill, Scene};
 use crate::view::launcher as launcher_view;
 use iced::widget::operation;
-use iced::{Element, Size, Subscription, Task, event, keyboard, mouse, window};
+use iced::{Element, Size, Subscription, Task, event, keyboard, mouse, touch, window};
 use std::time::Instant;
 use winfinite_platform::desktop::{DesktopEvent, Subject};
 use winfinite_platform::media::Track;
@@ -442,6 +442,9 @@ fn drag(event: iced::Event, _: event::Status, window: window::Id) -> Option<Mess
             Some(Message::Dragged(window, Some(position.y)))
         }
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::Dragged(window, None))
+        }
+        iced::Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
             Some(Message::Dragged(window, None))
         }
         _ => None,

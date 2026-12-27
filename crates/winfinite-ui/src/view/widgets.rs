@@ -22,6 +22,7 @@ const DAY: Size = Size::new(25.0, 20.0);
 pub enum Event {
     /// The mouse button went down where nothing else is.
     Held,
+    Released,
     AskToRemove,
     Panel(panels::Event),
 }
@@ -55,6 +56,7 @@ pub fn view<'a>(
         .style(move |_| background(look, RADIUS));
     mouse_area(widget)
         .on_press(Event::Held)
+        .on_release(Event::Released)
         .on_right_press(Event::AskToRemove)
         .into()
 }

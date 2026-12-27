@@ -165,16 +165,18 @@ impl App {
 
     /// Shows the island and the widgets that are switched on, and nothing else.
     pub(super) fn follow_choices(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
         if needs_live(&self.settings) != self.live.is_some() {
             self.switch_live();
+            // Windows doesn't report own windows.
+            tasks.extend(self.settings_window.map(|id| self.on_settings_in_front(id)));
         }
         let has_island = self.settings.island && self.live.is_some();
-        let switched = if has_island == self.island.is_some() {
-            Task::none()
-        } else {
-            self.switch_island()
-        };
-        Task::batch([switched, self.update_widgets()])
+        if has_island != self.island.is_some() {
+            tasks.push(self.switch_island());
+        }
+        tasks.push(self.update_widgets());
+        Task::batch(tasks)
     }
 
     fn switch_live(&mut self) {
@@ -208,9 +210,7 @@ impl App {
         let (window, opened) =
             open_main_window(self.island.as_ref(), self.window_size, &self.mailbox);
         self.window = window;
-        let settings = self.settings_window;
-        let in_front = settings.map_or_else(Task::none, |id| self.on_settings_in_front(id));
-        Task::batch([close, opened, in_front])
+        Task::batch([close, opened])
     }
 
     fn set_hotkey(&mut self, hotkey: Hotkey) {

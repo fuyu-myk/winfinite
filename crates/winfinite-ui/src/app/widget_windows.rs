@@ -4,9 +4,11 @@ use super::live::Live;
 use super::windows::{announce, open_window};
 use super::{App, Message};
 use crate::island::{Front, Shown};
+use crate::look::Look;
+use crate::view::panels::scale;
 use crate::view::widgets::{self as widgets_view, Event};
-use crate::widget::layout::{first_free, keep_inside, snap};
-use crate::widget::{Kind, is_on};
+use crate::widget::layout::{enlarge, first_free, keep_inside, snap};
+use crate::widget::{Kind, Place, is_on};
 use iced::{Element, Size, Task, window};
 use jiff::civil::Weekday;
 use winfinite_platform::desktop::Subject;
@@ -114,6 +116,11 @@ impl App {
                 _ => {}
             }
         }
+        // Nobody could stop its alarm.
+        let has_timer = self.island.is_some() || is_on(&self.settings.widgets, Kind::Timer);
+        if let Some(live) = self.live.as_mut().filter(|_| !has_timer) {
+            live.rules.set_timer(live.rules.timer().cancel());
+        }
         tasks.push(self.settle());
         Task::batch(tasks)
     }
@@ -134,28 +141,44 @@ impl App {
 
     /// Puts a widget where it was left, or finds a place for a new one.
     fn place_widget(&mut self, id: window::Id) {
-        let Some((kind, handle)) = self
+        let Some((kind, size, handle)) = self
             .widgets
             .find(id)
             .filter(|widget| widget.held.is_none())
-            .and_then(|widget| Some((widget.kind, widget.handle?)))
+            .and_then(|widget| Some((widget.kind, widget.size, widget.handle?)))
         else {
             return;
         };
         let choice = self.settings.widgets.entry(kind).or_default();
         // The main screen starts at zero.
-        let (x, y) = choice.place.unwrap_or_default();
-        let (Some(frame), Some(room)) = (pinned::frame(handle), pinned::room_near(x, y)) else {
+        let (x, y) = choice.place.map_or((0, 0), |place| (place.x, place.y));
+        let Some((live, room)) = self.live.as_ref().zip(pinned::room_near(x, y)) else {
             return;
         };
-        if choice.place.is_some() {
-            let kept = keep_inside(Frame { x, y, ..frame }, room.frame);
+        // Windows may not have changed the size for this screen yet.
+        let frame = Frame {
+            x,
+            y,
+            width: pixels(size.width, room),
+            height: pixels(size.height, room),
+        };
+        let scale = percent(room, &live.look);
+        if let Some(place) = choice.place {
+            let kept = if place.scale == scale {
+                keep_inside(frame, room.frame)
+            } else {
+                enlarge(frame, room.frame, place.factor_to(scale))
+            };
             pinned::move_to(handle, kept.x, kept.y);
             return;
         }
         let others = self.widgets.others(id);
         let free = first_free(frame, &others, room.frame, pixels(widgets_view::GAP, room));
-        choice.place = Some((free.x, free.y));
+        choice.place = Some(Place {
+            x: free.x,
+            y: free.y,
+            scale,
+        });
         pinned::move_to(handle, free.x, free.y);
         self.save_settings();
     }
@@ -197,6 +220,7 @@ impl App {
                     is_moved: false,
                 });
             }
+            Event::Released => return self.drag_widget(id, false),
             Event::AskToRemove => {
                 self.widgets.asked = Some(widget.kind);
                 if let Some(desktop) = &self.desktop {
@@ -224,10 +248,17 @@ impl App {
         let Some(frame) = pinned::frame(handle) else {
             return Task::none();
         };
-        if !is_held {
-            if widget.held.take().is_some_and(|hold| hold.is_moved) {
+        // The lock screen, for example, keeps the end of a drag to itself.
+        if !is_held || !pinned::is_button_down() {
+            let is_moved = widget.held.take().is_some_and(|hold| hold.is_moved);
+            let room = pinned::room_near(frame.x, frame.y);
+            if let (true, Some(live), Some(room)) = (is_moved, &self.live, room) {
                 let choice = self.settings.widgets.entry(widget.kind).or_default();
-                choice.place = Some((frame.x, frame.y));
+                choice.place = Some(Place {
+                    x: frame.x,
+                    y: frame.y,
+                    scale: percent(room, &live.look),
+                });
                 self.save_settings();
             }
             return Task::none();
@@ -236,8 +267,9 @@ impl App {
             && let Some(room) = pinned::room_near(x, y)
         {
             let moved = Frame {
-                x: x - hold.at.0,
-                y: y - hold.at.1,
+                // It is smaller on some screens.
+                x: x - hold.at.0.min(frame.width),
+                y: y - hold.at.1.min(frame.height),
                 ..frame
             };
             let (gap, reach) = (pixels(widgets_view::GAP, room), pixels(REACH, room));
@@ -256,6 +288,10 @@ impl App {
             self.settings.widgets.entry(kind).or_default().is_on = false;
             self.save_settings();
         }
+        // The menu took the keyboard, and nobody remembers from whom after the last widget.
+        if let Some(live) = &self.live {
+            live.give_focus_back();
+        }
         self.follow_choices()
     }
 
@@ -270,4 +306,8 @@ impl App {
     pub(super) fn widget_title(&self, id: window::Id) -> Option<&'static str> {
         self.widgets.find(id).map(|widget| widget.kind.label())
     }
+}
+
+fn percent(room: Room, look: &Look) -> u32 {
+    (room.scale * scale(look) * 100.0).round() as u32
 }

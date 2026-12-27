@@ -136,20 +136,25 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::store;
-    use crate::widget::{Choice, Kind};
+    use crate::widget::{Choice, Kind, Place};
 
     #[test]
     fn settings_survive_a_restart() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("new folder").join("settings.toml");
         assert_eq!(store::load(&path), (Settings::default(), None));
+        let place = Place {
+            x: -1200,
+            y: 40,
+            scale: 150,
+        };
         let changed = Settings {
             hotkey: "Ctrl+Space".parse().unwrap(),
             backend: Backend::Everything,
             paused_apps: vec!["Discord".to_owned()],
             widgets: Kind::ALL
                 .into_iter()
-                .zip([None, Some((-1200, 40))].into_iter().cycle())
+                .zip([None, Some(place)].into_iter().cycle())
                 .map(|(kind, place)| (kind, Choice { is_on: true, place }))
                 .collect(),
             ..Settings::default()
