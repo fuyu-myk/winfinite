@@ -39,9 +39,14 @@ function Show-Notepad {
     [Desk]::Click([int](($place.Left + $place.Right) / 2), $place.Bottom - 60)
 }
 
-# Windows Server greets with a message about its paging file, which is a program in front.
-$greeting = [Desk]::FindWindow('#32770', 'System Properties')
-if ($greeting -ne [IntPtr]::Zero) { [Desk]::Close($greeting) }
+# Windows Server greets with dialogs about its paging file, which are programs in front.
+foreach ($round in 1..10) {
+    $titles = 'System Properties', 'Performance Options', 'Virtual Memory'
+    $open = @($titles | ForEach-Object { [Desk]::FindWindow('#32770', $_) } | Where-Object { $_ -ne [IntPtr]::Zero })
+    $open | ForEach-Object { [Desk]::Close($_) }
+    Start-Sleep -Milliseconds 300
+}
+Check 'the desktop is empty' (-not $open) ([Desk]::InFront())
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep 1
 Click-Desktop
@@ -74,7 +79,7 @@ Check 'leaves again' (Wait-Until 3 { -not (Test-Shown) })
 
 Write-Host '--- search'
 $times = [Desk]::UntilUsable($window, 5, @($Alt, $Space))
-Write-Host ('hotkey to keyboard {0:N0} ms, to painted {1:N0} ms' -f $times[0], $times[1])
+Write-Host ('hotkey to keyboard {0:N0} ms' -f $times[0])
 Check 'opens above a program' ($times[0] -ge 0)
 Start-Sleep -Milliseconds 600
 Send-Text 'wf'
@@ -116,12 +121,11 @@ Write-Host '--- music'
 $player = Start-Process target\release\examples\player.exe -PassThru -RedirectStandardOutput player.txt -WindowStyle Hidden
 $desktop = [Desk]::GetForegroundWindow()
 Check 'the player starts' (Wait-Until 10 { (Get-Content player.txt -Raw -ErrorAction Ignore) -match 'ready' })
-Check 'music joins the timer' (Wait-Until 5 { (Get-Width) -gt $narrow + 60 }) (Get-Width)
+Check 'music joins the timer in a circle' (Wait-Until 5 { (Get-Width) -gt $narrow + 30 }) (Get-Width)
 Start-Sleep 1
-Save-Picture 'pill with music and timer'
-Measure-Work 'music on the pill' 6
-[Desk]::Click($middle, $pill)
-Check 'a click opens the music' (Wait-Open)
+Save-Picture 'timer with music beside it'
+[Desk]::Click((Get-Island).Right - 18, $pill)
+Check 'a click on the circle opens the music' (Wait-Open)
 Start-Sleep -Milliseconds 600
 Save-Picture 'music'
 Click-Panel 210 178
@@ -135,6 +139,9 @@ Save-Picture 'next piece'
 [Desk]::Press(@($Escape))
 Check 'escape closes the panel' (Wait-Closed)
 Start-Sleep -Milliseconds 600
+Check 'the music has the first place now' ((Get-Width) -gt $narrow + 60) (Get-Width)
+Save-Picture 'music with the timer beside it'
+Measure-Work 'music on the pill' 6
 
 [Desk]::RightClick($middle, $pill)
 Check 'a right click opens a menu' (Wait-Until 3 { [Desk]::FindWindow('#32768', $null) -ne [IntPtr]::Zero })
