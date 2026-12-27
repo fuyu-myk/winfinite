@@ -83,6 +83,16 @@ Show-Desktop
 Write-Host "after the second Win+D, $([Desk]::InFront())"
 Check 'and puts them behind it again' (Wait-Until 2 { -not ($Kinds | Where-Object { -not [Desk]::IsBehind((Get-Widget $_), $notepad.MainWindowHandle) }) })
 Show-Desktop
+[Desk]::MoveWindow($notepad.MainWindowHandle, $screen.Left, $screen.Top, $screen.Width, $screen.Height, $true) | Out-Null
+[Desk]::SetCursorPos($places[0].Left + 86, $places[0].Top + 60) | Out-Null
+Start-Sleep -Milliseconds 300
+Show-Desktop
+Check 'notepad covers them once more' (Wait-Seen 0) (Get-Seen)
+Show-Desktop
+[Desk]::RightClickHere()
+Check 'a click works where the mouse rested' (Wait-Until 2 { [Desk]::FindWindow('#32768', $null) -ne [IntPtr]::Zero })
+Send-Text '{ESC}'
+Start-Sleep -Milliseconds 300
 Stop-Process $notepad
 Start-Sleep -Milliseconds 500
 Show-Desktop

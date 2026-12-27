@@ -102,6 +102,8 @@ public static class Desk {
         mouse_event(up, 0, 0, 0, UIntPtr.Zero);
     }
     public static void Click(int x, int y) { Tap(x, y, 2, 4); }
+    // Wherever the mouse is.
+    public static void RightClickHere() { mouse_event(8, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(16, 0, 0, 0, UIntPtr.Zero); }
     public static void RightClick(int x, int y) { Tap(x, y, 8, 16); }
     public static string InFront() {
         var title = new StringBuilder(80);

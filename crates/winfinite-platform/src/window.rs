@@ -48,13 +48,13 @@ mod system {
         CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, SetWindowRgn,
     };
-    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
         SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_SETICON,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_MOUSEMOVE, WM_SETICON,
         WM_STYLECHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_SYSMENU,
     };
@@ -120,12 +120,11 @@ mod system {
     }
 
     /// The UI toolkit asks for its own styles again whenever something changes, so its requests
-    /// are changed on their way.
+    /// are changed on their way. It also needs help with a mouse that rests.
     fn keep_style(window: HWND, extended: u32) -> bool {
-        // SAFETY: the window belongs to this thread and `with_style` keeps no data.
+        // SAFETY: the window belongs to this thread and `adjust` keeps no data.
         unsafe {
-            let is_set =
-                SetWindowSubclass(window, Some(with_style), 1, extended as usize).as_bool();
+            let is_set = SetWindowSubclass(window, Some(adjust), 1, extended as usize).as_bool();
             for part in [GWL_STYLE, GWL_EXSTYLE] {
                 SetWindowLongPtrW(window, part, GetWindowLongPtrW(window, part));
             }
@@ -133,7 +132,7 @@ mod system {
         }
     }
 
-    unsafe extern "system" fn with_style(
+    unsafe extern "system" fn adjust(
         window: HWND,
         message: u32,
         wparam: WPARAM,
@@ -150,6 +149,13 @@ mod system {
             } else {
                 *style |= extended as u32;
             }
+        }
+        if message == WM_MOUSELEAVE {
+            // The toolkit ignores the mouse if it returns to the point that it left, and with it
+            // the next click there. So it leaves from outside.
+            let outside = LPARAM(0xFFFF_FFFF);
+            // SAFETY: this message carries a position and no pointers.
+            unsafe { DefSubclassProc(window, WM_MOUSEMOVE, WPARAM(0), outside) };
         }
         // SAFETY: passes on what Windows sent.
         unsafe { DefSubclassProc(window, message, wparam, lparam) }
