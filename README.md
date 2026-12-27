@@ -80,7 +80,7 @@ Installers will appear under [Releases](https://github.com/fuyu-myk/winfinite/re
 The installer isn't signed, so SmartScreen warns about an unknown publisher. Check where the file came from before you choose "Run anyway":
 
 ```bash
-gh attestation verify winfinite-0.1.0-x64-setup.exe --repo fuyu-myk/winfinite
+gh attestation verify winfinite-0.2.0-x64-setup.exe --repo fuyu-myk/winfinite
 ```
 
 Uninstalling removes the programs, the service and its index. Your settings, themes, history and any changes to Windows stay. To remove them too, first use the button at the end of Settings, General.

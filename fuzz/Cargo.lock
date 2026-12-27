@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "winfinite-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "memchr",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "winfinite-index"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "crc32fast",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "winfinite-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "winfinite-ntfs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rayon",
  "thiserror",
