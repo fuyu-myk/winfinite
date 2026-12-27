@@ -1,0 +1,350 @@
+use super::timer::Timer;
+use std::time::{Duration, Instant};
+use winfinite_platform::media::Track;
+
+/// Paused music leaves the island after this long.
+const PAUSED: Duration = Duration::from_secs(120);
+/// A finished timer shows above other programs for this long.
+const ALERT: Duration = Duration::from_secs(12);
+
+/// Something that goes on for a while and can be watched on the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Music,
+    Timer,
+}
+
+impl Activity {
+    pub const ALL: [Activity; 2] = [Activity::Music, Activity::Timer];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Face {
+    #[default]
+    Pill,
+    Panel(Activity),
+    Search,
+}
+
+/// What is in front of everything else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Front {
+    #[default]
+    Desktop,
+    App,
+}
+
+/// Decides what the island shows. Drawing and Windows are left to others.
+#[derive(Debug, Default)]
+pub struct Island {
+    face: Face,
+    front: Front,
+    track: Option<Track>,
+    paused: Option<Instant>,
+    timer: Timer,
+    alert: Option<Instant>,
+    /// Chosen by the user while more than one is going on.
+    preferred: Option<Activity>,
+    hidden: Vec<Activity>,
+}
+
+impl Island {
+    pub fn face(&self) -> Face {
+        self.face
+    }
+
+    pub fn track(&self) -> Option<&Track> {
+        self.track.as_ref()
+    }
+
+    pub fn timer(&self) -> &Timer {
+        &self.timer
+    }
+
+    /// It belongs to the desktop, and leaves while a program is in front.
+    pub fn is_visible(&self) -> bool {
+        self.front == Front::Desktop || self.face != Face::Pill || self.alert.is_some()
+    }
+
+    /// The most important activity first.
+    pub fn activities(&self, now: Instant) -> Vec<Activity> {
+        let mut shown: Vec<Activity> = Activity::ALL
+            .into_iter()
+            .filter(|activity| self.is_going_on(*activity, now))
+            .filter(|activity| !self.hidden.contains(activity))
+            .collect();
+        shown.sort_by_key(|activity| {
+            let is_alert = self.alert.is_some() && *activity == Activity::Timer;
+            (!is_alert, Some(*activity) != self.preferred)
+        });
+        shown
+    }
+
+    fn is_going_on(&self, activity: Activity, now: Instant) -> bool {
+        match activity {
+            Activity::Music => {
+                let is_recent = |paused: Instant| now.saturating_duration_since(paused) < PAUSED;
+                self.track.is_some() && self.paused.is_none_or(is_recent)
+            }
+            Activity::Timer => self.timer.is_active(),
+        }
+    }
+
+    pub fn set_front(&mut self, front: Front) {
+        self.front = front;
+        if front == Front::App && matches!(self.face, Face::Panel(_)) {
+            self.close();
+        }
+    }
+
+    /// Opens an activity, or the timer when nothing is going on.
+    pub fn open(&mut self, activity: Option<Activity>, now: Instant) {
+        let first = || self.activities(now).first().copied();
+        let activity = activity.or_else(first).unwrap_or(Activity::Timer);
+        self.preferred = Some(activity);
+        self.face = Face::Panel(activity);
+    }
+
+    pub fn search(&mut self) {
+        self.face = Face::Search;
+    }
+
+    /// Back to the pill. Looking at a finished timer is enough to be done with it.
+    pub fn close(&mut self) {
+        if self.face == Face::Panel(Activity::Timer) && self.timer.is_done() {
+            self.timer = self.timer.cancel();
+            self.alert = None;
+        }
+        self.face = Face::Pill;
+    }
+
+    /// Takes an activity off the island until it starts again.
+    pub fn hide(&mut self, activity: Activity) {
+        if !self.hidden.contains(&activity) {
+            self.hidden.push(activity);
+        }
+        if activity == Activity::Timer {
+            self.alert = None;
+        }
+        if self.face == Face::Panel(activity) {
+            self.close();
+        }
+    }
+
+    fn show_again(&mut self, activity: Activity) {
+        self.hidden.retain(|hidden| *hidden != activity);
+    }
+
+    pub fn set_track(&mut self, track: Option<Track>, now: Instant) {
+        let was_playing = self.track.as_ref().is_some_and(|track| track.is_playing);
+        let is_playing = track.as_ref().is_some_and(|track| track.is_playing);
+        self.paused = match (&track, is_playing) {
+            (Some(_), false) => self.paused.or(Some(now)),
+            _ => None,
+        };
+        if is_playing && !was_playing {
+            self.show_again(Activity::Music);
+        }
+        self.track = track;
+        if self.track.is_none() && self.face == Face::Panel(Activity::Music) {
+            self.close();
+        }
+    }
+
+    pub fn set_timer(&mut self, timer: Timer) {
+        if timer.is_running() && !self.timer.is_running() {
+            self.show_again(Activity::Timer);
+        }
+        if !timer.is_done() {
+            self.alert = None;
+        }
+        self.timer = timer;
+    }
+
+    /// Follows the time. Returns whether a timer just ended.
+    pub fn advance(&mut self, now: Instant) -> bool {
+        let timer = self.timer.advance(now);
+        let has_ended = timer.is_done() && !self.timer.is_done();
+        self.timer = timer;
+        if has_ended {
+            self.show_again(Activity::Timer);
+            self.alert = Some(now);
+        }
+        let is_over = |since: Instant| now.saturating_duration_since(since) >= ALERT;
+        if self.alert.is_some_and(is_over) {
+            self.alert = None;
+        }
+        has_ended
+    }
+
+    /// When something changes by itself next. `minute` is when the clock shows a new time.
+    pub fn next_change(&self, now: Instant, minute: Instant) -> Option<Instant> {
+        let mut times = vec![self.timer.ends(), self.alert.map(|since| since + ALERT)];
+        if self.is_visible() {
+            times.push(Some(minute));
+            times.push(self.timer.ends().map(|ends| second_before(ends, now)));
+            times.push(self.paused.map(|paused| paused + PAUSED));
+            if self.face == Face::Panel(Activity::Music) {
+                times.push(self.next_second_of_track(now));
+            }
+        }
+        times.into_iter().flatten().filter(|time| *time > now).min()
+    }
+
+    fn next_second_of_track(&self, now: Instant) -> Option<Instant> {
+        let track = self.track.as_ref().filter(|track| track.is_playing)?;
+        let position = track.position(now);
+        let rest = Duration::from_nanos(1_000_000_000 - u64::from(position.subsec_nanos()));
+        (position < track.length).then(|| now + rest)
+    }
+}
+
+/// The next time that is a whole number of seconds before `ends`.
+fn second_before(ends: Instant, now: Instant) -> Instant {
+    let part = ends.saturating_duration_since(now).subsec_nanos();
+    now + Duration::from_nanos(if part == 0 {
+        1_000_000_000
+    } else {
+        part.into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(title: &str, is_playing: bool, now: Instant) -> Option<Track> {
+        Some(Track {
+            title: title.to_owned(),
+            artist: String::new(),
+            is_playing,
+            length: Duration::from_secs(200),
+            position: Duration::from_millis(1250),
+            reported: now,
+            cover: None,
+        })
+    }
+
+    fn with_timer(minutes: u64, now: Instant) -> Island {
+        let mut island = Island::default();
+        island.set_timer(Timer::default().set_minutes(minutes).toggle(now));
+        island
+    }
+
+    fn after(now: Instant, seconds: u64) -> Instant {
+        now + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn it_leaves_while_a_program_is_in_front() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        assert!(island.is_visible());
+        island.open(None, now);
+        assert_eq!(island.face(), Face::Panel(Activity::Timer));
+        island.set_front(Front::App);
+        assert_eq!((island.face(), island.is_visible()), (Face::Pill, false));
+        island.search();
+        assert!(island.is_visible());
+        island.close();
+        assert!(!island.is_visible());
+        island.set_front(Front::Desktop);
+        assert!(island.is_visible());
+    }
+
+    #[test]
+    fn a_finished_timer_shows_above_programs_for_a_moment() {
+        let now = Instant::now();
+        let mut island = with_timer(5, now);
+        island.set_track(track("A", true, now), now);
+        island.set_front(Front::App);
+        assert!(!island.advance(after(now, 299)));
+        assert!(!island.is_visible());
+        assert!(island.advance(after(now, 300)));
+        assert!(!island.advance(after(now, 301)));
+        assert!(island.is_visible());
+        let shown = island.activities(after(now, 301));
+        assert_eq!(shown, [Activity::Timer, Activity::Music]);
+        island.advance(after(now, 312));
+        assert!(!island.is_visible());
+        assert!(island.timer().is_done());
+    }
+
+    #[test]
+    fn looking_at_a_finished_timer_ends_it() {
+        let now = Instant::now();
+        let mut island = with_timer(5, now);
+        island.advance(after(now, 300));
+        island.open(None, after(now, 301));
+        assert_eq!(island.face(), Face::Panel(Activity::Timer));
+        island.close();
+        assert!(!island.timer().is_active());
+        assert_eq!(island.activities(after(now, 302)), []);
+    }
+
+    #[test]
+    fn the_second_activity_can_take_the_first_place() {
+        let now = Instant::now();
+        let mut island = with_timer(5, now);
+        island.set_track(track("A", true, now), now);
+        assert_eq!(island.activities(now), [Activity::Music, Activity::Timer]);
+        island.open(Some(Activity::Timer), now);
+        island.close();
+        assert_eq!(island.activities(now), [Activity::Timer, Activity::Music]);
+    }
+
+    #[test]
+    fn hidden_activities_come_back_when_they_start_again() {
+        let now = Instant::now();
+        let mut island = with_timer(5, now);
+        island.set_track(track("A", true, now), now);
+        island.hide(Activity::Music);
+        island.set_track(track("B", true, now), now);
+        assert_eq!(island.activities(now), [Activity::Timer]);
+        island.set_track(track("B", false, now), now);
+        island.set_track(track("B", true, now), now);
+        assert!(island.activities(now).contains(&Activity::Music));
+        island.hide(Activity::Timer);
+        island.set_timer(island.timer().toggle(now));
+        assert!(!island.activities(now).contains(&Activity::Timer));
+        island.set_timer(island.timer().toggle(now));
+        assert!(island.activities(now).contains(&Activity::Timer));
+    }
+
+    #[test]
+    fn paused_and_closed_music_goes_away() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        island.set_track(track("A", false, now), now);
+        island.set_track(track("A", false, now), after(now, 100));
+        assert_eq!(island.activities(after(now, 119)), [Activity::Music]);
+        assert_eq!(island.activities(after(now, 120)), []);
+        island.set_track(track("A", true, now), after(now, 121));
+        island.open(None, after(now, 122));
+        assert_eq!(island.face(), Face::Panel(Activity::Music));
+        island.set_track(None, after(now, 123));
+        assert_eq!(island.face(), Face::Pill);
+    }
+
+    #[test]
+    fn it_only_wakes_when_something_changes() {
+        let now = Instant::now();
+        let minute = after(now, 40);
+        let mut island = Island::default();
+        assert_eq!(island.next_change(now, minute), Some(minute));
+        island.set_front(Front::App);
+        assert_eq!(island.next_change(now, minute), None);
+        island.set_timer(Timer::default().set_minutes(5).toggle(now));
+        assert_eq!(island.next_change(now, minute), Some(after(now, 300)));
+        island.set_front(Front::Desktop);
+        assert_eq!(island.next_change(now, minute), Some(after(now, 1)));
+        let within = now + Duration::from_millis(1400);
+        assert_eq!(island.next_change(within, minute), Some(after(now, 2)));
+        island.set_timer(Timer::default());
+        island.set_track(track("A", true, now), now);
+        assert_eq!(island.next_change(now, minute), Some(minute));
+        island.open(None, now);
+        let next = now + Duration::from_millis(750);
+        assert_eq!(island.next_change(now, minute), Some(next));
+    }
+}

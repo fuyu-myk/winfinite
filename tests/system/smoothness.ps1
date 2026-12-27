@@ -23,11 +23,14 @@ Write-Host "screen: $([Windows.Forms.Screen]::PrimaryScreen.Bounds), $cores proc
 $failed = $false
 foreach ($mode in 'bars', 'panel', 'search') {
     $process = Start-Process $program -ArgumentList $mode, $Scale -PassThru -RedirectStandardOutput "$mode.txt"
-    $handle = $process.Handle
+    $null = $process.Handle
     if (-not $process.WaitForExit(60000)) { Stop-Process $process; Write-Host "FAIL  $mode didn't end"; $failed = $true; continue }
     $result = Get-Content "$mode.txt" -Raw
     if ($result -notmatch 'pictures=(\d+)') { Write-Host "FAIL  $mode printed nothing, exit code $($process.ExitCode)"; $failed = $true; continue }
-    $each = $process.TotalProcessorTime.TotalMilliseconds / [int]$Matches[1]
+    # Each turn takes 420 ms, which is 25 pictures on a screen with 60 per second.
+    $count = [int]$Matches[1]
+    if ($mode -ne 'bars' -and ($result -notmatch 'turns=24 ' -or $count -lt 24 * 8)) { Write-Host "FAIL  $mode ended early"; $failed = $true }
+    $each = $process.TotalProcessorTime.TotalMilliseconds / $count
     Write-Host ('{0}: {1} processor_ms_per_picture={2:N1}' -f $mode, $result.Trim(), $each)
 }
 

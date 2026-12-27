@@ -1,10 +1,21 @@
-use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+use std::{io, thread};
 use winfinite_platform::window::wait_for_screen;
 
-/// Asks for a new picture each time the screen can show one. It sleeps while nothing moves.
+/// When to ask for the next picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pace {
+    #[default]
+    Never,
+    /// Once, at this time.
+    At(Instant),
+    /// Each time the screen can show one.
+    Screen,
+}
+
+/// Asks for new pictures. It sleeps while none is wanted.
 pub struct Pacer {
     shared: Arc<Shared>,
 }
@@ -18,12 +29,10 @@ struct Shared {
     is_waiting: AtomicBool,
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-enum Wanted {
-    #[default]
-    Nothing,
-    Pictures,
-    End,
+#[derive(Default)]
+struct Wanted {
+    pace: Pace,
+    is_over: bool,
 }
 
 impl Pacer {
@@ -35,8 +44,10 @@ impl Pacer {
         thread::Builder::new()
             .name("pacer".to_owned())
             .spawn(move || {
-                while shared.wait() {
-                    wait_for_screen();
+                while let Some(pace) = shared.wait() {
+                    if pace == Pace::Screen {
+                        wait_for_screen();
+                    }
                     if !shared.is_waiting.swap(true, Ordering::Relaxed) {
                         ask();
                     }
@@ -45,12 +56,9 @@ impl Pacer {
         Ok(pacer)
     }
 
-    pub fn run(&self, is_moving: bool) {
-        self.shared.want(if is_moving {
-            Wanted::Pictures
-        } else {
-            Wanted::Nothing
-        });
+    pub fn set(&self, pace: Pace) {
+        self.shared.lock().pace = pace;
+        self.shared.changed.notify_one();
     }
 
     /// Call this for every request.
@@ -61,50 +69,85 @@ impl Pacer {
 
 impl Drop for Pacer {
     fn drop(&mut self) {
-        self.shared.want(Wanted::End);
+        self.shared.lock().is_over = true;
+        self.shared.changed.notify_one();
     }
 }
 
 impl Shared {
-    fn want(&self, wanted: Wanted) {
-        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = wanted;
-        self.changed.notify_one();
+    fn lock(&self) -> MutexGuard<'_, Wanted> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns whether to go on, once there is something to do.
-    fn wait(&self) -> bool {
-        let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-        let wanted = self
-            .changed
-            .wait_while(wanted, |wanted| *wanted == Wanted::Nothing)
-            .unwrap_or_else(PoisonError::into_inner);
-        *wanted == Wanted::Pictures
+    /// Returns when a picture is due, and nothing at the end.
+    fn wait(&self) -> Option<Pace> {
+        let mut wanted = self.lock();
+        loop {
+            if wanted.is_over {
+                return None;
+            }
+            wanted = match wanted.pace {
+                Pace::Screen => return Some(Pace::Screen),
+                Pace::Never => self
+                    .changed
+                    .wait(wanted)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Pace::At(time) => {
+                    let left = time.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        wanted.pace = Pace::Never;
+                        return Some(Pace::At(time));
+                    }
+                    let waited = self.changed.wait_timeout(wanted, left);
+                    waited.unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
+
+    const QUIET: Duration = Duration::from_millis(100);
+    const SOON: Duration = Duration::from_secs(5);
+
+    fn pacer() -> (Pacer, Receiver<()>) {
+        let (sender, requests) = channel();
+        let pacer = Pacer::start(move || sender.send(()).unwrap_or_default()).unwrap();
+        (pacer, requests)
+    }
 
     #[test]
     fn it_only_asks_while_something_moves_and_waits_for_answers() {
-        let (sender, requests) = channel();
-        let pacer = Pacer::start(move || sender.send(()).unwrap_or_default()).unwrap();
-        let quiet = Duration::from_millis(100);
-        let soon = Duration::from_secs(5);
-        assert!(requests.recv_timeout(quiet).is_err());
-        pacer.run(true);
-        requests.recv_timeout(soon).unwrap();
-        assert!(requests.recv_timeout(quiet).is_err());
+        let (pacer, requests) = pacer();
+        assert!(requests.recv_timeout(QUIET).is_err());
+        pacer.set(Pace::Screen);
+        requests.recv_timeout(SOON).unwrap();
+        assert!(requests.recv_timeout(QUIET).is_err());
         pacer.handled();
-        requests.recv_timeout(soon).unwrap();
-        pacer.run(false);
+        requests.recv_timeout(SOON).unwrap();
+        pacer.set(Pace::Never);
         pacer.handled();
         // One more request can already be on its way.
-        requests.recv_timeout(quiet).ok();
+        requests.recv_timeout(QUIET).ok();
         pacer.handled();
-        assert!(requests.recv_timeout(quiet).is_err());
+        assert!(requests.recv_timeout(QUIET).is_err());
+    }
+
+    #[test]
+    fn it_asks_once_at_the_given_time() {
+        let (pacer, requests) = pacer();
+        pacer.set(Pace::At(Instant::now() + Duration::from_secs(3600)));
+        assert!(requests.recv_timeout(QUIET).is_err());
+        let time = Instant::now() + Duration::from_millis(50);
+        pacer.set(Pace::At(time));
+        requests.recv_timeout(SOON).unwrap();
+        assert!(Instant::now() >= time);
+        pacer.handled();
+        assert!(requests.recv_timeout(QUIET).is_err());
     }
 }

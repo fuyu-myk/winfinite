@@ -11,7 +11,7 @@ use winfinite_theme::{Environment, Library, Surface, resolve};
 use winfinite_ui::app::sample;
 use winfinite_ui::icon_store::IconStore;
 use winfinite_ui::island::motion::{Motion, Shape};
-use winfinite_ui::island::pacer::Pacer;
+use winfinite_ui::island::pacer::{Pace, Pacer};
 use winfinite_ui::launcher::Launcher;
 use winfinite_ui::look::Look;
 use winfinite_ui::view::launcher as launcher_view;
@@ -36,6 +36,8 @@ enum Message {
     Ready,
     Turn,
     Picture,
+    /// Anything that happens inside the views.
+    Ignored,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,7 +120,7 @@ impl Test {
         self.now = Instant::now();
         match message {
             Message::Ready if self.mode == Mode::Bars => {
-                self.pacer.run(true);
+                self.pacer.set(Pace::Screen);
                 after(BARS, Message::Turn)
             }
             Message::Ready => self.turn(),
@@ -128,6 +130,7 @@ impl Test {
             }
             Message::Turn => self.turn(),
             Message::Picture => self.picture(),
+            Message::Ignored => Task::none(),
         }
     }
 
@@ -140,12 +143,16 @@ impl Test {
         self.turns += 1;
         self.motion = self.motion.towards(to, self.now);
         self.last = None;
-        self.pacer.run(true);
+        self.pacer.set(Pace::Screen);
         self.limit()
     }
 
     fn picture(&mut self) -> Task<Message> {
         self.pacer.handled();
+        // One more can be on its way when the island comes to rest.
+        if self.mode != Mode::Bars && !self.motion.is_moving() {
+            return Task::none();
+        }
         if let Some(last) = self.last.replace(self.now) {
             self.gaps.push(self.now - last);
         }
@@ -161,7 +168,7 @@ impl Test {
         if self.motion.is_moving() {
             return Task::none();
         }
-        self.pacer.run(false);
+        self.pacer.set(Pace::Never);
         self.limit().chain(after(PAUSE, Message::Turn))
     }
 
@@ -175,7 +182,8 @@ impl Test {
         let is_late = |gap: &&Duration| gap.as_secs_f32() * 1000.0 > median * 1.5;
         let late = self.gaps.iter().filter(is_late).count();
         println!(
-            "pictures={} median_ms={median:.1} p95_ms={:.1} p99_ms={:.1} longest_ms={:.1} late={late}",
+            "turns={} pictures={} median_ms={median:.1} p95_ms={:.1} p99_ms={:.1} longest_ms={:.1} late={late}",
+            self.turns,
             self.gaps.len() + self.turns,
             at(0.95),
             at(0.99),
@@ -214,7 +222,7 @@ impl Test {
         let content: Element<'_, Message> = match self.mode {
             Mode::Search if is_open => {
                 launcher_view::view(&self.launcher, &self.icons, &self.content)
-                    .map(|_| Message::Turn)
+                    .map(|_| Message::Ignored)
             }
             Mode::Panel if is_open => self.panel(),
             _ => self.pill(),
@@ -288,7 +296,7 @@ impl Test {
                     border: border::rounded(20),
                     ..button::Style::default()
                 })
-                .on_press(Message::Turn)
+                .on_press(Message::Ignored)
         };
         let cover = image(self.cover.clone())
             .width(72)
