@@ -24,12 +24,11 @@ fn kind(class: &str, program: &str) -> Kind {
         "TaskListThumbnailWnd",
         "#32768",
     ];
-    const SHELL_PROGRAMS: [&str; 5] = [
+    const SHELL_PROGRAMS: [&str; 4] = [
         "StartMenuExperienceHost.exe",
         "SearchHost.exe",
         "ShellExperienceHost.exe",
         "ShellHost.exe",
-        "LockApp.exe",
     ];
     let program = program.rsplit('\\').next().unwrap_or(program);
     if DESKTOP.contains(&class) {
@@ -71,10 +70,14 @@ mod system {
     pub fn front() -> Option<(HWND, bool)> {
         // SAFETY: takes no arguments.
         let window = unsafe { GetForegroundWindow() };
-        if is_own(window) {
+        let kind = if !is_own(window) {
+            kind_of(window)
+        } else if is_minimised(window) {
+            Kind::Shell
+        } else {
             return None;
-        }
-        let is_app = match kind_of(window) {
+        };
+        let is_app = match kind {
             Kind::Desktop => false,
             Kind::App if is_minimised(window) => is_any_app_open(),
             Kind::App => true,
@@ -178,6 +181,8 @@ mod tests {
             ("CabinetWClass", r"C:\Windows\explorer.exe", Kind::App),
             ("Chrome_WidgetWin_1", r"C:\a\chrome.exe", Kind::App),
             ("ApplicationFrameWindow", "", Kind::App),
+            // Nobody sees the desktop behind the lock screen.
+            ("Windows.UI.Core.CoreWindow", "LockApp.exe", Kind::App),
         ];
         for (class, program, expected) in cases {
             assert_eq!(kind(class, program), expected, "{class}");

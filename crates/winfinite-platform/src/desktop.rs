@@ -24,6 +24,8 @@ pub enum DesktopEvent {
     },
     /// Chosen from the menu of an activity.
     HideActivity,
+    /// The menu of an activity left the keyboard to nobody.
+    MenuClosed,
 }
 
 /// Whether the hotkey should stay away while this program is in front.
@@ -152,6 +154,7 @@ mod system {
         PauseIn(Vec<String>),
         FollowFront(bool),
         AskToHide,
+        LookAgain,
         Stop,
     }
 
@@ -213,6 +216,11 @@ mod system {
             self.send(Command::AskToHide);
         }
 
+        /// Looks at what is in front once more in a moment. Own windows aren't watched.
+        pub fn look_again(&self) {
+            self.send(Command::LookAgain);
+        }
+
         fn send(&self, command: Command) {
             if self.commands.send(command).is_ok() {
                 let window = HWND(self.window as *mut c_void);
@@ -250,7 +258,7 @@ mod system {
         is_lost: Cell<bool>,
         paused_apps: RefCell<Vec<String>>,
         follows_front: Cell<bool>,
-        hooks: RefCell<Vec<HWINEVENTHOOK>>,
+        hooks: RefCell<Vec<(u32, HWINEVENTHOOK)>>,
     }
 
     fn run_messages() {
@@ -349,7 +357,8 @@ mod system {
                 }
                 WM_DESTROY => {
                     self.unregister();
-                    self.set_hooks(false);
+                    self.set_hook(EVENT_SYSTEM_FOREGROUND, false);
+                    self.set_hook(EVENT_SYSTEM_MINIMIZESTART, false);
                     self.remove_tray_icon();
                     // SAFETY: ends the message loop of this thread.
                     unsafe { PostQuitMessage(0) };
@@ -383,7 +392,12 @@ mod system {
                         if self.choose_from_menu(&items) == Some(MENU_HIDE) {
                             (self.events)(DesktopEvent::HideActivity);
                         }
+                        // SAFETY: takes no arguments.
+                        if unsafe { GetForegroundWindow() } == self.window {
+                            (self.events)(DesktopEvent::MenuClosed);
+                        }
                     }
+                    Command::LookAgain => self.look_again(),
                     Command::Stop => {
                         // SAFETY: the window belongs to this thread and is destroyed once.
                         unsafe { DestroyWindow(self.window) }.ok();
@@ -450,7 +464,18 @@ mod system {
             }
             // A lost hotkey may be free again once another window is in front.
             let has_paused_apps = !self.paused_apps.borrow().is_empty();
-            self.set_hooks(self.is_lost.get() || self.follows_front.get() || has_paused_apps);
+            let follows_front = self.follows_front.get();
+            self.set_hook(
+                EVENT_SYSTEM_FOREGROUND,
+                self.is_lost.get() || follows_front || has_paused_apps,
+            );
+            self.set_hook(EVENT_SYSTEM_MINIMIZESTART, follows_front);
+        }
+
+        /// Nothing else has to come to the front after the last program was minimised.
+        fn look_again(&self) {
+            // SAFETY: the window belongs to this thread.
+            unsafe { SetTimer(Some(self.window), LOOK_AGAIN, LOOK_AGAIN_MS, None) };
         }
 
         /// Reports a lost hotkey once, although it is tried again with every window change.
@@ -466,23 +491,26 @@ mod system {
 
         /// Watches which window is in front. This only receives notifications and doesn't load
         /// anything into other programs.
-        fn set_hooks(&self, wanted: bool) {
-            const EVENTS: [u32; 2] = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART];
+        fn set_hook(&self, event: u32, is_wanted: bool) {
             let mut hooks = self.hooks.borrow_mut();
-            if wanted && hooks.is_empty() {
-                let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-                hooks.extend(EVENTS.into_iter().filter_map(|event| {
+            let known = hooks.iter().position(|(known, _)| *known == event);
+            match known {
+                None if is_wanted => {
+                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
                     // SAFETY: the callback lives as long as the program and runs on this thread.
                     let hook = unsafe {
                         SetWinEventHook(event, event, None, Some(on_foreground), 0, 0, flags)
                     };
-                    (!hook.is_invalid()).then_some(hook)
-                }));
-            } else if !wanted {
-                for hook in hooks.drain(..) {
+                    if !hook.is_invalid() {
+                        hooks.push((event, hook));
+                    }
+                }
+                Some(index) if !is_wanted => {
+                    let (_, hook) = hooks.swap_remove(index);
                     // SAFETY: installed by this thread and removed once.
                     unsafe { UnhookWinEvent(hook) }.ok().ok();
                 }
+                _ => {}
             }
         }
 
@@ -583,9 +611,7 @@ mod system {
             return;
         };
         if event == EVENT_SYSTEM_MINIMIZESTART {
-            // Nothing else has to come to the front after the last program was minimised.
-            // SAFETY: the window belongs to this thread.
-            unsafe { SetTimer(Some(state.window), LOOK_AGAIN, LOOK_AGAIN_MS, None) };
+            state.look_again();
         } else {
             state.follow_foreground();
         }
@@ -709,6 +735,8 @@ mod system {
         pub fn follow_front(&self, _: bool) {}
 
         pub fn ask_to_hide(&self) {}
+
+        pub fn look_again(&self) {}
     }
 
     pub fn is_only_instance() -> bool {

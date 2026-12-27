@@ -13,15 +13,18 @@ use iced::{Element, Size, Subscription, Task, event, keyboard, mouse, window};
 use jiff::Zoned;
 use std::time::{Duration, Instant};
 use std::{io, thread};
+use winfinite_platform::desktop::DesktopEvent;
 use winfinite_platform::media::{Media, MediaCommand, Track, play_alarm};
 use winfinite_platform::power::{self, Battery};
 use winfinite_platform::wallpaper;
-use winfinite_platform::window::{self as native, Area, Handle};
+use winfinite_platform::window::{self as native, Area, Handle, Screen};
 use winfinite_theme::accent_of;
 
 const BEAT: Duration = Duration::from_millis(100);
 /// Enough to find the main colour.
 const WALLPAPER_SIDE: u32 = 96;
+/// The bars start over after this long, because small steps get lost in large numbers.
+const LAP: u128 = 3_600_000;
 
 pub(super) struct IslandWindow {
     pub(super) rules: Island,
@@ -38,6 +41,7 @@ pub(super) struct IslandWindow {
     battery: Option<Battery>,
     cover: Option<image::Handle>,
     accent: Option<winfinite_theme::Color>,
+    wallpaper: Reading,
     ground: Look,
     entering_look: Look,
     leaving_look: Look,
@@ -52,6 +56,15 @@ pub(super) struct IslandWindow {
     limit: Option<Area>,
 }
 
+/// Only one thread reads the wallpaper at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Idle,
+    Busy,
+    /// It changed while it was read.
+    Outdated,
+}
+
 impl IslandWindow {
     pub(super) fn start(look: &Look, mailbox: &Mailbox) -> io::Result<IslandWindow> {
         let pacer = Pacer::start({
@@ -62,10 +75,9 @@ impl IslandWindow {
             let mailbox = mailbox.clone();
             move |track| mailbox.send(Message::Track(track))
         })?;
-        read_wallpaper(mailbox);
         let ground = look.on_island(None);
         let now = Instant::now();
-        Ok(IslandWindow {
+        let mut island = IslandWindow {
             rules: Island::default(),
             handle: None,
             size: island_view::window(look),
@@ -80,6 +92,7 @@ impl IslandWindow {
             battery: power::battery(),
             cover: None,
             accent: None,
+            wallpaper: Reading::Idle,
             entering_look: ground.clone().without_background(),
             leaving_look: ground.clone().without_background(),
             ground,
@@ -91,7 +104,25 @@ impl IslandWindow {
             is_shown: false,
             is_away: false,
             limit: None,
-        })
+        };
+        island.read_wallpaper(mailbox);
+        Ok(island)
+    }
+
+    fn read_wallpaper(&mut self, mailbox: &Mailbox) {
+        if self.wallpaper != Reading::Idle {
+            self.wallpaper = Reading::Outdated;
+            return;
+        }
+        let mailbox = mailbox.clone();
+        let started = thread::Builder::new().spawn(move || {
+            let picture = wallpaper::load(WALLPAPER_SIDE);
+            let accent = picture.and_then(|picture| accent_of(&picture.pixels));
+            mailbox.send(Message::Accent(accent));
+        });
+        if started.is_ok() {
+            self.wallpaper = Reading::Busy;
+        }
     }
 
     pub(super) fn size(&self) -> Size {
@@ -184,6 +215,10 @@ impl IslandWindow {
     /// Lets clicks through wherever nothing is drawn, and hides the window when it is empty.
     fn arrange(&mut self) {
         let Some(handle) = self.handle else { return };
+        // The search opens where the cursor is, and the pill returns to the main screen.
+        if self.is_away && self.rules.face() == Face::Pill && !self.motion.is_moving() {
+            self.place(Screen::Main);
+        }
         let is_needed = self.rules.is_visible() || self.motion.is_moving();
         let shape = self.motion.bounds();
         let area = Area {
@@ -196,10 +231,6 @@ impl IslandWindow {
             native::limit_to(handle, area);
             self.limit = Some(area);
         }
-        // The search opens where the cursor is, and the pill returns to the main screen.
-        if self.is_away && self.rules.face() == Face::Pill && !self.motion.is_moving() {
-            self.place(true);
-        }
         if is_needed == self.is_shown {
             return;
         }
@@ -211,11 +242,23 @@ impl IslandWindow {
         }
     }
 
-    fn place(&mut self, on_main: bool) {
-        self.is_away = !on_main;
-        if let Some(handle) = self.handle {
-            native::place_at_top(handle, self.size.width, on_main);
+    fn place(&mut self, screen: Screen) {
+        match screen {
+            Screen::Main => self.is_away = false,
+            Screen::WithCursor => self.is_away = true,
+            Screen::Same => {}
         }
+        // The other screen may enlarge things more or less.
+        self.limit = None;
+        if let Some(handle) = self.handle {
+            native::place_at_top(handle, self.size.width, screen);
+        }
+    }
+
+    /// Without a mouse button or a finger on it.
+    fn let_go(&mut self) {
+        self.is_pressed = false;
+        self.seek = None;
     }
 
     fn take_focus(&self) {
@@ -240,7 +283,8 @@ impl App {
         island.now = Instant::now();
         island.time = Zoned::now();
         if island.rules.advance(island.now) {
-            thread::spawn(play_alarm);
+            // Without another thread it stays silent, but it still shows.
+            thread::Builder::new().spawn(play_alarm).ok();
         }
         let (rules, look) = (&island.rules, &island.ground);
         island.pill = Pill::new(rules, island.battery, &island.time, island.now, look);
@@ -275,7 +319,7 @@ impl App {
         if let Some(island) = &mut self.island {
             native::float(handle);
             island.handle = Some(handle);
-            island.place(true);
+            island.place(Screen::Main);
         }
         let settled = self.settle();
         if self.is_visible {
@@ -287,7 +331,7 @@ impl App {
     pub(super) fn open_search(&mut self) -> Task<Message> {
         if let Some(island) = &mut self.island {
             island.change(Island::search);
-            island.place(false);
+            island.place(Screen::WithCursor);
         }
         let settled = self.settle();
         if let Some(island) = &self.island {
@@ -299,6 +343,7 @@ impl App {
     /// Back to the pill, or out of sight while a program is in front.
     pub(super) fn close_island(&mut self) -> Task<Message> {
         if let Some(island) = &mut self.island {
+            island.let_go();
             island.change(Island::close);
         }
         self.settle()
@@ -313,11 +358,22 @@ impl App {
         let mut resized = Task::none();
         if size != island.size {
             island.size = size;
-            island.limit = None;
             resized = window::resize(self.window, size);
         }
-        island.place(!island.is_away);
+        island.place(if island.is_away {
+            Screen::Same
+        } else {
+            Screen::Main
+        });
         resized.chain(self.settle())
+    }
+
+    /// The window is on a screen that enlarges things more or less than before.
+    pub(super) fn on_rescaled(&mut self) -> Task<Message> {
+        if let Some(island) = &mut self.island {
+            island.place(Screen::Same);
+        }
+        self.settle()
     }
 
     pub(super) fn on_track(&mut self, track: Option<Track>) -> Task<Message> {
@@ -339,6 +395,9 @@ impl App {
         if let Some(island) = &mut self.island {
             island.accent = accent;
             island.dress(&self.look);
+            if std::mem::replace(&mut island.wallpaper, Reading::Idle) == Reading::Outdated {
+                island.read_wallpaper(&self.mailbox);
+            }
         }
         Task::none()
     }
@@ -352,12 +411,19 @@ impl App {
         self.settle()
     }
 
-    /// The own settings window is a program like any other for the island.
-    pub(super) fn on_settings_in_front(&mut self) -> Task<Message> {
-        if let Some(island) = &mut self.island {
-            island.change(|rules| rules.set_front(Front::App));
+    /// The own settings window is a program like any other for the island. Windows doesn't report
+    /// own windows.
+    pub(super) fn on_settings_in_front(&self, settings: window::Id) -> Task<Message> {
+        if self.island.is_none() {
+            return Task::none();
         }
-        self.settle()
+        let mailbox = self.mailbox.clone();
+        with_handle(settings, move |window| {
+            mailbox.send(Message::Desktop(DesktopEvent::FrontChanged {
+                window,
+                is_app: true,
+            }));
+        })
     }
 
     pub(super) fn on_power(&mut self) -> Task<Message> {
@@ -368,8 +434,8 @@ impl App {
     }
 
     pub(super) fn on_wallpaper(&mut self) -> Task<Message> {
-        if self.island.is_some() {
-            read_wallpaper(&self.mailbox);
+        if let Some(island) = &mut self.island {
+            island.read_wallpaper(&self.mailbox);
         }
         Task::none()
     }
@@ -427,7 +493,10 @@ impl App {
     }
 
     /// Pulling the pill down opens the search.
-    pub(super) fn on_drag(&mut self, y: f32) -> Task<Message> {
+    pub(super) fn on_drag(&mut self, y: Option<f32>) -> Task<Message> {
+        let Some(y) = y else {
+            return self.on_island(Event::Released);
+        };
         let is_pulled = self
             .island
             .as_ref()
@@ -451,7 +520,7 @@ impl App {
             battery: island.battery,
             cover: island.cover.as_ref(),
             seek: island.seek,
-            beat: island.now.duration_since(island.started).as_secs_f32(),
+            beat: (island.now.duration_since(island.started).as_millis() % LAP) as f32 / 1000.0,
             now: island.now,
             time: &island.time,
             launcher: &self.launcher,
@@ -471,13 +540,13 @@ impl App {
     }
 }
 
-fn drag(event: iced::Event, _: event::Status, _: window::Id) -> Option<Message> {
+fn drag(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-            Some(Message::Dragged(position.y))
+            Some(Message::Dragged(window, Some(position.y)))
         }
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::Island(Event::Released))
+            Some(Message::Dragged(window, None))
         }
         _ => None,
     }
@@ -492,15 +561,6 @@ fn escape(event: iced::Event, _: event::Status, window: window::Id) -> Option<Me
         }) => Some(Message::Escape(window)),
         _ => None,
     }
-}
-
-fn read_wallpaper(mailbox: &Mailbox) {
-    let mailbox = mailbox.clone();
-    thread::spawn(move || {
-        let picture = wallpaper::load(WALLPAPER_SIDE);
-        let accent = picture.and_then(|picture| accent_of(&picture.pixels));
-        mailbox.send(Message::Accent(accent));
-    });
 }
 
 /// Sends the native handle of a new window.

@@ -6,7 +6,7 @@ use iced::widget::{Space, button, column, container, image, row, text};
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Background, Center, Color, Element, Fill, Size, Task, Theme, border, theme, window};
 use std::time::{Duration, Instant};
-use winfinite_platform::window::{Area, Handle, limit_to, place_at_top};
+use winfinite_platform::window::{Area, Handle, Screen, limit_to, place_at_top};
 use winfinite_theme::{Environment, Library, Surface, resolve};
 use winfinite_ui::app::sample;
 use winfinite_ui::icon_store::IconStore;
@@ -97,7 +97,7 @@ impl Test {
             gaps: Vec::new(),
         };
         let place = test.with_window(move |handle| {
-            place_at_top(handle, size.width * scale, true);
+            place_at_top(handle, size.width * scale, Screen::Main);
         });
         let begin = opened.discard().chain(place).chain(test.limit());
         let begin = begin.chain(after(Duration::from_secs(2), Message::Ready));

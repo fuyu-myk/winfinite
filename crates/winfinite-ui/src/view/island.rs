@@ -429,9 +429,12 @@ fn progress<'a>(scene: &Scene<'a>, track: &Track, look: &'a Look) -> Element<'a,
     if track.length.is_zero() {
         return Space::new().height(height).into();
     }
-    let share = track.position(scene.now).as_secs_f32() / track.length.as_secs_f32();
-    let share = scene.seek.unwrap_or((share * 1000.0) as u16);
-    let position = track.length * u32::from(share) / 1000;
+    let now = track.position(scene.now);
+    let share = (now.as_secs_f32() / track.length.as_secs_f32() * 1000.0) as u16;
+    let share = scene.seek.unwrap_or(share);
+    let position = scene
+        .seek
+        .map_or(now, |share| track.length * u32::from(share) / 1000);
     let muted = look.color(look.palette().muted);
     let time = |time: Duration| small(clock(time.as_secs()), look).color(muted);
     let rail = slider(0..=1000, share, Event::SeekTo)

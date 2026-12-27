@@ -13,6 +13,15 @@ pub struct Area {
     pub height: f32,
 }
 
+/// Where to put a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Main,
+    WithCursor,
+    /// Where the window already is.
+    Same,
+}
+
 pub use system::{
     activate, apply_surface, float, hide, limit_to, place_at_top, place_under_cursor,
     remove_buttons, set_app_icon, show, wait_for_screen,
@@ -21,7 +30,7 @@ pub use system::{
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{Area, Handle};
+    use super::{Area, Handle, Screen};
     use std::ffi::c_void;
     use std::thread;
     use std::time::Duration;
@@ -35,7 +44,7 @@ mod system {
     };
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, SetWindowRgn,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, SetWindowRgn,
     };
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -179,16 +188,20 @@ mod system {
         unsafe { SetWindowPos(hwnd(window), None, x, y, 0, 0, flags) }.ok()
     }
 
-    /// Puts a window of this logical width at the top of a screen, in the middle. That is the main
-    /// screen or the one with the cursor.
-    pub fn place_at_top(window: Handle, width: f32, on_main: bool) -> Option<()> {
+    /// Puts a window of this logical width at the top of a screen, in the middle.
+    pub fn place_at_top(window: Handle, width: f32, screen: Screen) -> Option<()> {
         let mut spot = POINT::default();
-        // SAFETY: the output is writable. The main screen starts at zero.
+        // SAFETY: the output is writable, and the window handle came from the UI toolkit. The main
+        // screen starts at zero.
         let monitor = unsafe {
-            if !on_main {
+            if screen == Screen::WithCursor {
                 GetCursorPos(&raw mut spot).ok()?;
             }
-            MonitorFromPoint(spot, MONITOR_DEFAULTTOPRIMARY)
+            if screen == Screen::Same {
+                MonitorFromWindow(hwnd(window), MONITOR_DEFAULTTOPRIMARY)
+            } else {
+                MonitorFromPoint(spot, MONITOR_DEFAULTTOPRIMARY)
+            }
         };
         let (work, scale) = work_area(monitor)?;
         let x = work.left + (work.right - work.left - (width * scale).round() as i32) / 2;
@@ -279,7 +292,7 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::{Area, Handle};
+    use super::{Area, Handle, Screen};
     use std::thread;
     use std::time::Duration;
     use winfinite_theme::Surface;
@@ -292,7 +305,7 @@ mod system {
         None
     }
 
-    pub fn place_at_top(_: Handle, _: f32, _: bool) -> Option<()> {
+    pub fn place_at_top(_: Handle, _: f32, _: Screen) -> Option<()> {
         None
     }
 

@@ -57,7 +57,8 @@ pub enum Message {
     /// The island asked to be woken up now.
     Paced,
     /// The mouse moved to this height while it holds the pill.
-    Dragged(f32),
+    /// How far down, or nothing when the button was let go.
+    Dragged(window::Id, Option<f32>),
     Escape(window::Id),
     Track(Option<Track>),
     Accent(Option<winfinite_theme::Color>),
@@ -265,7 +266,8 @@ impl App {
             Message::IslandReady(id, handle) if id == self.window => self.island_ready(handle),
             Message::IslandReady(..) => Task::none(),
             Message::Paced => self.on_pace(),
-            Message::Dragged(y) => self.on_drag(y),
+            Message::Dragged(id, y) if id == self.window => self.on_drag(y),
+            Message::Dragged(..) => Task::none(),
             Message::Escape(id) if id == self.window => self.leave(),
             Message::Escape(_) => Task::none(),
             Message::Track(track) => self.on_track(track),
@@ -301,6 +303,7 @@ impl App {
             DesktopEvent::TimeChanged => self.settle(),
             DesktopEvent::FrontChanged { window, is_app } => self.on_front(window, is_app),
             DesktopEvent::HideActivity => self.hide_activity(),
+            DesktopEvent::MenuClosed => self.leave(),
             DesktopEvent::PreferencesChanged => {
                 let now = preferences::read();
                 if now == self.preferences {
@@ -418,7 +421,12 @@ impl App {
         if self.settings_window == Some(id) {
             match event {
                 window::Event::Closed => self.close_page(),
-                window::Event::Focused => return self.on_settings_in_front(),
+                window::Event::Focused => return self.on_settings_in_front(id),
+                window::Event::Unfocused if self.island.is_some() => {
+                    if let Some(desktop) = &self.desktop {
+                        desktop.look_again();
+                    }
+                }
                 _ => {}
             }
             return Task::none();
@@ -428,6 +436,7 @@ impl App {
         }
         match event {
             window::Event::Focused => self.had_focus = true,
+            window::Event::Rescaled(_) => return self.on_rescaled(),
             window::Event::Unfocused if self.had_focus => {
                 self.had_focus = self.island.is_none();
                 return self.collapse();
@@ -448,13 +457,13 @@ impl App {
         }
     }
 
-    /// Closes whatever is open and goes back to what was in front before.
+    /// Closes whatever is open and goes back to what was in front before. Windows only allows that
+    /// to the program in front, so it comes first.
     fn leave(&mut self) -> Task<Message> {
-        let closed = self.collapse();
         if let Some(island) = &self.island {
             island.give_focus_back();
         }
-        closed
+        self.collapse()
     }
 
     fn search(&mut self, text: String) -> Task<Message> {

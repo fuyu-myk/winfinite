@@ -146,9 +146,6 @@ impl Island {
             self.show_again(Activity::Music);
         }
         self.track = track;
-        if self.track.is_none() && self.face == Face::Panel(Activity::Music) {
-            self.close();
-        }
     }
 
     pub fn set_timer(&mut self, timer: Timer) {
@@ -322,8 +319,10 @@ mod tests {
         island.set_track(track("A", true, now), after(now, 121));
         island.open(None, after(now, 122));
         assert_eq!(island.face(), Face::Panel(Activity::Music));
+        // Some programs report nothing for a moment between two pieces.
         island.set_track(None, after(now, 123));
-        assert_eq!(island.face(), Face::Pill);
+        assert_eq!(island.face(), Face::Panel(Activity::Music));
+        assert_eq!(island.activities(after(now, 123)), []);
     }
 
     #[test]

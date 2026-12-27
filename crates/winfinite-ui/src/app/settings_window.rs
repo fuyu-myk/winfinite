@@ -3,6 +3,7 @@
 use super::island_window::IslandWindow;
 use super::windows::{open_window, with_handle};
 use super::{App, Message};
+use crate::island::Front;
 use crate::look::Look;
 use crate::page::{self, Page};
 use crate::view::launcher as launcher_view;
@@ -158,7 +159,11 @@ impl App {
     fn switch_island(&mut self) -> Task<Message> {
         if self.settings.island {
             match IslandWindow::start(&self.look, &self.mailbox) {
-                Ok(island) => self.island = Some(island),
+                Ok(mut island) => {
+                    // The settings are in front now.
+                    island.rules.set_front(Front::App);
+                    self.island = Some(island);
+                }
                 Err(e) => {
                     self.page
                         .complain(format!("The island can't be shown: {e}"));
@@ -177,7 +182,9 @@ impl App {
         self.window_size = launcher_view::size(&self.launcher, &self.look);
         let (window, opened) = open_window(self.island.as_ref(), self.window_size, &self.mailbox);
         self.window = window;
-        Task::batch([close, opened])
+        let settings = self.settings_window;
+        let in_front = settings.map_or_else(Task::none, |id| self.on_settings_in_front(id));
+        Task::batch([close, opened, in_front])
     }
 
     fn set_hotkey(&mut self, hotkey: Hotkey) {
