@@ -84,10 +84,27 @@ Each widget is a small window of its own behind all programs. It never takes the
 Win+D doesn't minimise them. It raises the desktop above them, which Windows calls `WorkerW` or, since
 Windows 11 24H2, `Progman`. An ordinary window can't pass it, but one that was topmost for a moment
 can. So the widgets do that when the desktop comes to the front above them, and return to the bottom
-when a program does. Making them children of the desktop window would also work, but then a hang in
+when it goes back. Making them children of the desktop window would also work, but then a hang in
 WinFinite could freeze Explorer.
 
+If the desktop has the keyboard already, Windows 11 24H2 reports no change of focus for Win+D. Only
+the order of Explorer's windows changes, so that is watched too.
+
+A place is saved with the free area of its screen and the scale. After either changes, a widget keeps
+its distance to the nearer edges, so an arrangement stays together.
+
 Bars that move with the music rest while a program is in front.
+
+Processor time (of one processor) and private memory on GitHub's machines, without a graphics card:
+
+| On the desktop | Processor | Memory |
+| --- | --- | --- |
+| Five widgets at rest | 0.0 % | 7 MB |
+| Five widgets, with music and a running timer | 0.5 % | 8 MB |
+| Five widgets and the island, with a running timer | 0.3 % | 10 to 12 MB |
+
+Opening the island takes 0.4 to 0.5 ms of processor time for each picture with five widgets, and
+0.2 ms without.
 
 ## Who sees which results
 

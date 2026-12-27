@@ -137,6 +137,7 @@ The island and the widgets read the current song from Windows' own media control
 - The island and the widgets take no colour from a wallpaper on a server, because reading it would mean connecting there.
 - Music comes from programs that report it to Windows. Others don't show up.
 - The calendar shows the month, not your appointments.
+- Widgets can be used by touch, but only moved with a mouse or touchpad.
 - With Everything as the source, full-width and half-width forms match only partly.
 
 ## Everything
