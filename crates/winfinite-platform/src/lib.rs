@@ -8,6 +8,7 @@ pub mod hotkey;
 pub mod icons;
 pub mod media;
 pub mod picture;
+pub mod pinned;
 pub mod power;
 pub mod preferences;
 pub mod shell;

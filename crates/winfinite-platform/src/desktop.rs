@@ -24,8 +24,17 @@ pub enum DesktopEvent {
     },
     /// Chosen from the menu of an activity.
     HideActivity,
-    /// The menu of an activity left the keyboard to nobody.
+    /// Chosen from the menu of a widget.
+    RemoveWidget,
+    /// A menu left the keyboard to nobody.
     MenuClosed,
+}
+
+/// What a menu is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Activity,
+    Widget,
 }
 
 /// Whether the hotkey should stay away while this program is in front.
@@ -48,7 +57,7 @@ pub use system::{Desktop, is_only_instance, quit_running_copy};
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{DesktopEvent, is_paused_in};
+    use super::{DesktopEvent, Subject, is_paused_in};
     use crate::front::{front, program_of};
     use crate::hotkey::{Hotkey, HotkeyError, Key};
     use crate::window::Handle;
@@ -109,6 +118,7 @@ mod system {
     const MENU_SETTINGS: usize = 2;
     const MENU_QUIT: usize = 3;
     const MENU_HIDE: usize = 4;
+    const MENU_REMOVE: usize = 5;
 
     /// Tells a copy that is already running to show itself. Returns whether this is the first one.
     pub fn is_only_instance() -> bool {
@@ -153,7 +163,7 @@ mod system {
         SetHotkey(Hotkey, SyncSender<Result<(), HotkeyError>>),
         PauseIn(Vec<String>),
         FollowFront(bool),
-        AskToHide,
+        AskAbout(Subject),
         LookAgain,
         Stop,
     }
@@ -211,9 +221,9 @@ mod system {
             self.send(Command::FollowFront(is_wanted));
         }
 
-        /// Shows the menu of an activity at the mouse pointer.
-        pub fn ask_to_hide(&self) {
-            self.send(Command::AskToHide);
+        /// Shows a menu at the mouse pointer.
+        pub fn ask_about(&self, subject: Subject) {
+            self.send(Command::AskAbout(subject));
         }
 
         /// Looks at what is in front once more in a moment. Own windows aren't watched.
@@ -387,16 +397,7 @@ mod system {
                         self.follows_front.set(is_wanted);
                         self.follow_foreground();
                     }
-                    Command::AskToHide => {
-                        let items = [(MENU_HIDE, w!("Hide this activity"))];
-                        if self.choose_from_menu(&items) == Some(MENU_HIDE) {
-                            (self.events)(DesktopEvent::HideActivity);
-                        }
-                        // SAFETY: takes no arguments.
-                        if unsafe { GetForegroundWindow() } == self.window {
-                            (self.events)(DesktopEvent::MenuClosed);
-                        }
-                    }
+                    Command::AskAbout(subject) => self.show_menu_of(subject),
                     Command::LookAgain => self.look_again(),
                     Command::Stop => {
                         // SAFETY: the window belongs to this thread and is destroyed once.
@@ -552,12 +553,35 @@ mod system {
                 (MENU_SETTINGS, w!("Settings")),
                 (MENU_QUIT, w!("Quit")),
             ];
-            match self.choose_from_menu(&items) {
+            self.offer(&items);
+        }
+
+        fn show_menu_of(&self, subject: Subject) {
+            let has_chosen_window = match subject {
+                Subject::Activity => self.offer(&[(MENU_HIDE, w!("Hide this activity"))]),
+                Subject::Widget => self.offer(&[
+                    (MENU_REMOVE, w!("Remove widget")),
+                    (MENU_SETTINGS, w!("Settings")),
+                ]),
+            } == Some(MENU_SETTINGS);
+            // SAFETY: takes no arguments.
+            if !has_chosen_window && unsafe { GetForegroundWindow() } == self.window {
+                (self.events)(DesktopEvent::MenuClosed);
+            }
+        }
+
+        /// Reports and returns what was chosen.
+        fn offer(&self, items: &[(usize, PCWSTR)]) -> Option<usize> {
+            let chosen = self.choose_from_menu(items);
+            match chosen {
                 Some(MENU_OPEN) => (self.events)(DesktopEvent::Show),
                 Some(MENU_SETTINGS) => (self.events)(DesktopEvent::OpenSettings),
                 Some(MENU_QUIT) => (self.events)(DesktopEvent::Quit),
+                Some(MENU_HIDE) => (self.events)(DesktopEvent::HideActivity),
+                Some(MENU_REMOVE) => (self.events)(DesktopEvent::RemoveWidget),
                 _ => {}
             }
+            chosen
         }
 
         /// Quitting is set apart from the rest.
@@ -714,7 +738,7 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::DesktopEvent;
+    use super::{DesktopEvent, Subject};
     use crate::hotkey::{Hotkey, HotkeyError};
     use std::io;
 
@@ -734,7 +758,7 @@ mod system {
 
         pub fn follow_front(&self, _: bool) {}
 
-        pub fn ask_to_hide(&self) {}
+        pub fn ask_about(&self, _: Subject) {}
 
         pub fn look_again(&self) {}
     }

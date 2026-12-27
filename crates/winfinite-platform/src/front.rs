@@ -10,9 +10,14 @@ pub(crate) enum Kind {
     Shell,
 }
 
+/// Windows shows the icons in either of these.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_desktop(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn kind(class: &str, program: &str) -> Kind {
-    const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
     const SHELL_CLASSES: [&str; 9] = [
         "Shell_TrayWnd",
         "Shell_SecondaryTrayWnd",
@@ -31,7 +36,7 @@ fn kind(class: &str, program: &str) -> Kind {
         "ShellHost.exe",
     ];
     let program = program.rsplit('\\').next().unwrap_or(program);
-    if DESKTOP.contains(&class) {
+    if is_desktop(class) {
         Kind::Desktop
     } else if class.is_empty()
         || SHELL_CLASSES.contains(&class)
@@ -46,7 +51,7 @@ fn kind(class: &str, program: &str) -> Kind {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{front, program_of};
+pub(crate) use system::{class_of, front, program_of};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -106,7 +111,7 @@ mod system {
         kind(&class_of(window), &program_of(window).unwrap_or_default())
     }
 
-    fn class_of(window: HWND) -> String {
+    pub fn class_of(window: HWND) -> String {
         let mut class = [0; 256];
         // SAFETY: the output is writable. A window that is gone has no class.
         let length = unsafe { GetClassNameW(window, &mut class) };

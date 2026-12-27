@@ -23,9 +23,11 @@ pub enum Screen {
 }
 
 pub use system::{
-    activate, apply_surface, float, hide, limit_to, place_at_top, place_under_cursor,
+    activate, apply_surface, float, hide, limit_to, pin, place_at_top, place_under_cursor,
     remove_buttons, set_app_icon, show, wait_for_screen,
 };
+#[cfg(windows)]
+pub(crate) use system::{hwnd, work_area};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -53,7 +55,8 @@ mod system {
         GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
         SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
         SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_SETICON,
-        WM_STYLECHANGING, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WM_STYLECHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_SYSMENU,
     };
     use windows::core::{BOOL, Result};
     use winfinite_theme::Surface;
@@ -92,27 +95,37 @@ mod system {
     /// Keeps the minimise, maximise and close buttons away, which Windows draws over the content
     /// of windows with a material. Call this on the window's own thread.
     pub fn remove_buttons(window: Handle) -> bool {
-        keep_style(hwnd(window), false)
+        keep_style(hwnd(window), 0)
     }
 
     /// Makes a window part of the desktop: it isn't listed among the open windows, stays on every
     /// virtual desktop, and appears without the animation of Windows. Call this on the window's
     /// own thread.
     pub fn float(window: Handle) -> bool {
+        be_plain(window);
+        keep_style(hwnd(window), WS_EX_TOOLWINDOW.0)
+    }
+
+    /// As [`float`], and clicks don't give the window the keyboard.
+    pub fn pin(window: Handle) -> bool {
+        be_plain(window);
+        keep_style(hwnd(window), (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0)
+    }
+
+    /// This only looks better.
+    fn be_plain(window: Handle) {
         let window = hwnd(window);
-        // This only looks better.
         set(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(true)).ok();
         set(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND).ok();
-        keep_style(window, true)
     }
 
     /// The UI toolkit asks for its own styles again whenever something changes, so its requests
     /// are changed on their way.
-    fn keep_style(window: HWND, is_floating: bool) -> bool {
+    fn keep_style(window: HWND, extended: u32) -> bool {
         // SAFETY: the window belongs to this thread and `with_style` keeps no data.
         unsafe {
             let is_set =
-                SetWindowSubclass(window, Some(with_style), 1, usize::from(is_floating)).as_bool();
+                SetWindowSubclass(window, Some(with_style), 1, extended as usize).as_bool();
             for part in [GWL_STYLE, GWL_EXSTYLE] {
                 SetWindowLongPtrW(window, part, GetWindowLongPtrW(window, part));
             }
@@ -126,7 +139,7 @@ mod system {
         wparam: WPARAM,
         lparam: LPARAM,
         _: usize,
-        is_floating: usize,
+        extended: usize,
     ) -> LRESULT {
         if message == WM_STYLECHANGING {
             let buttons = WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
@@ -134,8 +147,8 @@ mod system {
             let style = unsafe { &mut (*(lparam.0 as *mut STYLESTRUCT)).styleNew };
             if wparam.0 as i32 == GWL_STYLE.0 {
                 *style &= !buttons.0;
-            } else if is_floating != 0 {
-                *style |= WS_EX_TOOLWINDOW.0;
+            } else {
+                *style |= extended as u32;
             }
         }
         // SAFETY: passes on what Windows sent.
@@ -255,7 +268,7 @@ mod system {
     }
 
     /// The free area of a screen in pixels, and how much things are enlarged on it.
-    fn work_area(monitor: HMONITOR) -> Option<(RECT, f32)> {
+    pub(crate) fn work_area(monitor: HMONITOR) -> Option<(RECT, f32)> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -285,7 +298,7 @@ mod system {
         }
     }
 
-    fn hwnd(window: Handle) -> HWND {
+    pub(crate) fn hwnd(window: Handle) -> HWND {
         HWND(window.0 as *mut c_void)
     }
 }
@@ -314,6 +327,10 @@ mod system {
     pub fn hide(_: Handle) {}
 
     pub fn float(_: Handle) -> bool {
+        false
+    }
+
+    pub fn pin(_: Handle) -> bool {
         false
     }
 

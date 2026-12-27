@@ -5,6 +5,8 @@ use winfinite_theme::Environment;
 pub struct Preferences {
     pub environment: Environment,
     pub prefers_dark: bool,
+    /// Days from Monday to the day that weeks start with.
+    pub week_start: i8,
 }
 
 impl Default for Preferences {
@@ -12,6 +14,7 @@ impl Default for Preferences {
         Preferences {
             environment: Environment::default(),
             prefers_dark: true,
+            week_start: 0,
         }
     }
 }
@@ -55,7 +58,14 @@ mod system {
                 text_scale: text_scale(),
             },
             prefers_dark: personalize("AppsUseLightTheme") == Some(0),
+            week_start: week_start().unwrap_or(0),
         }
+    }
+
+    fn week_start() -> Option<i8> {
+        let region = CURRENT_USER.open(r"Control Panel\International").ok()?;
+        let day = region.get_string("iFirstDayOfWeek").ok()?.parse().ok()?;
+        (0..7).contains(&day).then_some(day)
     }
 
     fn personalize(value: &str) -> Option<u32> {
