@@ -159,7 +159,7 @@ public static class Desk {
     // Programs for moving wallpapers ask Explorer like this to put the icons into a window of their own.
     public static void SplitDesktop() {
         IntPtr result;
-        SendMessageTimeout(FindWindow("Progman", null), 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out result);
+        SendMessageTimeout(FindWindow("Progman", null), 0x052C, (IntPtr)13, (IntPtr)1, 0, 1000, out result);
     }
     // Pressed and let go before anyone can react.
     public static void Tap(int x, int y) {
