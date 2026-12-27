@@ -19,3 +19,5 @@ pub mod window;
 
 #[cfg(windows)]
 mod com;
+#[cfg(windows)]
+mod hooks;

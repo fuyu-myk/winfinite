@@ -59,6 +59,7 @@ pub use system::{Desktop, is_only_instance, quit_running_copy};
 mod system {
     use super::{DesktopEvent, Subject, is_paused_in};
     use crate::front::{front, program_of};
+    use crate::hooks::{Hooks, is_on_screen};
     use crate::hotkey::{Hotkey, HotkeyError, Key};
     use crate::window::Handle;
     use std::cell::{Cell, OnceCell, RefCell};
@@ -75,7 +76,7 @@ mod system {
     use windows::Win32::System::Threading::{
         CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
-    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
         UnregisterHotKey, VK_F1, VK_OEM_3, VK_RETURN, VK_SPACE,
@@ -85,14 +86,14 @@ mod system {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
-        EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, KillTimer,
-        LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PBT_APMPOWERSTATUSCHANGE,
-        PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW,
-        RegisterWindowMessageW, SM_CXSMICON, SPI_SETDESKWALLPAPER, SetForegroundWindow, SetTimer,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_OBJECT_REORDER,
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GetCursorPos,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HICON,
+        IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
+        MF_STRING, MSG, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+        PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SPI_SETDESKWALLPAPER,
+        SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
         WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
         WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
         WS_POPUP,
@@ -268,7 +269,7 @@ mod system {
         is_lost: Cell<bool>,
         paused_apps: RefCell<Vec<String>>,
         follows_front: Cell<bool>,
-        hooks: RefCell<Vec<(u32, HWINEVENTHOOK)>>,
+        hooks: Hooks,
     }
 
     fn run_messages() {
@@ -323,7 +324,7 @@ mod system {
                 is_lost: Cell::new(false),
                 paused_apps: RefCell::default(),
                 follows_front: Cell::new(false),
-                hooks: RefCell::default(),
+                hooks: Hooks::new(Some(on_window_event)),
             });
             state.add_tray_icon();
             STATE.with(|slot| slot.set(state)).ok();
@@ -367,14 +368,17 @@ mod system {
                 }
                 WM_DESTROY => {
                     self.unregister();
-                    self.set_hook(EVENT_SYSTEM_FOREGROUND, false);
-                    self.set_hook(EVENT_SYSTEM_MINIMIZESTART, false);
+                    self.hooks.clear();
                     self.remove_tray_icon();
                     // SAFETY: ends the message loop of this thread.
                     unsafe { PostQuitMessage(0) };
                 }
                 // Explorer restarted and lost all tray icons.
-                _ if message == self.taskbar_created => self.add_tray_icon(),
+                _ if message == self.taskbar_created => {
+                    self.add_tray_icon();
+                    self.hooks.clear();
+                    self.follow_foreground();
+                }
                 _ => return false,
             }
             true
@@ -466,11 +470,12 @@ mod system {
             // A lost hotkey may be free again once another window is in front.
             let has_paused_apps = !self.paused_apps.borrow().is_empty();
             let follows_front = self.follows_front.get();
-            self.set_hook(
+            self.hooks.set(
                 EVENT_SYSTEM_FOREGROUND,
                 self.is_lost.get() || follows_front || has_paused_apps,
             );
-            self.set_hook(EVENT_SYSTEM_MINIMIZESTART, follows_front);
+            self.hooks.set(EVENT_SYSTEM_MINIMIZESTART, follows_front);
+            self.hooks.set(EVENT_OBJECT_REORDER, follows_front);
         }
 
         /// Nothing else has to come to the front after the last program was minimised.
@@ -487,31 +492,6 @@ mod system {
                     (self.events)(DesktopEvent::HotkeyLost(lost));
                 }
                 Err(_) => {}
-            }
-        }
-
-        /// Watches which window is in front. This only receives notifications and doesn't load
-        /// anything into other programs.
-        fn set_hook(&self, event: u32, is_wanted: bool) {
-            let mut hooks = self.hooks.borrow_mut();
-            let known = hooks.iter().position(|(known, _)| *known == event);
-            match known {
-                None if is_wanted => {
-                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-                    // SAFETY: the callback lives as long as the program and runs on this thread.
-                    let hook = unsafe {
-                        SetWinEventHook(event, event, None, Some(on_foreground), 0, 0, flags)
-                    };
-                    if !hook.is_invalid() {
-                        hooks.push((event, hook));
-                    }
-                }
-                Some(index) if !is_wanted => {
-                    let (_, hook) = hooks.swap_remove(index);
-                    // SAFETY: installed by this thread and removed once.
-                    unsafe { UnhookWinEvent(hook) }.ok().ok();
-                }
-                _ => {}
             }
         }
 
@@ -622,10 +602,10 @@ mod system {
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
 
-    extern "system" fn on_foreground(
+    extern "system" fn on_window_event(
         _: HWINEVENTHOOK,
         event: u32,
-        _: HWND,
+        window: HWND,
         _: i32,
         _: i32,
         _: u32,
@@ -634,10 +614,15 @@ mod system {
         let Some(state) = STATE.with(|slot| slot.get().cloned()) else {
             return;
         };
-        if event == EVENT_SYSTEM_MINIMIZESTART {
-            state.look_again();
-        } else {
-            state.follow_foreground();
+        match event {
+            EVENT_SYSTEM_MINIMIZESTART => state.look_again(),
+            // If the desktop has the keyboard already, Win+D only changes the order.
+            EVENT_OBJECT_REORDER => {
+                if is_on_screen(window) && front().is_some_and(|(_, is_app)| !is_app) {
+                    state.follow_foreground();
+                }
+            }
+            _ => state.follow_foreground(),
         }
     }
 
