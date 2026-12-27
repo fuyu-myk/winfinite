@@ -2,6 +2,7 @@
 
 pub mod motion;
 pub mod pacer;
+pub mod reveal;
 mod state;
 pub mod timer;
 

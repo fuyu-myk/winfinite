@@ -47,7 +47,7 @@ fn kind(class: &str, program: &str) -> Kind {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{is_app_in_front, program_of};
+pub(crate) use system::{front, program_of};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -66,17 +66,37 @@ mod system {
     };
     use windows::core::{BOOL, PWSTR};
 
-    /// Whether a program is in front of the desktop. Nothing if that can't be told, such as while
-    /// Start is open above a program.
-    pub fn is_app_in_front() -> Option<bool> {
+    /// The window in front and whether it is a program instead of the desktop. Nothing if that
+    /// can't be told, such as while Start is open above a program.
+    pub fn front() -> Option<(HWND, bool)> {
         // SAFETY: takes no arguments.
         let window = unsafe { GetForegroundWindow() };
-        match kind_of(window) {
-            Kind::Desktop => Some(false),
-            Kind::App => Some(true),
-            // After the last program was minimised, the taskbar can stay in front.
-            Kind::Shell => (!is_any_app_open()).then_some(false),
+        if is_own(window) {
+            return None;
         }
+        let is_app = match kind_of(window) {
+            Kind::Desktop => false,
+            Kind::App if is_minimised(window) => is_any_app_open(),
+            Kind::App => true,
+            // After the last program was minimised, the taskbar can stay in front.
+            Kind::Shell if is_any_app_open() => return None,
+            Kind::Shell => false,
+        };
+        Some((window, is_app))
+    }
+
+    fn is_own(window: HWND) -> bool {
+        let mut process = 0;
+        // SAFETY: the output is writable.
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&raw mut process));
+            process == GetCurrentProcessId()
+        }
+    }
+
+    fn is_minimised(window: HWND) -> bool {
+        // SAFETY: a window that is gone isn't minimised.
+        unsafe { IsIconic(window) }.as_bool()
     }
 
     fn kind_of(window: HWND) -> Kind {
@@ -126,21 +146,18 @@ mod system {
     }
 
     fn is_shown(window: HWND) -> bool {
-        let mut process = 0;
         let mut cloaked = 0_u32;
-        // SAFETY: the outputs are writable and correctly sized.
+        // SAFETY: the output is writable and correctly sized.
         unsafe {
-            if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+            if !IsWindowVisible(window).as_bool() || is_minimised(window) || is_own(window) {
                 return false;
             }
-            GetWindowThreadProcessId(window, Some(&raw mut process));
             let size = size_of::<u32>() as u32;
             let output = (&raw mut cloaked).cast::<c_void>();
             // Windows on other virtual desktops and suspended apps count as visible otherwise.
             DwmGetWindowAttribute(window, DWMWA_CLOAKED, output, size).ok();
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
-            let is_helper = style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0;
-            cloaked == 0 && !is_helper && process != GetCurrentProcessId()
+            cloaked == 0 && style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 == 0
         }
     }
 }

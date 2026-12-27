@@ -49,6 +49,7 @@ pub enum Event {
     Theme(ThemeChoice),
     LightTheme(ThemeChoice),
     MatchWindows(bool),
+    Island(bool),
     ThemeName(String),
     ThemeFont(String),
     Surface(Surface),
@@ -227,6 +228,7 @@ impl Page {
                 Effect::Changed
             }
             Event::StartWithWindows(wanted) => Effect::StartWithWindows(wanted),
+            Event::Island(wanted) => changed(&mut settings.island, wanted),
             Event::RememberOpened(wanted) => changed(&mut settings.remember_opened, wanted),
             Event::ClearHistory => Effect::ClearHistory,
             Event::Backend(backend) => changed(&mut settings.backend, backend),

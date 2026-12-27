@@ -1,4 +1,3 @@
-use iced::Size;
 use std::time::{Duration, Instant};
 
 /// How fast the spring swings, in radians per second.
@@ -15,15 +14,27 @@ pub struct Shape {
     pub width: f32,
     pub height: f32,
     pub radius: f32,
+    /// The room that a small circle on the right takes, or 0 without one.
+    pub bubble: f32,
 }
 
 impl Shape {
+    pub const fn new(width: f32, height: f32, radius: f32) -> Shape {
+        Shape {
+            width,
+            height,
+            radius,
+            bubble: 0.0,
+        }
+    }
+
     fn mix(self, other: Shape, share: f32) -> Shape {
         let mix = |from: f32, to: f32| from + (to - from) * share;
         Shape {
             width: mix(self.width, other.width).max(0.0),
             height: mix(self.height, other.height).max(0.0),
             radius: mix(self.radius, other.radius).max(0.0),
+            bubble: mix(self.bubble, other.bubble).max(0.0),
         }
     }
 }
@@ -94,12 +105,52 @@ impl Motion {
     }
 
     /// Everything the shape can cover until it rests.
-    pub fn bounds(&self) -> Size {
-        let widest = |from: f32, to: f32| from.max(to + (to - from).max(0.0) * OVERSHOOT);
-        Size::new(
-            widest(self.from.width, self.to.width).ceil(),
-            widest(self.from.height, self.to.height).ceil(),
-        )
+    pub fn bounds(&self) -> Shape {
+        let widest = |from: f32, to: f32| from.max(to + (to - from).max(0.0) * OVERSHOOT).ceil();
+        Shape {
+            width: widest(self.from.width, self.to.width),
+            height: widest(self.from.height, self.to.height),
+            bubble: widest(self.from.bubble, self.to.bubble),
+            ..self.to
+        }
+    }
+}
+
+/// Replaces one content with another while the shape changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Fade(Option<Instant>);
+
+impl Fade {
+    pub fn start(now: Instant) -> Fade {
+        Fade(Some(now))
+    }
+
+    fn share(&self, now: Instant) -> f32 {
+        self.0.map_or(1.0, |started| {
+            now.saturating_duration_since(started).as_secs_f32() / DURATION.as_secs_f32()
+        })
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.0.is_some()
+    }
+
+    #[must_use]
+    pub fn advance(self, now: Instant) -> Fade {
+        if self.entering(now) < 1.0 {
+            self
+        } else {
+            Fade(None)
+        }
+    }
+
+    /// How visible the old content still is.
+    pub fn leaving(&self, now: Instant) -> f32 {
+        (1.0 - self.share(now) / 0.3).max(0.0)
+    }
+
+    pub fn entering(&self, now: Instant) -> f32 {
+        ((self.share(now) - 0.2) / 0.4).clamp(0.0, 1.0)
     }
 }
 
@@ -114,16 +165,8 @@ fn spring(seconds: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const PILL: Shape = Shape {
-        width: 240.0,
-        height: 36.0,
-        radius: 18.0,
-    };
-    const PANEL: Shape = Shape {
-        width: 420.0,
-        height: 200.0,
-        radius: 28.0,
-    };
+    const PILL: Shape = Shape::new(240.0, 36.0, 18.0);
+    const PANEL: Shape = Shape::new(420.0, 200.0, 28.0);
 
     #[test]
     fn it_starts_and_ends_at_the_exact_shapes() {
@@ -161,5 +204,18 @@ mod tests {
         assert_eq!(back.shape(halfway), shape);
         assert_eq!(back.target(), PILL);
         assert_eq!(back.towards(PILL, now + DURATION), back);
+    }
+
+    #[test]
+    fn contents_never_disappear_both() {
+        let now = Instant::now();
+        let fade = Fade::start(now);
+        assert_eq!((fade.leaving(now), fade.entering(now)), (1.0, 0.0));
+        for step in 0..420 {
+            let time = now + Duration::from_millis(step);
+            assert!(fade.leaving(time) + fade.entering(time) > 0.2, "{step}");
+        }
+        let done = fade.advance(now + DURATION);
+        assert_eq!((done.is_moving(), done.entering(now)), (false, 1.0));
     }
 }

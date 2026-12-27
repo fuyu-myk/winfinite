@@ -180,7 +180,7 @@ impl Island {
     /// When something changes by itself next. `minute` is when the clock shows a new time.
     pub fn next_change(&self, now: Instant, minute: Instant) -> Option<Instant> {
         let mut times = vec![self.timer.ends(), self.alert.map(|since| since + ALERT)];
-        if self.is_visible() {
+        if self.is_visible() && self.face != Face::Search {
             times.push(Some(minute));
             times.push(self.timer.ends().map(|ends| second_before(ends, now)));
             times.push(self.paused.map(|paused| paused + PAUSED));

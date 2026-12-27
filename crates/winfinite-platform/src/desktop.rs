@@ -1,6 +1,7 @@
 //! The hotkey, the tray icon and changes to system settings, handled on a thread of their own.
 
 use crate::hotkey::HotkeyError;
+use crate::window::Handle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopEvent {
@@ -10,12 +11,15 @@ pub enum DesktopEvent {
     Quit,
     /// The hotkey was free before but isn't any more.
     HotkeyLost(HotkeyError),
-    /// Colours, contrast, animation or text size changed.
+    /// Colours, contrast, animation, text size or the screens changed.
     PreferencesChanged,
     WallpaperChanged,
     PowerChanged,
+    /// The clock was set, or the computer woke up.
+    TimeChanged,
     /// A program came to the front, or the desktop did. Only sent when asked for.
     FrontChanged {
+        window: Handle,
         is_app: bool,
     },
     /// Chosen from the menu of an activity.
@@ -43,8 +47,9 @@ pub use system::{Desktop, is_only_instance, quit_running_copy};
 #[allow(unsafe_code)]
 mod system {
     use super::{DesktopEvent, is_paused_in};
-    use crate::front::{is_app_in_front, program_of};
+    use crate::front::{front, program_of};
     use crate::hotkey::{Hotkey, HotkeyError, Key};
+    use crate::window::Handle;
     use std::cell::{Cell, OnceCell, RefCell};
     use std::ffi::c_void;
     use std::io;
@@ -71,13 +76,15 @@ mod system {
         AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_MINIMIZESTART, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED,
-        LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PBT_APMPOWERSTATUSCHANGE,
-        PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-        SPI_SETDESKWALLPAPER, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU,
-        WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST,
-        WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, KillTimer,
+        LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PBT_APMPOWERSTATUSCHANGE,
+        PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW,
+        RegisterWindowMessageW, SM_CXSMICON, SPI_SETDESKWALLPAPER, SetForegroundWindow, SetTimer,
+        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
+        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
     use winfinite_core::DISPLAY_NAME;
@@ -92,6 +99,9 @@ mod system {
     const HOTKEY_ID: i32 = 1;
     const TRAY_ID: u32 = 1;
     const APP_ICON: u16 = 1;
+    const LOOK_AGAIN: usize = 1;
+    /// How long minimising takes at most.
+    const LOOK_AGAIN_MS: u32 = 400;
 
     const MENU_OPEN: usize = 1;
     const MENU_SETTINGS: usize = 2;
@@ -240,7 +250,6 @@ mod system {
         is_lost: Cell<bool>,
         paused_apps: RefCell<Vec<String>>,
         follows_front: Cell<bool>,
-        is_app_in_front: Cell<Option<bool>>,
         hooks: RefCell<Vec<HWINEVENTHOOK>>,
     }
 
@@ -296,7 +305,6 @@ mod system {
                 is_lost: Cell::new(false),
                 paused_apps: RefCell::default(),
                 follows_front: Cell::new(false),
-                is_app_in_front: Cell::new(None),
                 hooks: RefCell::default(),
             });
             state.add_tray_icon();
@@ -314,17 +322,28 @@ mod system {
                     WM_RBUTTONUP | WM_CONTEXTMENU => self.show_menu(),
                     _ => {}
                 },
+                WM_TIMER => {
+                    // SAFETY: the timer belongs to this window.
+                    unsafe { KillTimer(Some(self.window), LOOK_AGAIN) }.ok();
+                    self.follow_foreground();
+                }
                 WM_POWERBROADCAST => {
-                    if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
-                        (self.events)(DesktopEvent::PowerChanged);
+                    match wparam.0 as u32 {
+                        PBT_APMPOWERSTATUSCHANGE => (self.events)(DesktopEvent::PowerChanged),
+                        PBT_APMRESUMEAUTOMATIC => (self.events)(DesktopEvent::TimeChanged),
+                        _ => {}
                     }
                     return false;
                 }
+                WM_TIMECHANGE => (self.events)(DesktopEvent::TimeChanged),
                 WM_SETTINGCHANGE if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize => {
                     (self.events)(DesktopEvent::WallpaperChanged);
                     return false;
                 }
-                WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                WM_SETTINGCHANGE
+                | WM_SYSCOLORCHANGE
+                | WM_DWMCOLORIZATIONCOLORCHANGED
+                | WM_DISPLAYCHANGE => {
                     (self.events)(DesktopEvent::PreferencesChanged);
                     return false;
                 }
@@ -357,7 +376,6 @@ mod system {
                     }
                     Command::FollowFront(is_wanted) => {
                         self.follows_front.set(is_wanted);
-                        self.is_app_in_front.set(None);
                         self.follow_foreground();
                     }
                     Command::AskToHide => {
@@ -420,10 +438,10 @@ mod system {
                     && foreground_program().is_some_and(|program| is_paused_in(&program, &apps))
             };
             if self.follows_front.get()
-                && let Some(is_app) = is_app_in_front()
-                && self.is_app_in_front.replace(Some(is_app)) != Some(is_app)
+                && let Some((window, is_app)) = front()
             {
-                (self.events)(DesktopEvent::FrontChanged { is_app });
+                let window = Handle(window.0 as isize);
+                (self.events)(DesktopEvent::FrontChanged { window, is_app });
             }
             if is_paused {
                 self.unregister();
@@ -449,7 +467,6 @@ mod system {
         /// Watches which window is in front. This only receives notifications and doesn't load
         /// anything into other programs.
         fn set_hooks(&self, wanted: bool) {
-            // Minimising the last program doesn't always bring something else to the front.
             const EVENTS: [u32; 2] = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART];
             let mut hooks = self.hooks.borrow_mut();
             if wanted && hooks.is_empty() {
@@ -555,14 +572,21 @@ mod system {
 
     extern "system" fn on_foreground(
         _: HWINEVENTHOOK,
-        _: u32,
+        event: u32,
         _: HWND,
         _: i32,
         _: i32,
         _: u32,
         _: u32,
     ) {
-        if let Some(state) = STATE.with(|slot| slot.get().cloned()) {
+        let Some(state) = STATE.with(|slot| slot.get().cloned()) else {
+            return;
+        };
+        if event == EVENT_SYSTEM_MINIMIZESTART {
+            // Nothing else has to come to the front after the last program was minimised.
+            // SAFETY: the window belongs to this thread.
+            unsafe { SetTimer(Some(state.window), LOOK_AGAIN, LOOK_AGAIN_MS, None) };
+        } else {
             state.follow_foreground();
         }
     }

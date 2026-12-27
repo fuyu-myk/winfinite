@@ -16,16 +16,8 @@ use winfinite_ui::launcher::Launcher;
 use winfinite_ui::look::Look;
 use winfinite_ui::view::launcher as launcher_view;
 
-const PILL: Shape = Shape {
-    width: 300.0,
-    height: 36.0,
-    radius: 18.0,
-};
-const PANEL: Shape = Shape {
-    width: 440.0,
-    height: 210.0,
-    radius: 28.0,
-};
+const PILL: Shape = Shape::new(300.0, 36.0, 18.0);
+const PANEL: Shape = Shape::new(440.0, 210.0, 28.0);
 const GAP: f32 = 8.0;
 const ROUNDS: usize = 12;
 const PAUSE: Duration = Duration::from_millis(250);
@@ -75,16 +67,12 @@ impl Test {
         let launcher = sample();
         let size = launcher_view::size(&launcher, &look);
         let open = match mode {
-            Mode::Search => Shape {
-                width: size.width,
-                height: size.height,
-                radius: 28.0,
-            },
+            Mode::Search => Shape::new(size.width, size.height, 28.0),
             _ => PANEL,
         };
         let size = Size::new(size.width + 24.0, size.height + 24.0);
         let (window, opened) = window::open(window::Settings {
-            size,
+            size: size * scale,
             decorations: false,
             transparent: true,
             resizable: false,
@@ -109,7 +97,7 @@ impl Test {
             gaps: Vec::new(),
         };
         let place = test.with_window(move |handle| {
-            place_at_top(handle, size.width * scale, size.height * scale);
+            place_at_top(handle, size.width * scale, true);
         });
         let begin = opened.discard().chain(place).chain(test.limit());
         let begin = begin.chain(after(Duration::from_secs(2), Message::Ready));

@@ -27,6 +27,42 @@ impl Look {
         }
     }
 
+    /// The same theme on the black of the island. High contrast keeps the user's own colours.
+    #[must_use]
+    pub fn on_island(&self, accent: Option<winfinite_theme::Color>) -> Look {
+        let mut look = self.clone();
+        look.resolved.theme.surface = Surface::Transparent;
+        if self.is_high_contrast() {
+            return look;
+        }
+        let white = |opacity: f32| winfinite_theme::Color::WHITE.with_opacity(opacity);
+        look.resolved.theme.shape.border = 0.0;
+        look.resolved.palette = Palette {
+            background: winfinite_theme::Color::gray(0x0b).with_opacity(0.97),
+            text: white(1.0),
+            muted: winfinite_theme::Color::gray(0xa8),
+            accent: accent.unwrap_or(if self.palette().is_dark {
+                self.palette().accent
+            } else {
+                white(1.0)
+            }),
+            selection: white(0.14),
+            border: white(0.0),
+            chip: white(0.1),
+            error: winfinite_theme::Color::gray(0xf0),
+            is_dark: true,
+        };
+        look
+    }
+
+    /// For content on a background that is already painted.
+    #[must_use]
+    pub fn without_background(mut self) -> Look {
+        self.resolved.palette.background = self.palette().background.with_opacity(0.0);
+        self.resolved.theme.shape.border = 0.0;
+        self
+    }
+
     pub fn palette(&self) -> &Palette {
         &self.resolved.palette
     }

@@ -149,6 +149,17 @@ fn general<'a>(page: &'a Page, settings: &'a Settings, look: &'a Look) -> Elemen
         ]
         .spacing(GAP),
         row(paused).spacing(GAP / 2.0).wrap(),
+        heading("Island"),
+        switch(
+            "Show the island at the top of the desktop",
+            settings.island,
+            Event::Island
+        ),
+        small(
+            "It shows the time, music and timers, and the search opens from it. It leaves while a \
+             program is in front.",
+            look
+        ),
         heading("Startup"),
         switch(
             "Start when I sign in",

@@ -258,11 +258,9 @@ mod system {
     }
 
     fn shorten(text: &HSTRING) -> String {
-        text.to_string_lossy()
-            .trim()
-            .chars()
-            .take(LONGEST_TEXT)
-            .collect()
+        let text = text.to_string_lossy();
+        let shown = text.trim().chars().filter(|letter| !letter.is_control());
+        shown.take(LONGEST_TEXT).collect()
     }
 
     fn cover(piece: &Properties) -> Option<Icon> {

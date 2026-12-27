@@ -11,6 +11,8 @@ pub struct Settings {
     /// Used while Windows is set to light colours, if `match_windows` is on.
     pub light_theme: String,
     pub match_windows: bool,
+    /// Shows the clock, music and timers at the top of the desktop, and opens the search there.
+    pub island: bool,
     pub backend: Backend,
     /// Treats hiragana and katakana as the same.
     pub fold_kana: bool,
@@ -106,6 +108,7 @@ impl Default for Settings {
             theme: Library::DEFAULT.to_owned(),
             light_theme: "daylight".to_owned(),
             match_windows: false,
+            island: true,
             backend: Backend::default(),
             fold_kana: false,
             paused_apps: Vec::new(),

@@ -14,8 +14,8 @@ pub struct Area {
 }
 
 pub use system::{
-    activate, apply_surface, limit_to, place_at_top, place_under_cursor, remove_buttons,
-    set_app_icon, wait_for_screen,
+    activate, apply_surface, float, hide, limit_to, place_at_top, place_under_cursor,
+    remove_buttons, set_app_icon, show, wait_for_screen,
 };
 
 #[cfg(windows)]
@@ -28,9 +28,10 @@ mod system {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
-        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
-        DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea,
+        DwmFlush, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -40,10 +41,10 @@ mod system {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, WM_SETICON, WM_STYLECHANGING, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_SYSMENU,
+        GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, STYLESTRUCT,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_SETICON,
+        WM_STYLECHANGING, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
     };
     use windows::core::{BOOL, Result};
     use winfinite_theme::Surface;
@@ -80,30 +81,53 @@ mod system {
     }
 
     /// Keeps the minimise, maximise and close buttons away, which Windows draws over the content
-    /// of windows with a material. The UI toolkit asks for them again every time it shows the
-    /// window, so the request is changed on its way. Call this on the window's own thread.
+    /// of windows with a material. Call this on the window's own thread.
     pub fn remove_buttons(window: Handle) -> bool {
+        keep_style(hwnd(window), false)
+    }
+
+    /// Makes a window part of the desktop: it isn't listed among the open windows, stays on every
+    /// virtual desktop, and appears without the animation of Windows. Call this on the window's
+    /// own thread.
+    pub fn float(window: Handle) -> bool {
         let window = hwnd(window);
-        // SAFETY: the window belongs to this thread and `without_buttons` keeps no data.
+        // This only looks better.
+        set(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(true)).ok();
+        set(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND).ok();
+        keep_style(window, true)
+    }
+
+    /// The UI toolkit asks for its own styles again whenever something changes, so its requests
+    /// are changed on their way.
+    fn keep_style(window: HWND, is_floating: bool) -> bool {
+        // SAFETY: the window belongs to this thread and `with_style` keeps no data.
         unsafe {
-            let is_set = SetWindowSubclass(window, Some(without_buttons), 1, 0).as_bool();
-            SetWindowLongPtrW(window, GWL_STYLE, GetWindowLongPtrW(window, GWL_STYLE));
+            let is_set =
+                SetWindowSubclass(window, Some(with_style), 1, usize::from(is_floating)).as_bool();
+            for part in [GWL_STYLE, GWL_EXSTYLE] {
+                SetWindowLongPtrW(window, part, GetWindowLongPtrW(window, part));
+            }
             is_set
         }
     }
 
-    unsafe extern "system" fn without_buttons(
+    unsafe extern "system" fn with_style(
         window: HWND,
         message: u32,
         wparam: WPARAM,
         lparam: LPARAM,
         _: usize,
-        _: usize,
+        is_floating: usize,
     ) -> LRESULT {
-        if message == WM_STYLECHANGING && wparam.0 as i32 == GWL_STYLE.0 {
+        if message == WM_STYLECHANGING {
             let buttons = WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
             // SAFETY: for this message Windows passes a writable `STYLESTRUCT`.
-            unsafe { (*(lparam.0 as *mut STYLESTRUCT)).styleNew &= !buttons.0 };
+            let style = unsafe { &mut (*(lparam.0 as *mut STYLESTRUCT)).styleNew };
+            if wparam.0 as i32 == GWL_STYLE.0 {
+                *style &= !buttons.0;
+            } else if is_floating != 0 {
+                *style |= WS_EX_TOOLWINDOW.0;
+            }
         }
         // SAFETY: passes on what Windows sent.
         unsafe { DefSubclassProc(window, message, wparam, lparam) }
@@ -155,17 +179,35 @@ mod system {
         unsafe { SetWindowPos(hwnd(window), None, x, y, 0, 0, flags) }.ok()
     }
 
-    /// Puts a window of this logical size at the top of the main screen, in the middle.
-    pub fn place_at_top(window: Handle, width: f32, height: f32) -> Option<()> {
-        // SAFETY: takes no pointers.
-        let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    /// Puts a window of this logical width at the top of a screen, in the middle. That is the main
+    /// screen or the one with the cursor.
+    pub fn place_at_top(window: Handle, width: f32, on_main: bool) -> Option<()> {
+        let mut spot = POINT::default();
+        // SAFETY: the output is writable. The main screen starts at zero.
+        let monitor = unsafe {
+            if !on_main {
+                GetCursorPos(&raw mut spot).ok()?;
+            }
+            MonitorFromPoint(spot, MONITOR_DEFAULTTOPRIMARY)
+        };
         let (work, scale) = work_area(monitor)?;
-        let pixels = |logical: f32| (logical * scale).round() as i32;
-        let x = work.left + (work.right - work.left - pixels(width)) / 2;
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        let (width, height) = (pixels(width), pixels(height));
+        let x = work.left + (work.right - work.left - (width * scale).round() as i32) / 2;
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the window handle came from the UI toolkit.
-        unsafe { SetWindowPos(hwnd(window), None, x, work.top, width, height, flags) }.ok()
+        unsafe { SetWindowPos(hwnd(window), None, x, work.top, 0, 0, flags) }.ok()
+    }
+
+    /// Shows a window without taking the keyboard away from another one.
+    pub fn show(window: Handle) {
+        // SAFETY: the window handle came from the UI toolkit. This returns whether it was visible.
+        unsafe { ShowWindow(hwnd(window), SW_SHOWNOACTIVATE) }
+            .ok()
+            .ok();
+    }
+
+    pub fn hide(window: Handle) {
+        // SAFETY: the window handle came from the UI toolkit. This returns whether it was visible.
+        unsafe { ShowWindow(hwnd(window), SW_HIDE) }.ok().ok();
     }
 
     /// Shows only this part of the window. Clicks anywhere else reach what is behind it.
@@ -250,8 +292,16 @@ mod system {
         None
     }
 
-    pub fn place_at_top(_: Handle, _: f32, _: f32) -> Option<()> {
+    pub fn place_at_top(_: Handle, _: f32, _: bool) -> Option<()> {
         None
+    }
+
+    pub fn show(_: Handle) {}
+
+    pub fn hide(_: Handle) {}
+
+    pub fn float(_: Handle) -> bool {
+        false
     }
 
     pub fn limit_to(_: Handle, _: Area) -> bool {

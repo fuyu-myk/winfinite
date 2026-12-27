@@ -1,8 +1,11 @@
 //! The parts of the app that belong to the settings window.
 
-use super::{App, Message, with_handle};
+use super::island_window::IslandWindow;
+use super::windows::{open_window, with_handle};
+use super::{App, Message};
 use crate::look::Look;
 use crate::page::{self, Page};
+use crate::view::launcher as launcher_view;
 use crate::{cleanup, system};
 use iced::{Size, Task, window};
 use std::{io, thread};
@@ -100,11 +103,14 @@ impl App {
                 }
                 self.watch.watch(Some(self.theme_file()));
                 self.page.notice = self.page.notice.take().or(notice);
-                return self.fit();
+                if self.settings.island != self.island.is_some() {
+                    return self.switch_island();
+                }
+                return self.refit();
             }
             Effect::Preview => {
                 self.apply_draft();
-                return self.fit();
+                return self.refit();
             }
             Effect::Hotkey(hotkey) => self.set_hotkey(hotkey),
             Effect::StartWithWindows(wanted) => {
@@ -137,6 +143,41 @@ impl App {
             },
         }
         Task::none()
+    }
+
+    /// Follows a changed theme.
+    pub(super) fn refit(&mut self) -> Task<Message> {
+        if self.island.is_some() {
+            self.dress_island()
+        } else {
+            self.fit()
+        }
+    }
+
+    /// The launcher and the island need different windows.
+    fn switch_island(&mut self) -> Task<Message> {
+        if self.settings.island {
+            match IslandWindow::start(&self.look, &self.mailbox) {
+                Ok(island) => self.island = Some(island),
+                Err(e) => {
+                    self.page
+                        .complain(format!("The island can't be shown: {e}"));
+                    return Task::none();
+                }
+            }
+        } else {
+            self.island = None;
+        }
+        if let Some(desktop) = &self.desktop {
+            desktop.follow_front(self.settings.island);
+        }
+        self.is_visible = false;
+        self.had_focus = false;
+        let close = window::close(self.window);
+        self.window_size = launcher_view::size(&self.launcher, &self.look);
+        let (window, opened) = open_window(self.island.as_ref(), self.window_size, &self.mailbox);
+        self.window = window;
+        Task::batch([close, opened])
     }
 
     fn set_hotkey(&mut self, hotkey: Hotkey) {

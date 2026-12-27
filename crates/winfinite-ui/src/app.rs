@@ -1,5 +1,9 @@
+mod island_window;
 mod settings_window;
+mod windows;
 
+use self::island_window::IslandWindow;
+use self::windows::{open_window, with_handle};
 use crate::icon_store::IconStore;
 use crate::item::{Command, Item, Ranking};
 use crate::keys::Press;
@@ -8,13 +12,13 @@ use crate::look::Look;
 use crate::page::{self, Page};
 use crate::searcher::{Found, Searcher};
 use crate::settings::{ServiceChoice, Settings};
+use crate::view::island as island_view;
 use crate::view::launcher as launcher_view;
 use crate::watch::FileWatch;
 use crate::{store, system};
 use iced::animation::{Animation, Easing};
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use iced::widget::operation;
-use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Element, Size, Subscription, Task, Theme, clipboard, theme, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,11 +30,10 @@ use winfinite_platform::desktop::{Desktop, DesktopEvent};
 use winfinite_platform::folders::{known_folder, settings_folder};
 use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::icons::Icon;
+use winfinite_platform::media::Track;
 use winfinite_platform::preferences::{self, Preferences};
 use winfinite_platform::shell::{self, ShellError};
-use winfinite_platform::window::{
-    Handle, activate, apply_surface, place_under_cursor, remove_buttons,
-};
+use winfinite_platform::window::{Handle, activate, apply_surface, place_under_cursor};
 use winfinite_theme::{Library, resolve};
 
 /// Installed apps are listed again when the launcher opens after this long.
@@ -49,6 +52,15 @@ pub enum Message {
     Window(window::Id, window::Event),
     Frame(Instant),
     ThemeFileSaved,
+    Island(island_view::Event),
+    IslandReady(window::Id, Handle),
+    /// The island asked to be woken up now.
+    Paced,
+    /// The mouse moved to this height while it holds the pill.
+    Dragged(f32),
+    Escape(window::Id),
+    Track(Option<Track>),
+    Accent(Option<winfinite_theme::Color>),
     Opened(String),
     NotOpened(NotOpened),
     ServiceConfigured(ServiceChoice, Result<(), String>),
@@ -87,6 +99,8 @@ pub struct App {
     /// Windows can take the focus away for a moment before it is given.
     had_focus: bool,
     fade: Animation<bool>,
+    /// Takes the place of the launcher's own window when it is on.
+    island: Option<IslandWindow>,
     settings_window: Option<window::Id>,
     page: Page,
     sample: Launcher,
@@ -119,7 +133,12 @@ impl App {
         // The backend says what it can really do once it is asked for its status.
         let launcher = Launcher::new(Capabilities::ALL);
         let window_size = launcher_view::size(&launcher, &look);
-        let (window, opened) = window::open(launcher_window(window_size));
+        // Without threads of its own for the island, the launcher still works.
+        let island = settings
+            .island
+            .then(|| IslandWindow::start(&look, &mailbox).ok())
+            .flatten();
+        let (window, opened) = open_window(island.as_ref(), window_size, &mailbox);
         let page = Page::new(&settings, &library, page::Draft::new(&id, chosen));
         let mut app = App {
             searcher: Searcher::start(backend, {
@@ -148,6 +167,7 @@ impl App {
             window_size,
             is_visible: false,
             had_focus: false,
+            island,
             settings_window: None,
             page,
             apps: Vec::new(),
@@ -164,11 +184,7 @@ impl App {
         ];
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
-        let prepared = with_handle(window, |handle| {
-            remove_buttons(handle);
-        });
-        let opened = opened.discard().chain(prepared).chain(first);
-        (app, Task::batch([messages, opened]))
+        (app, Task::batch([messages, opened.chain(first)]))
     }
 
     /// Problems open the settings, where they can be fixed.
@@ -199,6 +215,7 @@ impl App {
         let desktop = Desktop::start(move |event| mailbox.send(Message::Desktop(event)))
             .map_err(|e| format!("The hotkey and tray icon can't be used: {e}"))?;
         desktop.pause_in(self.settings.paused_apps.clone());
+        desktop.follow_front(self.island.is_some());
         let result = desktop.set_hotkey(hotkey);
         self.desktop = Some(desktop);
         result.map_err(|e| format!("Choose another hotkey: {e}."))
@@ -237,13 +254,22 @@ impl App {
             }
             Message::ThemeFileSaved => {
                 self.refresh_theme();
-                self.fit()
+                self.refit()
             }
             Message::Opened(key) => {
                 self.remember(&key);
                 Task::none()
             }
             Message::NotOpened(failure) => self.report_failure(&failure),
+            Message::Island(event) => self.on_island(event),
+            Message::IslandReady(id, handle) if id == self.window => self.island_ready(handle),
+            Message::IslandReady(..) => Task::none(),
+            Message::Paced => self.on_pace(),
+            Message::Dragged(y) => self.on_drag(y),
+            Message::Escape(id) if id == self.window => self.leave(),
+            Message::Escape(_) => Task::none(),
+            Message::Track(track) => self.on_track(track),
+            Message::Accent(accent) => self.on_accent(accent),
             Message::ServiceConfigured(choice, result) => {
                 match result {
                     Ok(()) => {
@@ -260,7 +286,7 @@ impl App {
 
     fn on_desktop(&mut self, event: DesktopEvent) -> Task<Message> {
         match event {
-            DesktopEvent::Show if self.is_visible && self.had_focus => self.hide(),
+            DesktopEvent::Show if self.is_visible && self.had_focus => self.leave(),
             DesktopEvent::Show => self.show(),
             DesktopEvent::OpenSettings => self.open_settings(),
             DesktopEvent::Quit => iced::exit(),
@@ -270,14 +296,16 @@ impl App {
                     .complain(format!("Choose another hotkey: {error}."));
                 task
             }
-            DesktopEvent::WallpaperChanged
-            | DesktopEvent::PowerChanged
-            | DesktopEvent::FrontChanged { .. }
-            | DesktopEvent::HideActivity => Task::none(),
+            DesktopEvent::WallpaperChanged => self.on_wallpaper(),
+            DesktopEvent::PowerChanged => self.on_power(),
+            DesktopEvent::TimeChanged => self.settle(),
+            DesktopEvent::FrontChanged { window, is_app } => self.on_front(window, is_app),
+            DesktopEvent::HideActivity => self.hide_activity(),
             DesktopEvent::PreferencesChanged => {
                 let now = preferences::read();
                 if now == self.preferences {
-                    return Task::none();
+                    // The screens or the taskbar may have changed.
+                    return self.dress_island();
                 }
                 self.preferences = now;
                 self.refresh_theme();
@@ -369,7 +397,7 @@ impl App {
         match press {
             Press::Escape => match self.launcher.escape() {
                 Escape::Cleared => self.search(String::new()),
-                Escape::Close => self.hide(),
+                Escape::Close => self.leave(),
             },
             Press::Step { down } => {
                 self.launcher.step(down, self.rows());
@@ -388,19 +416,45 @@ impl App {
 
     fn on_window(&mut self, id: window::Id, event: &window::Event) -> Task<Message> {
         if self.settings_window == Some(id) {
-            if matches!(event, window::Event::Closed) {
-                self.close_page();
+            match event {
+                window::Event::Closed => self.close_page(),
+                window::Event::Focused => return self.on_settings_in_front(),
+                _ => {}
             }
+            return Task::none();
+        }
+        if id != self.window {
             return Task::none();
         }
         match event {
             window::Event::Focused => self.had_focus = true,
-            window::Event::Unfocused if self.is_visible && self.had_focus => return self.hide(),
+            window::Event::Unfocused if self.had_focus => {
+                self.had_focus = self.island.is_none();
+                return self.collapse();
+            }
             // Alt+F4 would leave the program running without a window.
-            window::Event::CloseRequested => return self.hide(),
+            window::Event::CloseRequested => return self.leave(),
             _ => {}
         }
         Task::none()
+    }
+
+    /// Closes whatever is open without choosing what gets the keyboard next.
+    fn collapse(&mut self) -> Task<Message> {
+        if self.is_visible {
+            self.hide()
+        } else {
+            self.close_island()
+        }
+    }
+
+    /// Closes whatever is open and goes back to what was in front before.
+    fn leave(&mut self) -> Task<Message> {
+        let closed = self.collapse();
+        if let Some(island) = &self.island {
+            island.give_focus_back();
+        }
+        closed
     }
 
     fn search(&mut self, text: String) -> Task<Message> {
@@ -441,6 +495,9 @@ impl App {
 
     /// Makes the window as tall as its content.
     fn fit(&mut self) -> Task<Message> {
+        if self.island.is_some() {
+            return self.settle();
+        }
         let size = launcher_view::size(&self.launcher, &self.look);
         if size == self.window_size {
             return Task::none();
@@ -451,11 +508,15 @@ impl App {
 
     fn show(&mut self) -> Task<Message> {
         self.is_visible = true;
-        self.had_focus = false;
         self.searcher.wake();
         self.launcher.reset();
         self.list_apps();
         self.watch.watch(Some(self.theme_file()));
+        if self.island.is_some() {
+            let opened = self.open_search();
+            return Task::batch([self.search(String::new()), opened]);
+        }
+        self.had_focus = false;
         self.start_fade();
         let search = self.search(String::new());
         let tallest = launcher_view::tallest(&self.look);
@@ -492,16 +553,22 @@ impl App {
         self.is_visible = false;
         self.faded = None;
         self.searcher.rest();
-        self.launcher.reset();
         if self.settings_window.is_none() {
             self.watch.watch(None);
         }
+        if self.island.is_some() {
+            return self.close_island();
+        }
+        self.launcher.reset();
         let hide = window::set_mode(self.window, window::Mode::Hidden);
         hide.chain(self.fit())
     }
 
     /// Applies the theme's window material.
-    fn dress(&self) -> Task<Message> {
+    fn dress(&mut self) -> Task<Message> {
+        if self.island.is_some() {
+            return self.dress_island();
+        }
         let surface = self.look.resolved.theme.surface;
         let radius = self.look.resolved.theme.shape.radius;
         let is_dark = self.look.palette().is_dark;
@@ -518,7 +585,7 @@ impl App {
             return match &item {
                 Item::File(hit) => {
                     let path = hit.path.to_string_lossy().into_owned();
-                    Task::batch([clipboard::write(path), self.hide()])
+                    Task::batch([clipboard::write(path), self.leave()])
                 }
                 Item::App(_) => Task::none(),
             };
@@ -602,6 +669,9 @@ impl App {
             return crate::view::settings::view(&self.page, &self.settings, &sample, &self.look)
                 .map(Message::Page);
         }
+        if let Some(island) = &self.island {
+            return self.island_view(island);
+        }
         let look = self.faded.as_ref().unwrap_or(&self.look);
         launcher_view::view(&self.launcher, &self.icons, look).map(Message::Launcher)
     }
@@ -631,7 +701,7 @@ impl App {
         if self.is_visible && self.faded.is_some() {
             return Subscription::batch([events, window::frames().map(Message::Frame)]);
         }
-        events
+        Subscription::batch([events, self.island_events()])
     }
 }
 
@@ -682,34 +752,4 @@ pub fn sample() -> Launcher {
     }
     launcher.set_status(BackendStatus::Ready);
     launcher
-}
-
-fn launcher_window(size: Size) -> window::Settings {
-    window::Settings {
-        size,
-        visible: false,
-        resizable: false,
-        decorations: false,
-        transparent: true,
-        level: window::Level::AlwaysOnTop,
-        exit_on_close_request: false,
-        #[cfg(windows)]
-        platform_specific: window::settings::PlatformSpecific {
-            skip_taskbar: true,
-            drag_and_drop: false,
-            ..Default::default()
-        },
-        ..window::Settings::default()
-    }
-}
-
-fn with_handle(id: window::Id, act: impl FnOnce(Handle) + Send + 'static) -> Task<Message> {
-    window::run(id, move |window| {
-        if let Ok(handle) = window.window_handle()
-            && let RawWindowHandle::Win32(handle) = handle.as_raw()
-        {
-            act(Handle(handle.hwnd.get()));
-        }
-    })
-    .discard()
 }
