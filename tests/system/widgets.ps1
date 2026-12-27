@@ -96,12 +96,13 @@ Show-Desktop
 Check 'and after another one' (Wait-Seen 5) "$(Get-Seen), $([Desk]::InFront())"
 
 Write-Host '--- buttons'
+Get-Service 'NPSMSvc*' -ErrorAction Ignore | ForEach-Object { Write-Host "$($_.Name) $($_.Status) $($_.StartType)" }
 $front = [Desk]::GetForegroundWindow()
 $player = Start-Process target\release\examples\player.exe -PassThru -RedirectStandardOutput player.txt -WindowStyle Hidden
 Check 'the player starts' (Wait-Until 10 { (Get-Content player.txt -Raw -ErrorAction Ignore) -match 'ready' })
 Start-Sleep 1
 Click-Widget 'Timer' 60 142
-Click-Widget 'Timer' 277 49
+Click-Widget 'Timer' 323 49
 Start-Sleep 2
 Save-Picture 'music and timer'
 Measure-Work 'music and a timer' 6
@@ -163,7 +164,7 @@ Check 'the battery comes back' ($row -and (Get-Settings) -match '(?s)battery\]\s
 Check 'behind the settings' ([Desk]::IsBehind((Get-Widget 'Battery'), $settings))
 [Desk]::Click($place.Left + 48, $place.Top + 31 + $row - 226)
 Check 'the island joins them' (Wait-Until 3 { (Get-Settings) -match 'island = true' }) (Get-Settings)
-[Desk]::Click($place.Right - 60, $place.Bottom - 60)
+[Desk]::Click($place.Right - 60, $place.Top + 200)
 Send-Text '%{F4}'
 Start-Sleep 1
 $island = [Desk]::Find($ui.Id, 'WinFinite')

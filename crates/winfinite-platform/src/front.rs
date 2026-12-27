@@ -18,12 +18,13 @@ pub(crate) fn is_desktop(class: &str) -> bool {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn kind(class: &str, program: &str) -> Kind {
-    const SHELL_CLASSES: [&str; 9] = [
+    const SHELL_CLASSES: [&str; 10] = [
         "Shell_TrayWnd",
         "Shell_SecondaryTrayWnd",
         "NotifyIconOverflowWindow",
         "TopLevelWindowForOverflowXamlIsland",
         "XamlExplorerHostIslandWindow",
+        "XamlExplorerHostIslandWindow_WASDK",
         "MultitaskingViewFrame",
         "ForegroundStaging",
         "TaskListThumbnailWnd",
@@ -157,7 +158,7 @@ mod system {
         let mut cloaked = 0_u32;
         // SAFETY: the output is writable and correctly sized.
         unsafe {
-            if !IsWindowVisible(window).as_bool() || is_minimised(window) || is_own(window) {
+            if !IsWindowVisible(window).as_bool() || is_minimised(window) {
                 return false;
             }
             let size = size_of::<u32>() as u32;
