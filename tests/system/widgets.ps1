@@ -97,10 +97,16 @@ Start-Sleep 2
 Save-Picture 'music and timer'
 Measure-Work 'music and a timer' 6
 # Windows Server 2022 doesn't tell anyone what is playing.
-$asks = '[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media, ContentType = WindowsRuntime] | Out-Null; $asked = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync(); foreach ($i in 1..30) { if ($asked.Status -ne 0) { break }; Start-Sleep -Milliseconds 100 }; "$($asked.Status), $(@($asked.GetResults().GetSessions()).Count) sessions"'
-$known = powershell -NoProfile -Command $asks 2>&1 | Out-String
+$asks = @'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$manager = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media, ContentType = WindowsRuntime]
+$wait = [WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }
+$task = $wait.MakeGenericMethod($manager).Invoke($null, @($manager::RequestAsync()))
+if ($task.Wait(5000)) { "$(@($task.Result.GetSessions()).Count) sessions" } else { 'no answer' }
+'@
+$known = powershell -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($asks))) 2>&1 | Out-String
 Write-Host "Windows knows about the music: $($known.Trim())"
-if ($known -match 'Completed, [1-9]') {
+if ($known -match '[1-9]\d* sessions') {
     Click-Widget 'Music' 180 139
     Check 'pausing reaches the player' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'pause' }) (Get-Content player.txt -Raw)
     Click-Widget 'Music' 234 139
