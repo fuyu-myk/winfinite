@@ -12,19 +12,20 @@ using System.Runtime.InteropServices;
 using System.Threading;
 public static class Hand {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] static extern bool GetCursorPos(out System.Drawing.Point point);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Spot point);
+    struct Spot { public int X, Y; }
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     public static void Press(int x, int y) {
         SetCursorPos(x + 2, y); Thread.Sleep(60); SetCursorPos(x, y); Thread.Sleep(60);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60);
     }
     public static void Glide(int x, int y) {
-        System.Drawing.Point from; GetCursorPos(out from);
+        Spot from; GetCursorPos(out from);
         for (int step = 1; step <= 30; step++) { SetCursorPos(from.X + (x - from.X) * step / 30, from.Y + (y - from.Y) * step / 30); Thread.Sleep(15); }
     }
     public static void Release() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
 }
-'@ -ReferencedAssemblies System.Drawing.Primitives
+'@
 New-Item -ItemType Directory $Pictures -Force | Out-Null
 
 $root = "$env:RUNNER_TEMP\drags"
