@@ -1,21 +1,20 @@
 //! The clipboard while nobody else can change it.
 #![allow(unsafe_code)]
 
+use crate::memory::Memory;
 use std::marker::PhantomData;
 use std::thread;
 use std::time::Duration;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
-};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
+    IsWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
 };
-use windows::core::{Error, Result};
+use windows::core::Result;
 
 /// Other programs may use the clipboard in the same moment.
 const WAITS_MS: [u64; 8] = [0, 5, 10, 20, 40, 80, 160, 320];
@@ -39,16 +38,6 @@ impl Open {
         // SAFETY: the window belongs to this thread. Closed again by `drop`.
         let is_open = unsafe { OpenClipboard(Some(window)) }.is_ok();
         is_open.then_some(Open(PhantomData))
-    }
-
-    pub fn is_owned_by(&self, window: HWND) -> bool {
-        // SAFETY: takes no arguments.
-        unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window)
-    }
-
-    pub fn has(&self, format: u32) -> bool {
-        // SAFETY: takes no pointers.
-        unsafe { IsClipboardFormatAvailable(format) }.is_ok()
     }
 
     /// The one that comes first. Windows adds others to those that the program copied.
@@ -87,19 +76,58 @@ impl Open {
         unsafe { EmptyClipboard() }?;
         for (format, memory) in contents {
             // SAFETY: Windows owns the memory once it accepted it, and it is freed here otherwise.
-            unsafe { SetClipboardData(format, Some(HANDLE(memory.0.0))) }?;
+            unsafe { SetClipboardData(format, Some(HANDLE(memory.handle().0))) }?;
             std::mem::forget(memory);
         }
         Ok(())
     }
 }
 
+/// Which program copied last, while it runs, and in how many formats.
+#[derive(Clone, Copy)]
+pub struct Source {
+    owner: HWND,
+    formats: i32,
+}
+
+impl Source {
+    pub fn now() -> Option<Source> {
+        // SAFETY: takes no arguments.
+        let formats = unsafe { CountClipboardFormats() };
+        owner().map(|owner| Source { owner, formats })
+    }
+
+    /// When a program ends, Windows removes what it only promised. That counts as a change, though
+    /// nothing is new, and can take a private mark with it.
+    pub fn has_ended(self) -> bool {
+        // SAFETY: neither takes pointers.
+        let (exists, formats) = unsafe {
+            (
+                IsWindow(Some(self.owner)).as_bool(),
+                CountClipboardFormats(),
+            )
+        };
+        !exists && owner().is_none() && formats < self.formats
+    }
+}
+
+/// The window of the program that copied last, while it exists.
+pub fn owner() -> Option<HWND> {
+    // SAFETY: takes no arguments.
+    unsafe { GetClipboardOwner() }.ok()
+}
+
+/// Doesn't need the clipboard to be open.
+pub fn has(format: u32) -> bool {
+    // SAFETY: takes no pointers.
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+
 /// Many programs only promise their data at first, and hand it out when somebody asks. While one of
 /// them is busy, asking would block the clipboard, and with it the program itself if it waits for
 /// just that. .NET does so between the two steps in which it copies.
 pub fn does_owner_answer() -> bool {
-    // SAFETY: takes no arguments.
-    let Ok(owner) = (unsafe { GetClipboardOwner() }) else {
+    let Some(owner) = owner() else {
         // Nobody is left who could be asked.
         return true;
     };
@@ -115,32 +143,5 @@ impl Drop for Open {
     fn drop(&mut self) {
         // SAFETY: opened by this thread and closed once.
         unsafe { CloseClipboard() }.ok();
-    }
-}
-
-/// Memory in the form that the clipboard takes.
-pub struct Memory(HGLOBAL);
-
-impl Memory {
-    pub fn holding(bytes: &[u8]) -> Result<Memory> {
-        // SAFETY: the memory has room for all bytes, and nobody else knows about it.
-        unsafe {
-            let memory = Memory(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
-            let start = GlobalLock(memory.0).cast::<u8>();
-            if start.is_null() {
-                return Err(Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
-            // Reports an error when nothing is locked any more, which is the point.
-            GlobalUnlock(memory.0).ok();
-            Ok(memory)
-        }
-    }
-}
-
-impl Drop for Memory {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `holding`, and still owned by this value.
-        unsafe { GlobalFree(Some(self.0)) }.ok();
     }
 }

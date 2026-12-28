@@ -29,4 +29,6 @@ mod com;
 #[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
+mod memory;
+#[cfg(windows)]
 mod speakers;

@@ -1,9 +1,10 @@
 #![allow(unsafe_code)]
 
 use super::formats::{self, MAX_FILES, Size};
-use super::open::{Memory, Open, does_owner_answer};
+use super::open::{Open, Source, does_owner_answer, has, owner};
 use super::{Copied, CopiedPicture, convert};
 use crate::com::Com;
+use crate::memory::Memory;
 use std::cell::{Cell, OnceCell};
 use std::ffi::{OsString, c_void};
 use std::io;
@@ -123,6 +124,8 @@ struct State {
     puts: Receiver<Copied>,
     /// The number that Windows gave to the last content.
     seen: Cell<u32>,
+    /// Nothing that this program copied is still to be reported.
+    done: Cell<Option<Source>>,
     /// How often the current content couldn't be looked at.
     looks: Cell<u32>,
     names: Names,
@@ -149,6 +152,11 @@ impl Names {
             png: number(w!("PNG")),
             effect: number(CFSTR_PREFERREDDROPEFFECT),
         }
+    }
+
+    /// Without looking at what the marks say, which needs the clipboard.
+    fn may_be_private(&self) -> bool {
+        has(self.may_include) || self.private.into_iter().any(has)
     }
 }
 
@@ -204,6 +212,7 @@ impl State {
             report,
             puts,
             seen: Cell::new(sequence_number()),
+            done: Cell::new(Source::now()),
             looks: Cell::new(0),
             names: Names::register(),
         });
@@ -216,6 +225,10 @@ impl State {
     fn handle(&self, message: u32) -> bool {
         match message {
             WM_CLIPBOARDUPDATE => {
+                // The mark can be gone in a moment.
+                if let Some(source) = Source::now() {
+                    self.done.set(self.names.may_be_private().then_some(source));
+                }
                 self.looks.set(0);
                 self.look_later();
             }
@@ -251,10 +264,13 @@ impl State {
             return;
         };
         let is_known = self.seen.get() == sequence_number();
-        let is_wanted = !is_known && !open.is_owned_by(self.window) && !self.is_private(&open);
+        let is_own = owner() == Some(self.window);
+        let is_left_over = self.done.get().is_some_and(Source::has_ended);
+        let is_wanted = !is_known && !is_own && !is_left_over && !self.is_private(&open);
         let raw = is_wanted.then(|| self.read(&open)).flatten();
         // Data that was only promised counts as a change once it is there.
         self.seen.set(sequence_number());
+        self.done.set(Source::now());
         drop(open);
         if let Some(copied) = raw.and_then(Raw::convert) {
             (self.report)(copied);
@@ -262,16 +278,14 @@ impl State {
     }
 
     fn is_private(&self, open: &Open) -> bool {
-        let has_mark = self.names.private.into_iter().any(|name| open.has(name));
+        let has_mark = self.names.private.into_iter().any(has);
         let name = self.names.may_include;
-        let may_include = open
-            .has(name)
-            .then(|| open.read(name, |bytes| formats::number(bytes, 0)));
+        let may_include = has(name).then(|| open.read(name, |bytes| formats::number(bytes, 0)));
         formats::is_private(has_mark, may_include)
     }
 
     fn read(&self, open: &Open) -> Option<Raw> {
-        if open.has(id(CF_HDROP)) {
+        if has(id(CF_HDROP)) {
             let files = open.read(id(CF_HDROP), formats::files)?;
             let paths = files.iter().map(|file| OsString::from_wide(file).into());
             let paths: Vec<PathBuf> = paths.collect();
@@ -279,7 +293,7 @@ impl State {
             return is_sound.then_some(Raw::Files(paths));
         }
         // Spreadsheets add a picture of the cells to their text.
-        if open.has(id(CF_UNICODETEXT)) {
+        if has(id(CF_UNICODETEXT)) {
             let text = open.read(id(CF_UNICODETEXT), formats::text)?;
             if !text.is_empty() {
                 return Some(Raw::Text(text));

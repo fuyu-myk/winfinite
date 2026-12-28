@@ -21,6 +21,8 @@ public static class Board {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassW(ref Class type);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint extended, string type, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProcW(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool PeekMessageW(out Message message, IntPtr window, uint from, uint to, uint remove);
     [DllImport("user32.dll")] static extern int GetMessageW(out Message message, IntPtr window, uint from, uint to);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref Message message);
 
@@ -55,6 +57,18 @@ public static class Board {
             Thread.Sleep(5);
         }
         return longest;
+    }
+    // Copies a text, promises another format and ends without keeping the promise.
+    public static void PutAndEnd(string text, uint promised, int wait) {
+        IntPtr window = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Open(window);
+        EmptyClipboard();
+        SetClipboardData(13, Memory(System.Text.Encoding.Unicode.GetBytes(text + "\0")));
+        if (promised != 0) SetClipboardData(promised, IntPtr.Zero);
+        CloseClipboard();
+        Message message;
+        for (int left = wait; left > 0; left -= 10) { PeekMessageW(out message, IntPtr.Zero, 0, 0, 1); Thread.Sleep(10); }
+        DestroyWindow(window);
     }
     // Only gives the text when somebody asks, and takes its time. Before that it is busy.
     public static void PutSlowly(int wait, int busy) {
@@ -126,7 +140,7 @@ Check 'what was copied before stays out' (@($first).Count -eq 1) "$first"
 
 Copy-Text 'plain text'
 $reports = Get-Reports
-Check 'text arrives once' (@($reports).Count -eq 1 -and $reports[0] -eq 'text 10 "plain text"') "$reports"
+Check 'text arrives once' ("$reports" -eq 'text 10 "plain text"') "$reports"
 # .NET copies in two steps, and gives up if something keeps it from the second one.
 $canvases = foreach ($number in 1..20) {
     $canvas = New-Object Drawing.Bitmap (1500 + $number), 1000
@@ -178,7 +192,7 @@ $canvas.FillRectangle([Drawing.Brushes]::Blue, 200, 100, 200, 100)
 $canvas.Dispose()
 [Windows.Forms.Clipboard]::SetImage($picture)
 $reports = Get-Reports
-$expected = 'picture 400x200 preview 160x80 from [10, 30, 200, 255] to [255, 0, 0, 255]'
+$expected = 'picture 400x200 preview 160x80 from [200, 30, 10, 255] to [0, 0, 255, 255]'
 Check 'a picture arrives with its colours' ("$reports" -eq $expected) "$reports"
 $stream = [IO.MemoryStream]::new()
 $picture.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
@@ -198,6 +212,23 @@ Copy-Data @{ UnicodeText = 'allowed'; CanIncludeInClipboardHistory = (New-Stream
 $reports = Get-Reports
 Check 'a copy that a history may keep arrives' ("$reports" -eq 'text 7 "allowed"') "$reports"
 
+
+# Windows takes back what a program only promised once the program ends, also a private mark.
+function Get-Number($Format) { [Windows.Forms.DataFormats]::GetFormat($Format).Id }
+$marks = 'ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore', 'CanIncludeInClipboardHistory'
+foreach ($wait in 60, 600) {
+    foreach ($mark in $marks * 2) { [Board]::PutAndEnd("secret $wait", (Get-Number $mark), $wait); Start-Sleep -Milliseconds 350 }
+    $reports = Get-Reports
+    Check "a private copy stays private when its program ends after $wait ms" (@($reports).Count -eq 0) "$reports"
+    [Board]::PutAndEnd("last words $wait", (Get-Number 'Something else'), $wait)
+    $reports = Get-Reports
+    Check "other copies arrive once if it ends after $wait ms" ("$reports" -match "^text \d+ `"last words $wait`"$") "$reports"
+}
+[Board]::PutAndEnd('kept', 0, 600)
+[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes("new`0"))
+$reports = Get-Reports
+Check 'and what comes after it is new' ("$reports" -eq 'text 4 "kept" text 3 "new"') "$reports"
+
 # Broken data.
 $png = [Windows.Forms.DataFormats]::GetFormat('PNG').Id
 $random = [Random]::new(7)
@@ -214,7 +245,7 @@ foreach ($format in 15, 8, 17, $png) {
 $reports = Get-Reports 700
 Check 'broken data is left out' (@($reports).Count -eq 0 -and -not $follow.HasExited) "$reports"
 
-[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes('held for a while'))
+[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes("held for a while`0"))
 [Board]::Hold(350)
 $reports = Get-Reports 900
 Check 'a busy clipboard only delays it' ("$reports" -eq 'text 16 "held for a while"') "$reports"
@@ -234,12 +265,11 @@ $reports = Get-Reports 1200
 Check 'and its text arrives in the end too' ("$reports" -eq 'text 11 "slow text 0"') "$reports"
 
 # The way back.
-[Windows.Forms.Clipboard]::SetImage($picture)
-Get-New | Out-Null
 Copy-Text 'something else'
+Get-New | Out-Null
 Send-Command 'text put back ü 🎉'
 $reports = Get-Reports 700
-Check 'what is put back is not reported' ("$reports" -eq 'text 14 "something else"') "$reports"
+Check 'what is put back is not reported' (@($reports).Count -eq 0) "$reports"
 Check 'and is on the clipboard' ([Windows.Forms.Clipboard]::GetText() -eq 'put back ü 🎉') ([Windows.Forms.Clipboard]::GetText())
 Send-Command "files $root\ünïcode.txt|$root\a folder"
 $reports = Get-Reports 700
