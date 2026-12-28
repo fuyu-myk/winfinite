@@ -4018,6 +4018,7 @@ dependencies = [
  "iced",
  "iced_test",
  "jiff",
+ "postcard",
  "rfd",
  "serde",
  "tempfile",
