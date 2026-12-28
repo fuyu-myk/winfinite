@@ -21,8 +21,10 @@ winfinite-theme.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Foundation",
+    "ApplicationModel",
     "Media_Control",
     "Storage_Streams",
+    "UI_Notifications_Management",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
