@@ -82,6 +82,8 @@ pub struct State {
     /// that the icons shrink where they are.
     mouse: Option<Point>,
     last: Point,
+    /// Whether the last look found the mouse where it was before.
+    is_still: bool,
     pub hold: Option<Hold>,
     /// A menu keeps the dock on the screen.
     pub has_menu: bool,
@@ -97,6 +99,7 @@ impl State {
         State {
             mouse: None,
             last: Point::ORIGIN,
+            is_still: true,
             hold: None,
             has_menu: false,
             grows: false,
@@ -120,6 +123,12 @@ impl State {
         self.mouse
     }
 
+    /// Whether the mouse has to be looked at again and again. While it rests, Windows tells when
+    /// it moves.
+    pub fn is_followed(&self) -> bool {
+        self.mouse.is_some() && !self.is_still
+    }
+
     /// Where icons grow, or still shrink, and how much.
     pub fn touch(&self, now: Instant) -> Option<Touch> {
         let strength = self.growth.at(now);
@@ -131,6 +140,7 @@ impl State {
 
     /// The mouse is here now, or it left.
     pub fn point_at(&mut self, mouse: Option<Point>, now: Instant) {
+        self.is_still = self.mouse == mouse;
         self.mouse = mouse;
         self.last = mouse.unwrap_or(self.last);
         if let (Some(hold), Some(mouse)) = (&mut self.hold, mouse) {
@@ -188,7 +198,7 @@ impl State {
 
     /// `follows_mouse` is set while the mouse changes more than what is highlighted.
     pub fn next(&self, now: Instant, follows_mouse: bool) -> Next {
-        let is_followed = self.mouse.is_some() && follows_mouse;
+        let is_followed = follows_mouse && self.is_followed();
         if is_followed || !self.growth.is_over(now) || self.dragged().is_some() {
             Next::Now
         } else if self.slide.is_over(now) {

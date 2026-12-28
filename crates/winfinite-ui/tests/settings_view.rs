@@ -60,6 +60,10 @@ fn page(settings: &Settings, library: &Library) -> Page {
 }
 
 /// Set `WINFINITE_SNAPSHOTS` to a folder to get pictures of every tab.
+const BLOCKED: &str = "WinFinite is switched off in the startup apps of Windows, so you get the \
+                       Windows taskbar after you sign in. Switch it on in Task Manager, under \
+                       Startup apps.";
+
 #[test]
 fn every_tab_draws_and_changes_need_a_second_click() {
     let mut settings = Settings {
@@ -70,6 +74,7 @@ fn every_tab_draws_and_changes_need_a_second_click() {
     settings.dock.is_on = true;
     let library = Library::new("missing");
     let mut page = page(&settings, &library);
+    page.is_start_blocked = true;
     let theme = library.load("midnight").unwrap();
     let look = Look::new(resolve(&theme, &Environment::default()));
     let launcher = sample();
@@ -98,6 +103,7 @@ fn every_tab_draws_and_changes_need_a_second_click() {
             let seen: Vec<Event> = ui.into_messages().collect();
             assert!(matches!(seen[..], [Event::Widget(Kind::Calendar, true)]));
         } else if tab == Tab::Dock {
+            assert!(ui.find(BLOCKED).is_ok());
             ui.click("Back to the usual style").unwrap();
             let seen: Vec<Event> = ui.into_messages().collect();
             assert!(matches!(seen[..], [Event::Dock(DockEvent::Reset)]));

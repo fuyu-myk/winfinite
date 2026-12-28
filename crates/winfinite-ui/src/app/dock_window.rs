@@ -311,7 +311,7 @@ impl Dock {
         });
         let is_away = self.state.shown(self.now) < 1.0;
         let is_growing = options.growth != Growth::Off;
-        let is_awake = self.state.point().is_some() && (is_growing || dragged.is_some());
+        let is_awake = (is_growing && self.state.is_followed()) || dragged.is_some();
         let badges = self.buttons.iter();
         Scene {
             hovered,
@@ -412,6 +412,7 @@ impl App {
             self.page.complain(message);
         }
         self.page.starts_with_windows = true;
+        self.page.is_start_blocked = startup::is_blocked().unwrap_or_default();
     }
 
     fn start_as_before(&mut self) {
