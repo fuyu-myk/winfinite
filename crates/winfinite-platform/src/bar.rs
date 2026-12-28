@@ -132,6 +132,8 @@ mod system {
     /// A new Explorer can start while the old one still has its taskbar.
     const AGAIN: usize = 5;
     const AGAIN_MS: u32 = 1500;
+    /// Explorer may refuse something while it is still starting.
+    const MOST_REFUSALS: u32 = 3;
 
     const WINDOW_CREATED: usize = 1;
     const WINDOW_DESTROYED: usize = 2;
@@ -255,6 +257,7 @@ mod system {
         peek: Cell<Option<Peek>>,
         /// The taskbar that was hidden.
         taskbar: Cell<Option<HWND>>,
+        refusals: Cell<u32>,
         is_covered: Cell<bool>,
     }
 
@@ -327,6 +330,7 @@ mod system {
                 full_screen: Cell::default(),
                 peek: Cell::default(),
                 taskbar: Cell::default(),
+                refusals: Cell::default(),
                 is_covered: Cell::default(),
             };
             STATE.with(|slot| slot.set(Rc::new(state))).ok();
@@ -430,9 +434,13 @@ mod system {
 
         fn hide_taskbar(&self) {
             match take_over(&self.folder, self.window.0 as isize, self.owner) {
-                Ok(()) => {}
+                Ok(()) => self.refusals.set(0),
                 // Explorer tells everyone as soon as it has a taskbar.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) if self.refusals.get() < MOST_REFUSALS => {
+                    self.refusals.set(self.refusals.get() + 1);
+                    self.later(AGAIN, AGAIN_MS);
+                }
                 Err(e) => (self.events)(BarEvent::Failed(e.to_string())),
             }
         }
