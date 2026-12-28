@@ -180,10 +180,9 @@ $said = Wait-Result
 Check 'a missing file is an error' ($said -match 'result Err') $said
 Stop-Shelf
 
-# The end of a drag must never get lost, however long the mouse rests before it.
+# One in ten would never end if nobody told it, so one of them is no proof.
 $wrong = @()
-foreach ($round in 1..40) {
-    $env:PROBE_WAKE = if ($round % 2) { '1' } else { $null }
+foreach ($round in 1..20) {
     $many = New-File "$root\from\many$round.txt"
     $how, $expected = @(('copy', 'Some\(Copy\)'), ('move', 'Some\(Move\)'), ('move', 'None'))[$round % 3]
     Start-Shelf $how $many
@@ -192,7 +191,6 @@ foreach ($round in 1..40) {
     if ($expected -eq 'None') { [Desk]::Press(@($Escape)) } else { [Hand]::Release() }
     $said = Wait-Result
     [Hand]::Release()
-    if ($said -match 'probe') { Write-Host "$round $how here $(Test-Path $many) there $(Test-Path "$root\to\many$round.txt") $said" }
     if ($said -notmatch "result Ok\($expected\)") { $wrong += "$round $how $said" }
     Stop-Shelf
 }

@@ -243,8 +243,6 @@ impl Drop for Press {
 /// never hears of Escape, which goes to the window with the focus. So this tells it, until the drag
 /// has let go of the mouse or `dragging` is dropped.
 fn pass_on(thread: u32, dragging: &Receiver<()>) {
-    let only_wake = std::env::var("PROBE_WAKE").is_ok();
-    let mut ticks = 0;
     while dragging.recv_timeout(PASS_ON_EVERY) == Err(RecvTimeoutError::Timeout) {
         let mut state = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -258,45 +256,34 @@ fn pass_on(thread: u32, dragging: &Receiver<()>) {
         if class_of(state.hwndCapture) != CLASS_OF_DRAGS {
             continue;
         }
-        let (message, detail) = if was_pressed(VK_ESCAPE) {
-            (WM_KEYDOWN, usize::from(VK_ESCAPE.0))
-        } else if !is_button_down() {
-            ticks += 1;
-            println!(
-                "probe woke {ticks} {only_wake} {:?}",
-                place_in(state.hwndCapture)
-            );
-            if only_wake && ticks < 6 {
-                (WM_NULL, 0)
-            } else {
-                (WM_LBUTTONUP, keys_held())
-            }
-        } else {
+        let escape = (WM_KEYDOWN, usize::from(VK_ESCAPE.0), 0);
+        let (message, detail, place) = if was_pressed(VK_ESCAPE) {
+            escape
+        } else if is_button_down() {
             continue;
+        } else {
+            match place_in(state.hwndCapture) {
+                Some(place) => (WM_LBUTTONUP, keys_held(), place),
+                // Behind a locked screen no button is down, but nobody dropped anything.
+                None => escape,
+            }
         };
+        let window = Some(state.hwndCapture);
         // SAFETY: these messages carry no pointers. If the window is gone, so is the drag.
-        unsafe {
-            PostMessageW(
-                Some(state.hwndCapture),
-                message,
-                WPARAM(detail),
-                place_in(state.hwndCapture),
-            )
-        }
-        .ok();
+        unsafe { PostMessageW(window, message, WPARAM(detail), LPARAM(place)) }.ok();
     }
 }
 
 /// Where the mouse is, as mouse messages have it.
-fn place_in(window: HWND) -> LPARAM {
+fn place_in(window: HWND) -> Option<isize> {
     let mut place = POINT::default();
-    // SAFETY: the place is writable. If something fails, it stays as it is.
+    // SAFETY: the place is writable.
     unsafe {
-        GetCursorPos(&raw mut place).ok();
-        ScreenToClient(window, &raw mut place).ok().ok();
+        GetCursorPos(&raw mut place).ok()?;
+        ScreenToClient(window, &raw mut place).ok().ok()?;
     }
-    // Both have 16 bits, also on screens to the left of the first.
-    LPARAM(((place.y as u16 as isize) << 16) | place.x as u16 as isize)
+    // Both have 16 bits, also to the left of the first screen.
+    Some((place.y as u16 as isize) << 16 | place.x as u16 as isize)
 }
 
 /// Also if the key is up again. Forgets it.
