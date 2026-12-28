@@ -26,11 +26,14 @@ pub(crate) use system::choose;
 mod system {
     use super::{Item, menu_label};
     use crate::bar::Edge;
+    use crate::front::first_app;
+    use crate::programs::is_own_without_buttons;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, MF_SEPARATOR, MF_STRING,
-        SetForegroundWindow, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-        TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_VCENTERALIGN, TrackPopupMenu,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, GetShellWindow,
+        MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_CENTERALIGN,
+        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
+        TPM_VCENTERALIGN, TrackPopupMenu,
     };
     use windows::core::{HSTRING, PCWSTR};
 
@@ -61,10 +64,20 @@ mod system {
             let chosen = TrackPopupMenu(menu, flags, x, y, None, bar, None);
             DestroyMenu(menu).ok();
             if GetForegroundWindow() == bar {
-                SetForegroundWindow(before).ok().ok();
+                SetForegroundWindow(next(before)).ok().ok();
             }
             usize::try_from(chosen.0).ok().filter(|number| *number != 0)
         }
+    }
+
+    /// The search and the pages of the island close when a menu opens. The program below them gets
+    /// the keyboard then, or the desktop.
+    fn next(before: HWND) -> HWND {
+        if !is_own_without_buttons(before) {
+            return before;
+        }
+        // SAFETY: takes no arguments.
+        first_app().unwrap_or_else(|| unsafe { GetShellWindow() })
     }
 }
 

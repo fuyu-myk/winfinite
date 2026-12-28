@@ -55,6 +55,9 @@ public static class Tray {
     public static void SetAnimated(bool on) { Tell(0x1043, 0, (IntPtr)(on ? 1 : 0), 3); }
     // The same as "Exit Explorer" in its own menu.
     public static void LeaveExplorer() { PostMessage(Main, 0x5B4, IntPtr.Zero, IntPtr.Zero); }
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    // What Windows tells the dock when somebody signs out.
+    public static void SignOut() { SendMessage(FindWindow("WinFiniteBar", null), 0x16, (IntPtr)1, IntPtr.Zero); }
     public static void MiddleClick(int x, int y) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(80);
@@ -68,6 +71,7 @@ public static class Tray {
 $Folder = "$env:LOCALAPPDATA\WinFinite"
 $Program = "$PWD\target\release\winfinite-ui.exe"
 $Run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$Approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $Notepad = "$env:SystemRoot\System32\notepad.exe"
 $Characters = "$env:SystemRoot\System32\charmap.exe"
 New-Item -ItemType Directory $Folder, $Pictures -Force | Out-Null
@@ -77,6 +81,7 @@ $is11 = [Environment]::OSVersion.Version.Build -ge 22000
 $Reserved = 88
 
 function Write-Settings($Options, [switch] $NoPins) {
+    New-Item -ItemType Directory $Folder -Force | Out-Null
     $lines = @('island = false', '[dock]') + $Options
     if (-not $NoPins) {
         foreach ($pin in @(@('File Explorer', "$env:SystemRoot\explorer.exe", 'Microsoft.Windows.Explorer'), @('Notepad', $Notepad, ''))) {
@@ -336,6 +341,17 @@ foreach ($round in 1..6) {
     Check 'then the dock is back' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
 }
 [Tray]::SetAnimated($false)
+$notepad = (Get-Notepads)[0].MainWindowHandle
+$at = [Desk]::Place($notepad)
+[Desk]::Click(($at.Left + 200), ($at.Top + 15))
+Start-Sleep 1
+Click-Button 1
+Check 'the search opens above a program' (Wait-Until 5 { [Desk]::GetForegroundWindow() -eq [Desk]::Find($ui.Id, 'WinFinite') }) ([Desk]::InFront())
+$at = Get-Button 0
+[Desk]::RightClick($at[0], $at[1])
+Check 'a menu closes the search' (Wait-Until 3 { Test-Menu }) ([Desk]::InFront())
+[Desk]::Press(@($Escape))
+Check 'and gives the keyboard to the program' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $notepad }) ([Desk]::InFront())
 Get-Notepads | Stop-Process
 Start-Sleep 1
 Click-Arrow
@@ -393,6 +409,12 @@ Write-Host "$height high now, icons of $([regex]::Match((Get-Settings), 'icon = 
 Check 'it is saved' ((Get-Settings) -match 'icon = (4|5)\d') (Get-Settings)
 Check 'and windows make more room' ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $height - 16)") ([Tray]::Work())
 Save-Picture 'larger'
+Remove-Item "$Folder\taskbar.toml"
+if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
+Check 'without the file, the switch brings the taskbar back too' (Wait-Until 10 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
+Check 'and the dock is gone' (Wait-Until 3 { -not (Test-Shown) })
+if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
+Wait-Dock 'after the file was gone'
 
 Write-Host '--- killed'
 Stop-Process $ui
@@ -402,6 +424,77 @@ Start-WinFinite
 Wait-Dock 'after that'
 & taskkill /F /T /PID $ui.Id | Out-Null
 Check-Back 'killed with its children' 20
+Start-WinFinite
+Wait-Dock 'without the file'
+Remove-Item "$Folder\taskbar.toml"
+Stop-Process $ui
+Check-Back 'killed without the file' 20
+Start-WinFinite
+Wait-Dock 'without the folder'
+Remove-Item $Folder -Recurse
+[Desk]::ShowWindow([Tray]::Main, 8) | Out-Null
+Check 'without the folder, the taskbar is hidden again when Explorer shows it' (Wait-Until 3 { Test-Hidden }) ([Tray]::State())
+$saved = Get-Content "$Folder\taskbar.toml" -Raw -ErrorAction Ignore
+Check 'and how it was before is saved again' ($saved -match 'hides_itself = false') $saved
+Stop-Process $ui
+Check-Back 'killed without the folder' 20
+
+Write-Host '--- the second process ends'
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'second process'
+$old = (Get-Guard)[0].ProcessId
+Stop-Process -Id $old
+$isNew = { $guard = Get-Guard; $guard.Count -eq 1 -and $guard[0].ProcessId -ne $old }
+Check 'another one takes its place' (Wait-Until 10 $isNew) "$((Get-Guard).ProcessId) instead of $old"
+Check 'the taskbar stays hidden meanwhile' (Test-Hidden) ([Tray]::State())
+Stop-Process $ui
+Check-Back 'killed after that' 20
+Start-WinFinite
+Wait-Dock 'second process again'
+foreach ($round in 1..4) {
+    $old = @(Get-Guard).ProcessId
+    if ($old) { Stop-Process -Id $old }
+    Wait-Until 5 $isNew | Out-Null
+}
+Check 'the dock gives up when it keeps ending' (Wait-Until 10 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
+Check 'and says so in the settings' ([Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero)
+Start-Sleep 1
+Save-Picture 'given up'
+Quit-WinFinite | Out-Null
+Check-Back 'given up'
+
+Write-Host '--- switched off in the startup list of Windows'
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'starts with Windows'
+[Tray]::SignOut()
+Start-Sleep 1
+Check 'signing out leaves the taskbar hidden' (Test-Hidden) ([Tray]::State())
+Quit-WinFinite | Out-Null
+Check-Back 'starts with Windows'
+New-Item $Approved -Force | Out-Null
+$choice = [byte[]](3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8)
+Set-ItemProperty $Approved -Name WinFinite -Value $choice -Type Binary
+Start-WinFinite
+Wait-Dock 'without a start'
+$bar = Get-Bar
+[Desk]::RightClick(($bar.Left + 6), ($bar.Bottom - 36))
+Wait-Until 3 { Test-Menu } | Out-Null
+Send-Text '{DOWN}{ENTER}'
+Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero } | Out-Null
+Start-Sleep 1
+Open-Settings-Tab ([Desk]::Place([Desk]::Find($ui.Id, 'WinFinite settings'))) 'Dock'
+Save-Picture 'without a start'
+[Tray]::SignOut()
+Check 'then signing out brings the taskbar back' (Wait-Until 5 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
+Start-Sleep 2
+Check 'and it stays' ([Tray]::State() -eq $before) ([Tray]::State())
+Quit-WinFinite | Out-Null
+Check-Back 'without a start'
+$now = (Get-ItemProperty $Approved -Name WinFinite -ErrorAction Ignore).WinFinite
+Check 'the choice in Windows stays' (($now -join ' ') -eq ($choice -join ' ')) "$now"
+Remove-ItemProperty $Approved -Name WinFinite -ErrorAction Ignore
 
 Write-Host '--- both processes killed at once'
 Start-WinFinite
@@ -521,6 +614,12 @@ $each = ([Desk]::Work($ui.Handle) - $start) / ($watch.Elapsed.TotalSeconds * 60)
 Save-Picture 'growing'
 Write-Host ('growing: {0:N1} ms of processor time for each picture' -f $each)
 Check 'growing keeps up with the screen' ($each -gt 0 -and $each -lt 12) $each
+[Desk]::SetCursorPos([int](($bar.Left + $bar.Right) / 2), ($bar.Bottom - 40)) | Out-Null
+Start-Sleep 1
+Measure-Work 'the mouse rests on grown icons' 1
+[Desk]::SetCursorPos(($bar.Left + 40), ($bar.Bottom - 40)) | Out-Null
+Start-Sleep 1
+Save-Picture 'growing after a rest'
 [Desk]::SetCursorPos(500, 200) | Out-Null
 Start-Sleep 1
 Measure-Work 'grown icons at rest' 1
@@ -536,6 +635,13 @@ $clean = Start-Process $Program -ArgumentList '--clean-up' -PassThru -Wait
 Check 'removes everything' ($clean.ExitCode -eq 0 -and -not (Test-Path $Folder)) $clean.ExitCode
 Check-Back 'removed'
 Check 'nothing starts with Windows' ($null -eq (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'before removing it all'
+$clean = Start-Process $Program -ArgumentList '--clean-up' -PassThru -Wait
+Check 'removes everything while the dock is on' ($clean.ExitCode -eq 0 -and -not (Test-Path $Folder)) $clean.ExitCode
+Check-Back 'removed while the dock is on'
+Check 'and nothing starts with Windows' ($null -eq (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
 Get-ChildItem 'errors *.txt' | Where-Object Length | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_ | Write-Host }
 Check 'nothing went wrong unseen' (-not (Get-ChildItem 'errors *.txt' | Where-Object Length))
 if ($script:Failed) { throw "$($script:Failed) checks failed" }

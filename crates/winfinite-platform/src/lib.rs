@@ -1,5 +1,7 @@
 //! Desktop integration. Everything here also works in a basic form on macOS, for development.
 
+#[cfg(any(windows, test))]
+mod appbar;
 pub mod apps;
 pub mod bar;
 pub mod browsers;
@@ -9,6 +11,7 @@ pub mod desktop;
 pub mod drag;
 pub mod folders;
 mod front;
+pub mod guard;
 pub mod hotkey;
 pub mod icons;
 pub mod keys;

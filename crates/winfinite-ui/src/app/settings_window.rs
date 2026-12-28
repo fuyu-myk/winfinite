@@ -73,6 +73,7 @@ impl App {
         self.page.tweaks = system::tweaks(&self.folder);
         self.page.starts_with_windows =
             winfinite_platform::startup::is_enabled().unwrap_or_default();
+        self.page.is_start_blocked = winfinite_platform::startup::is_blocked().unwrap_or_default();
     }
 
     /// Edits that weren't saved are dropped.

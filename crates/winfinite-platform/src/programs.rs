@@ -145,11 +145,11 @@ fn tidy(text: &str) -> String {
         .to_owned()
 }
 
-#[cfg(windows)]
-pub(crate) use system::root_owner;
 pub use system::{
     bring_to_front, close, is_minimised, minimise, name_of, open, pinned_to_taskbar, title,
 };
+#[cfg(windows)]
+pub(crate) use system::{is_own_without_buttons, root_owner};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -240,7 +240,7 @@ mod system {
 
     /// Our own windows ask Explorer for no button on the taskbar, which fails while it isn't
     /// running. All of them have a title bar as their style, but only real ones keep its buttons.
-    fn is_own_without_buttons(window: HWND) -> bool {
+    pub fn is_own_without_buttons(window: HWND) -> bool {
         let mut process = 0;
         // SAFETY: the output is writable. A window that is gone belongs to no process.
         let style = unsafe {

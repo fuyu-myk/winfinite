@@ -176,6 +176,8 @@ pub struct Page {
     /// What was typed, which may not be a colour yet.
     pub dock_color: String,
     pub starts_with_windows: bool,
+    /// It is switched off in the startup list of Windows, which counts more.
+    pub is_start_blocked: bool,
     pub service: ServiceChoice,
     pub themes: Vec<ThemeChoice>,
     pub draft: Draft,
@@ -195,6 +197,7 @@ impl Page {
             paused_app: String::new(),
             dock_color: settings.dock.color.map(String::from).unwrap_or_default(),
             starts_with_windows: false,
+            is_start_blocked: false,
             service: settings.service.clone(),
             themes: list(library),
             draft,

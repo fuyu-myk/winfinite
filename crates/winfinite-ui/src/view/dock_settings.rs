@@ -28,6 +28,14 @@ pub(super) fn view<'a>(page: &'a Page, options: &'a Options, look: &'a Look) -> 
     .spacing(GAP);
     if options.is_on {
         content = content
+            .push(page.is_start_blocked.then(|| {
+                text(
+                    "WinFinite is switched off in the startup apps of Windows, so you get the \
+                     Windows taskbar after you sign in. Switch it on in Task Manager, under \
+                     Startup apps.",
+                )
+                .size(SMALL)
+            }))
             .push(place(options))
             .push(style(page, options, look))
             .push(behaviour(options, look))
