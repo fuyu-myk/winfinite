@@ -126,6 +126,13 @@ impl Shelf {
         let (files, effect) = (self.files.clone(), self.effect);
         self.with_window(move |handle| {
             let started = Instant::now();
+            if std::env::var_os("PROBE_THREAD").is_some() {
+                std::thread::spawn(move || {
+                    let result = drag_files(handle, &files, effect);
+                    println!("0 result {result:?} after {:?}", started.elapsed());
+                });
+                return "started".to_owned();
+            }
             let result = drag_files(handle, &files, effect);
             format!("result {result:?} after {:?}", started.elapsed())
         })

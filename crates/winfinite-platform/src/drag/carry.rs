@@ -16,7 +16,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{DROPEFFECT, OleInitialize, OleUninitialize, ReleaseStgMedium};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
@@ -64,6 +66,12 @@ pub fn drag_files(window: Handle, files: &[PathBuf], effect: Effect) -> io::Resu
     let answered = unsafe { SHDoDragDrop(Some(window), &data, None, DROPEFFECT(allowed)) };
     println!("probe drag took {:?}", started.elapsed());
     let is_at_home = is_mouse_at_home();
+    if own != theirs {
+        // SAFETY: probe.
+        println!("probe detach {:?}", unsafe {
+            AttachThreadInput(own, theirs, false)
+        });
+    }
     let_go(window);
     let outcome = Outcome {
         logical: number(&data, CFSTR_LOGICALPERFORMEDDROPEFFECT),

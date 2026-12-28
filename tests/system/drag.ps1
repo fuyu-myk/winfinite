@@ -38,11 +38,11 @@ function Open-Folder($Path, $X, $Y) {
     $window
 }
 $Automation = [Windows.Automation.AutomationElement]
-function Get-Spot($Windows, $Name) {
+function Get-Spot($Window, $Name) {
     $script:spot = $null
     $isItem = New-Object Windows.Automation.PropertyCondition $Automation::ControlTypeProperty, ([Windows.Automation.ControlType]::ListItem)
     Wait-Until 10 {
-        $script:spot = $Windows | ForEach-Object { $Automation::FromHandle($_).FindAll('Descendants', $isItem) } | Where-Object { $_.Current.Name -like "$Name*" } | Select-Object -First 1
+        $script:spot = $Automation::FromHandle($Window).FindAll('Descendants', $isItem) | Where-Object { $_.Current.Name -like "$Name*" } | Select-Object -First 1
         $script:spot
     } | Out-Null
     if (-not $spot) { throw "$Name isn't shown" }
@@ -50,10 +50,19 @@ function Get-Spot($Windows, $Name) {
     # The name, which is there in every view.
     [int]($place.X + [Math]::Min(40, $place.Width / 2)), [int]($place.Y + $place.Height / 2)
 }
-# The icons are in one of several windows, which one depends on the wallpaper.
-function Get-Desktop {
-    $children = $Automation::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)
-    $children | Where-Object { $_.Current.ClassName -in 'Progman', 'WorkerW' } | ForEach-Object { [IntPtr]$_.Current.NativeWindowHandle }
+function Get-Picture {
+    $picture = New-Object Drawing.Bitmap 400, 680
+    $canvas = [Drawing.Graphics]::FromImage($picture)
+    $canvas.CopyFromScreen(0, 0, 0, 0, $picture.Size)
+    $canvas.Dispose()
+    $picture
+}
+# The middle of what is new on the left side of the screen.
+function Get-Change($Before, $After) {
+    $points = foreach ($x in 0..99) { foreach ($y in 0..169) { if ($Before.GetPixel($x * 4, $y * 4) -ne $After.GetPixel($x * 4, $y * 4)) { [pscustomobject]@{ X = $x * 4; Y = $y * 4 } } } }
+    if (-not $points) { throw 'nothing is new on the desktop' }
+    $x, $y = 'X', 'Y' | ForEach-Object { $range = $points | Measure-Object $_ -Minimum -Maximum; [int](($range.Minimum + $range.Maximum) / 2) }
+    $x, $y
 }
 function New-File($Path) { Set-Content $Path 'content'; Start-Sleep -Milliseconds 700; $Path }
 
@@ -86,6 +95,9 @@ Get-New | Out-Null
 $both = 'drag true drag false'
 
 $file = New-File "$root\from\one.txt"
+# The keyboard belongs to the folder, so that Escape reaches it.
+[Desk]::Click(300, 55)
+Start-Sleep -Milliseconds 600
 $at = Get-Spot $from 'one'
 [Hand]::Press($at[0], $at[1])
 [Hand]::Glide($at[0] + 60, $at[1] + 100)
@@ -197,8 +209,12 @@ Stop-Process $notepad
 if ($env:PROBE) { . "$PSScriptRoot\probe.ps1" }
 
 $shell.MinimizeAll()
+Start-Sleep 1
+$before = Get-Picture
 New-File "$([Environment]::GetFolderPath('Desktop'))\zebra.txt" | Out-Null
-$at = Get-Spot (Get-Desktop) 'zebra'
+Start-Sleep 1
+$at = Get-Change $before (Get-Picture)
+Write-Host "the new icon is at $at"
 [Hand]::Press($at[0], $at[1])
 [Hand]::Glide($at[0] + 200, $at[1] + 60)
 Start-Sleep -Milliseconds 300
