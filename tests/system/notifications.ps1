@@ -67,42 +67,30 @@ function Set-Consent($Value) {
     Write-Host "=== general $Value"
 }
 # As an ordinary program, without administrator rights.
-function Run-Limited($Arguments) {
+function Run-Limited($Arguments, $Picture = '') {
     Write-Host "--- limited $Arguments"
     $log = "$env:PUBLIC\limited.txt"
     Remove-Item $log -ErrorAction Ignore
-    "@`"$Program\winfinite-ui.exe`" $Arguments > $log 2>&1`r`n@echo done >> $log" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
-    runas /trustlevel:0x20000 "cmd /c $env:PUBLIC\limited.cmd" | Write-Host
-    Wait-Until 40 { (Get-Content $log -ErrorAction Ignore) -contains 'done ' } | Out-Null
+    "@`"$Program\winfinite-ui.exe`" $Arguments > $log 2>&1`r`n@echo done>> $log" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
+    $action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c $env:PUBLIC\limited.cmd"
+    $who = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask limited -Action $action -Principal $who -Force | Out-Null
+    Start-ScheduledTask limited
+    if ($Picture) { Start-Sleep 4; Save-Picture $Picture }
+    Wait-Until 40 { (Get-Content $log -ErrorAction Ignore) -contains 'done' } | Out-Null
     Get-Content $log | Write-Host
 }
 Write-Host "UAC $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
 Show-Consent
 Write-Host '##### no package'
 Run-Limited 'mta read'
-Show-Consent
 foreach ($value in 'Deny', 'Prompt', 'Allow') {
     Set-Consent $value
     Run-Limited 'mta read'
 }
-Run-Limited 'mta ask'
-New-Item "$Store\NonPackaged" -Force | Out-Null
-foreach ($value in 'Deny', 'Allow') {
-    Set-ItemProperty "$Store\NonPackaged" -Name Value -Value $value
-    Write-Host "=== desktop programs $value"
-    Run-Limited 'mta read'
-}
-Remove-Item "$Store\NonPackaged"
-Set-Consent 'Allow'
+Show-Consent
 Write-Host '##### package'
-
-& "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.1 -Out target\old
-& "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.2 -Out target\new
-& "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.2 -Out target\again
-& "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.3 -Out target\short -Until (Get-Date).AddMinutes(4)
-$ends = (Get-Date).AddMinutes(4)
-certutil -dump target\new\WinFinite.cer | Write-Host
-
+& "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.1 -Out target\old | Out-Null
 function Trust($File) {
     $people = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
     $people.Open('ReadWrite,OpenExistingOnly')
@@ -117,57 +105,37 @@ function Add($Folder, $More = '') {
     Write-Host "code $LASTEXITCODE after $($watch.Elapsed.TotalSeconds)"
     powershell -NoProfile -Command "Get-AppxPackage WinFinite | Format-List *" | Out-String | Write-Host
 }
-Add target\old
 Trust target\old\WinFinite.cer
 Add target\old
-Show-Consent
-foreach ($name in 'winfinite-ui.exe', 'other.exe') { Run $name 'nothing' }
-Copy-Item "$env:RUNNER_TEMP\outside.exe" "$Program\..\outside.exe"
-Run '..\outside.exe' 'nothing'
-
-Write-Host '--- folders and children'
-$ui = Start-Process "$Program\winfinite-ui.exe" -ArgumentList 'write' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\write.txt"
-Start-Sleep 5
-Add-Type @'
-using System; using System.Text; using System.Runtime.InteropServices;
-public static class Who {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetPackageFullName(IntPtr process, ref int size, StringBuilder name);
-    public static string Of(IntPtr process) { int size = 300; var name = new StringBuilder(size); int code = GetPackageFullName(process, ref size, name); return code == 0 ? name.ToString() : "none (" + code + ")"; }
-}
-'@
-Get-Process charmap, cmd, winfinite-ui, conhost, OpenConsole -ErrorAction Ignore | ForEach-Object { Write-Host "$($_.Name): $([Who]::Of($_.Handle))" }
-Save-Picture 'children'
-$ui.WaitForExit(20000) | Out-Null
-Get-Content "$env:RUNNER_TEMP\write.txt" | Write-Host
-Write-Host "in the usual folder: $(Test-Path $env:LOCALAPPDATA\WinFinite\probe.txt)"
-Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run | Out-String | Write-Host
-Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter 'WinFinite*' | Get-ChildItem -Recurse | Out-String | Write-Host
-
-Run 'winfinite-ui.exe' 'mta ask read'
-Show-Consent
-Run 'winfinite-ui.exe' 'sta ask read'
-Run 'winfinite-ui.exe' 'window ask read'
-Show-Consent
 $family = powershell -NoProfile -Command "(Get-AppxPackage WinFinite).PackageFamilyName"
+Write-Host "family $family"
+Run-Limited 'mta read'
+Show-Consent
+Run-Limited 'mta ask read' 'asking without a window'
+Show-Consent
 foreach ($value in 'Deny', 'Prompt', 'Allow') {
     New-Item "$Store\$family" -Force | Out-Null
     Set-ItemProperty "$Store\$family" -Name Value -Value $value
-    Write-Host "=== $value"
-    Run 'winfinite-ui.exe' 'mta read'
-    if ($value -eq 'Prompt') { Run 'winfinite-ui.exe' 'window ask read' }
+    Write-Host "=== this program $value"
+    Run-Limited 'mta read'
+    if ($value -eq 'Prompt') {
+        Run-Limited 'mta ask' 'mta asks'
+        Show-Consent
+        Set-ItemProperty "$Store\$family" -Name Value -Value $value
+        Run-Limited 'window ask' 'window asks'
+        Show-Consent
+    }
 }
-Add target\new
-Trust target\new\WinFinite.cer
-Add target\new
-Show-Consent
-Trust target\again\WinFinite.cer
-Add target\again
-Add target\again '-ForceUpdateFromAnyVersion'
-Show-Consent
-Trust target\short\WinFinite.cer
-Add target\short
-Write-Host "expires in $(($ends - (Get-Date)).TotalSeconds)"
-powershell -NoProfile -Command "Get-AppxPackage WinFinite | Remove-AppxPackage"
-Show-Consent
-while ((Get-Date) -lt $ends.AddSeconds(20)) { Start-Sleep 5 }
-Add target\short
+Set-Consent 'Deny'
+Run-Limited 'mta read'
+Set-Consent 'Allow'
+Get-Service WpnUserService* | Out-String | Write-Host
+Write-Host '--- events'
+"@`"$Program\winfinite-ui.exe`" mta events read > $env:PUBLIC\events.txt 2>&1" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
+Start-ScheduledTask limited
+Start-Sleep 3
+Toast 'Ben' 'Running late' 'two'
+Start-Sleep 8
+Get-Content "$env:PUBLIC\events.txt" | Write-Host
+Get-Service WpnUserService* | Out-String | Write-Host
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction Ignore | Select-Object -First 4 | ForEach-Object { Write-Host $_.Message }

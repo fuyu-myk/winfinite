@@ -17,9 +17,8 @@ fn main() {
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx,
     };
-    use windows::Win32::UI::Shell::IInitializeWithWindow;
     use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{Interface, PWSTR, w};
+    use windows::core::{PWSTR, w};
 
     let what: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| what.iter().any(|arg| arg == name);
@@ -80,10 +79,9 @@ fn main() {
     let events = |name: &str| match Listener::Current() {
         Ok(listener) => {
             println!("{name}: status {:?}", listener.GetAccessStatus());
-            println!(
-                "{name}: with a window {:?}",
-                listener.cast::<IInitializeWithWindow>().map(drop)
-            );
+            if !has("events") {
+                return;
+            }
             let result = listener.NotificationChanged(&TypedEventHandler::new(|_, _| {
                 println!("EVENT");
                 Ok(())
