@@ -44,23 +44,37 @@ public static class Board {
     }
     public static void Hold(int milliseconds) { Open(IntPtr.Zero); Thread.Sleep(milliseconds); CloseClipboard(); }
 
-    static Procedure slow;
-    // Only gives the text when somebody asks, and takes its time.
-    public static void PutSlowly(int wait) {
-        slow = (window, message, w, l) => {
+    static readonly System.Collections.Generic.List<Procedure> slow = new System.Collections.Generic.List<Procedure>();
+    // Milliseconds that others had to wait for the clipboard at a time.
+    public static long LongestHold(int milliseconds) {
+        var all = System.Diagnostics.Stopwatch.StartNew();
+        long free = 0, longest = 0;
+        while (all.ElapsedMilliseconds < milliseconds) {
+            if (OpenClipboard(IntPtr.Zero)) { CloseClipboard(); free = all.ElapsedMilliseconds; }
+            longest = Math.Max(longest, all.ElapsedMilliseconds - free);
+            Thread.Sleep(5);
+        }
+        return longest;
+    }
+    // Only gives the text when somebody asks, and takes its time. Before that it is busy.
+    public static void PutSlowly(int wait, int busy) {
+        // Kept for as long as windows may call it.
+        slow.Add((window, message, w, l) => {
             if (message != 0x305) return DefWindowProcW(window, message, w, l);
             Thread.Sleep(wait);
-            SetClipboardData(13, Memory(System.Text.Encoding.Unicode.GetBytes("slow text\0")));
+            SetClipboardData(13, Memory(System.Text.Encoding.Unicode.GetBytes("slow text " + wait + "\0")));
             return IntPtr.Zero;
-        };
+        });
+        string name = "Slow" + slow.Count;
         var thread = new Thread(() => {
-            var type = new Class { Run = slow, Name = "Slow" };
+            var type = new Class { Run = slow[slow.Count - 1], Name = name };
             RegisterClassW(ref type);
-            IntPtr window = CreateWindowExW(0, "Slow", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            IntPtr window = CreateWindowExW(0, name, "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             Open(window);
             EmptyClipboard();
             SetClipboardData(13, IntPtr.Zero);
             CloseClipboard();
+            Thread.Sleep(busy);
             Message message;
             while (GetMessageW(out message, IntPtr.Zero, 0, 0) > 0) DispatchMessageW(ref message);
         });
@@ -79,14 +93,14 @@ function Start-Following {
 }
 function Get-Log { @(Get-Content "$PWD\follow.txt" -Encoding utf8 -ErrorAction Ignore) }
 # What was reported since the last call. Gives reports the time to arrive.
-function Get-New($Wait = 400) {
+function Get-New($Wait = 700) {
     Start-Sleep -Milliseconds $Wait
     $lines = Get-Log
     $new = @($lines | Select-Object -Skip $script:seen)
     $script:seen = $lines.Count
     $new
 }
-function Get-Reports($Wait = 400) { @(Get-New $Wait | Where-Object { $_ -notmatch '^did ' }) }
+function Get-Reports($Wait = 700) { @(Get-New $Wait | Where-Object { $_ -notmatch '^did ' }) }
 function Send-Command($Line) {
     $bytes = [Text.Encoding]::UTF8.GetBytes("$Line`n")
     $follow.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
@@ -193,7 +207,8 @@ foreach ($format in 15, 8, 17, $png) {
         $random.NextBytes($bytes)
         if ($size -ge 41) { [BitConverter]::GetBytes([int]40).CopyTo($bytes, 0) }
         [Board]::Put($format, $bytes)
-        Start-Sleep -Milliseconds 30
+        # Long enough to be looked at.
+        Start-Sleep -Milliseconds 260
     }
 }
 $reports = Get-Reports 700
@@ -204,13 +219,19 @@ Check 'broken data is left out' (@($reports).Count -eq 0 -and -not $follow.HasEx
 $reports = Get-Reports 900
 Check 'a busy clipboard only delays it' ("$reports" -eq 'text 16 "held for a while"') "$reports"
 
-[Board]::PutSlowly(1500)
-Start-Sleep -Milliseconds 200
+[Board]::PutSlowly(1500, 0)
+Start-Sleep -Milliseconds 500
 Send-Command 'nothing'
 $new = Get-New 300
-Check 'a slow program freezes nobody' ("$new" -eq 'did nothing') "$new"
+Check 'a slow program does not freeze this one' ("$new" -eq 'did nothing') "$new"
 $reports = Get-Reports 1800
-Check 'and its text arrives in the end' ("$reports" -eq 'text 9 "slow text"') "$reports"
+Check 'and its text arrives in the end, once' ("$reports" -eq 'text 14 "slow text 1500"') "$reports"
+
+[Board]::PutSlowly(0, 1500)
+$hold = [Board]::LongestHold(1400)
+Check 'a program that is busy is not waited for' ($hold -lt 100) "$hold ms"
+$reports = Get-Reports 1200
+Check 'and its text arrives in the end too' ("$reports" -eq 'text 11 "slow text 0"') "$reports"
 
 # The way back.
 [Windows.Forms.Clipboard]::SetImage($picture)
@@ -250,9 +271,14 @@ Send-Command 'off'
 Start-Sleep -Milliseconds 300
 Copy-Text 'while it is off'
 Check 'nothing arrives while it is off' (@(Get-Reports).Count -eq 0)
+[Board]::PutSlowly(1, 0)
+Start-Sleep -Milliseconds 300
 Send-Command 'on'
 Start-Sleep -Milliseconds 500
 Check 'nor afterwards' (@(Get-Reports).Count -eq 0)
+$text = [Windows.Forms.Clipboard]::GetText()
+$reports = Get-Reports
+Check 'nor when somebody pastes it' ($text -eq 'slow text 1' -and @($reports).Count -eq 0) "$text $reports"
 Copy-Text 'on again'
 $reports = Get-Reports
 Check 'it can be turned on again' ("$reports" -eq 'text 8 "on again"') "$reports"
