@@ -7,8 +7,9 @@ use crate::view::dock::Event as MouseEvent;
 use iced::{Point, Task};
 use std::thread;
 use std::time::Instant;
-use winfinite_platform::bar::{self, Item};
 use winfinite_platform::desktop::DesktopEvent;
+use winfinite_platform::keys;
+use winfinite_platform::menu::Item;
 use winfinite_platform::pinned;
 use winfinite_platform::programs as native_programs;
 
@@ -124,10 +125,10 @@ impl App {
             return Task::none();
         };
         match slot {
-            Slot::Start => bar::open_start(),
+            Slot::Start => keys::open_start(),
             Slot::Search => return self.on_desktop(DesktopEvent::Show),
             Slot::Arrow => dock.bar.peek(),
-            Slot::Clock => bar::open_notifications(),
+            Slot::Clock => keys::open_notifications(),
             Slot::Battery | Slot::Divider | Slot::Program(_) => {}
         }
         let Some(button) = index.and_then(|index| dock.buttons.get(index)) else {

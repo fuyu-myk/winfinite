@@ -53,6 +53,11 @@ pub(crate) fn take_over(folder: &Path, bar: isize, owner: i64) -> io::Result<()>
     system::hide()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_taken_over(folder: &Path) -> bool {
+    path(folder).exists()
+}
+
 /// Puts the taskbar back to how it was, if it was hidden. The file stays if that fails.
 pub fn restore(folder: &Path) -> io::Result<()> {
     restore_for(folder, None)

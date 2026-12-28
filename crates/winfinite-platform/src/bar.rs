@@ -1,5 +1,6 @@
 //! What a bar in place of Windows' taskbar needs, handled on a thread of its own.
 
+use crate::menu::Item;
 use crate::pinned::{Frame, Room};
 use crate::programs::Window;
 use crate::window::Handle;
@@ -27,35 +28,6 @@ pub enum BarEvent {
     Chosen(Option<usize>),
     /// Windows' taskbar stays, and this is why.
     Failed(String),
-}
-
-/// A line of a menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Item {
-    Choice { number: usize, label: String },
-    Line,
-}
-
-/// An `&` would underline the next letter.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn menu_label(label: &str) -> String {
-    const MOST_LETTERS: usize = 60;
-    let mut short: String = label.chars().take(MOST_LETTERS).collect();
-    if short.len() < label.len() {
-        short.push_str("...");
-    }
-    short.replace('&', "&&")
-}
-
-/// Whether a window covers the whole screen. Maximised windows do as well if nothing keeps them
-/// away from the edge, but they have a title bar.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn is_full_screen(window: Frame, screen: Frame, has_title_bar: bool) -> bool {
-    !has_title_bar
-        && window.x <= screen.x
-        && window.y <= screen.y
-        && window.right() >= screen.right()
-        && window.bottom() >= screen.bottom()
 }
 
 /// The strip at an edge of the screen.
@@ -100,20 +72,22 @@ impl Peek {
     }
 }
 
-pub use system::{Bar, clock, open_notifications, open_start, put};
+pub use system::{Bar, put};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{BarEvent, Edge, Item, Peek, is_full_screen, menu_label, strip};
+    use super::{BarEvent, Edge, Peek, strip};
     use crate::com::Com;
-    use crate::front::{class_of, is_desktop, is_open_app, is_part_of_shell};
+    use crate::front::{class_of, is_desktop, is_part_of_shell};
     use crate::hooks::Hooks;
+    use crate::menu::{Item, choose};
     use crate::pinned::{Frame, Room, to_frame};
     use crate::programs::{Window, open, root_owner};
+    use crate::screen::{is_full, is_mouse_on_shell, is_on, main_screen, whole};
     use crate::taskbar::{
-        Guard, hide_windows, is_shutting_down, is_taskbar, main_taskbar, new_owner, restore,
-        take_over,
+        Guard, hide_windows, is_shutting_down, is_taken_over, is_taskbar, main_taskbar, new_owner,
+        restore, take_over,
     };
     use crate::window::{Handle, hwnd, work_area};
     use std::cell::{Cell, OnceCell, RefCell};
@@ -123,38 +97,24 @@ mod system {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread;
     use std::time::Duration;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Globalization::{
-        DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
-    };
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-        MonitorFromPoint, MonitorFromWindow,
-    };
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-        VIRTUAL_KEY, VK_LWIN, VK_N,
-    };
     use windows::Win32::UI::Shell::{
         ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
         ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow,
-        DestroyMenu, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_SHOW,
-        EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GWL_STYLE, GetAncestor,
-        GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-        HWND_TOPMOST, KillTimer, MF_SEPARATOR, MF_STRING, MSG, OBJID_WINDOW, PostMessageW,
-        PostQuitMessage, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW,
-        SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_CENTERALIGN,
-        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-        TPM_VCENTERALIGN, TrackPopupMenu, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
-        WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
+        CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
+        DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+        EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, HWND_TOPMOST, KillTimer, MSG,
+        OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterShellHookWindow,
+        RegisterWindowMessageW, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_APP,
+        WM_DESTROY, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
-    use windows::core::{HSTRING, PCWSTR, w};
+    use windows::core::{PCWSTR, w};
 
     const CLASS: PCWSTR = w!("WinFiniteBar");
     const WM_COMMANDS: u32 = WM_APP + 1;
@@ -429,7 +389,8 @@ mod system {
                         self.raise();
                     }
                     Command::Ask(items, edge, point) => {
-                        (self.events)(BarEvent::Chosen(self.choose(&items, edge, point)));
+                        let chosen = choose(self.window, &items, edge, point);
+                        (self.events)(BarEvent::Chosen(chosen));
                     }
                     Command::Peek => self.start_peek(),
                     Command::Stop => {
@@ -453,13 +414,27 @@ mod system {
             }
         }
 
-        fn take_over(&self) {
+        fn hide_taskbar(&self) {
             match take_over(&self.folder, self.window.0 as isize, self.owner) {
                 Ok(()) => {}
                 // Explorer tells everyone as soon as it has a taskbar.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => (self.events)(BarEvent::Failed(e.to_string())),
             }
+        }
+
+        /// Explorer showed it again.
+        fn hide_again(&self) {
+            // Without the file nobody would know that it has to come back.
+            if is_taken_over(&self.folder) {
+                hide_windows();
+            } else {
+                self.hide_taskbar();
+            }
+        }
+
+        fn take_over(&self) {
+            self.hide_taskbar();
             for event in [
                 EVENT_OBJECT_SHOW,
                 EVENT_OBJECT_CLOAKED,
@@ -647,42 +622,9 @@ mod system {
             if self.peek.get().is_some() {
                 self.later(PEEK, PEEK_MS);
             } else {
-                hide_windows();
+                self.hide_again();
                 self.report_cover();
                 self.raise();
-            }
-        }
-
-        /// The menu takes the keyboard, and gives it back.
-        fn choose(&self, items: &[Item], edge: Edge, (x, y): (i32, i32)) -> Option<usize> {
-            let side = match edge {
-                Edge::Bottom => TPM_CENTERALIGN | TPM_BOTTOMALIGN,
-                Edge::Left => TPM_LEFTALIGN | TPM_VCENTERALIGN,
-                Edge::Right => TPM_RIGHTALIGN | TPM_VCENTERALIGN,
-            };
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | side;
-            // SAFETY: the menu is created, shown and destroyed here. The window has to be in
-            // front, or the menu wouldn't close when the user clicks elsewhere.
-            unsafe {
-                let before = GetForegroundWindow();
-                let menu = CreatePopupMenu().ok()?;
-                for item in items {
-                    match item {
-                        Item::Line => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
-                        Item::Choice { number, label } => {
-                            let label = HSTRING::from(menu_label(label));
-                            AppendMenuW(menu, MF_STRING, *number, &label)
-                        }
-                    }
-                    .ok();
-                }
-                SetForegroundWindow(self.window).ok().ok();
-                let chosen = TrackPopupMenu(menu, flags, x, y, None, self.window, None);
-                DestroyMenu(menu).ok();
-                if GetForegroundWindow() == self.window {
-                    SetForegroundWindow(before).ok().ok();
-                }
-                usize::try_from(chosen.0).ok().filter(|number| *number != 0)
             }
         }
     }
@@ -690,55 +632,6 @@ mod system {
     fn tell(message: u32, data: &mut APPBARDATA) {
         // SAFETY: `data` is initialized and writable.
         unsafe { SHAppBarMessage(message, data) };
-    }
-
-    fn main_screen() -> HMONITOR {
-        // SAFETY: takes no pointers. The main screen starts at zero.
-        unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
-    }
-
-    fn whole(screen: HMONITOR) -> Option<Frame> {
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: the output is writable and knows its size.
-        unsafe { GetMonitorInfoW(screen, &raw mut info) }
-            .ok()
-            .ok()?;
-        Some(to_frame(info.rcMonitor))
-    }
-
-    fn is_on(window: HWND, screen: HMONITOR) -> bool {
-        // SAFETY: a window that is gone is on no screen.
-        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == screen }
-    }
-
-    fn is_full(window: HWND) -> bool {
-        let mut rect = RECT::default();
-        // SAFETY: the output is writable. A window that is gone has no size.
-        let style = unsafe {
-            if GetWindowRect(window, &raw mut rect).is_err() {
-                return false;
-            }
-            GetWindowLongPtrW(window, GWL_STYLE) as u32
-        };
-        let has_title_bar = style & WS_CAPTION.0 == WS_CAPTION.0;
-        whole(main_screen()).is_some_and(|screen| {
-            is_full_screen(to_frame(rect), screen, has_title_bar) && is_open_app(window)
-        })
-    }
-
-    fn is_mouse_on_shell() -> bool {
-        let mut cursor = POINT::default();
-        // SAFETY: the output is writable. Without a window there the class is empty.
-        let window = unsafe {
-            if GetCursorPos(&raw mut cursor).is_err() {
-                return false;
-            }
-            GetAncestor(WindowFromPoint(cursor), GA_ROOT)
-        };
-        !window.is_invalid() && is_part_of_shell(window)
     }
 
     extern "system" fn on_message(
@@ -773,7 +666,7 @@ mod system {
         match event {
             EVENT_OBJECT_SHOW => {
                 if state.peek.get().is_none() && is_taskbar(window) {
-                    hide_windows();
+                    state.hide_again();
                 }
             }
             EVENT_SYSTEM_FOREGROUND => state.look_at_front(),
@@ -789,59 +682,12 @@ mod system {
         // stays where it is.
         unsafe { SetWindowPos(hwnd(window), None, frame.x, frame.y, width, height, flags) }.ok();
     }
-
-    /// The time and the date as the user's region writes them.
-    pub fn clock() -> Option<(String, String)> {
-        let (mut time, mut date) = ([0; 80], [0; 80]);
-        let user = PCWSTR::null();
-        // SAFETY: the outputs are writable, and without a name Windows takes the user's region.
-        let (time_length, date_length) = unsafe {
-            (
-                GetTimeFormatEx(user, TIME_NOSECONDS, None, None, Some(&mut time)),
-                GetDateFormatEx(user, DATE_SHORTDATE, None, None, Some(&mut date), None),
-            )
-        };
-        // The lengths count the end of the text.
-        let text = |units: &[u16], length: i32| {
-            let length = usize::try_from(length).ok()?.checked_sub(1)?;
-            Some(String::from_utf16_lossy(&units[..length]))
-        };
-        Some((text(&time, time_length)?, text(&date, date_length)?))
-    }
-
-    /// Opens the Start menu, or closes it.
-    pub fn open_start() {
-        press(&[VK_LWIN]);
-    }
-
-    /// Opens Windows' notifications with the calendar, or closes them.
-    pub fn open_notifications() {
-        press(&[VK_LWIN, VK_N]);
-    }
-
-    fn press(keys: &[VIRTUAL_KEY]) {
-        let input = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: key,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        let down = keys.iter().map(|key| input(*key, KEYBD_EVENT_FLAGS(0)));
-        let up = keys.iter().rev().map(|key| input(*key, KEYEVENTF_KEYUP));
-        let inputs: Vec<INPUT> = down.chain(up).collect();
-        // SAFETY: the inputs are initialized and tell their size. If Windows refuses them,
-        // nothing happens.
-        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-    }
 }
 
 #[cfg(not(windows))]
 mod system {
-    use super::{BarEvent, Edge, Frame, Item};
+    use super::{BarEvent, Edge, Frame};
+    use crate::menu::Item;
     use crate::window::Handle;
     use std::io;
     use std::path::PathBuf;
@@ -864,14 +710,6 @@ mod system {
     }
 
     pub fn put(_: Handle, _: Frame) {}
-
-    pub fn clock() -> Option<(String, String)> {
-        None
-    }
-
-    pub fn open_start() {}
-
-    pub fn open_notifications() {}
 }
 
 #[cfg(test)]
@@ -884,25 +722,6 @@ mod tests {
         width: 1920,
         height: 1080,
     };
-
-    #[test]
-    fn full_screen_is_told_from_maximised() {
-        assert!(is_full_screen(SCREEN, SCREEN, false));
-        assert!(!is_full_screen(SCREEN, SCREEN, true));
-        let larger = Frame {
-            x: -8,
-            y: -8,
-            width: 1936,
-            height: 1096,
-        };
-        assert!(is_full_screen(larger, SCREEN, false));
-        let shorter = Frame {
-            height: 1079,
-            ..SCREEN
-        };
-        assert!(!is_full_screen(shorter, SCREEN, false));
-        assert!(!is_full_screen(Frame { x: 1920, ..SCREEN }, SCREEN, false));
-    }
 
     #[test]
     fn strips_lie_at_their_edge() {
@@ -935,11 +754,5 @@ mod tests {
         assert_eq!(looks.count(), 9);
         let used = Peek { quiet_looks: 9 }.look(true, true);
         assert_eq!(used, Some(start));
-    }
-
-    #[test]
-    fn labels_are_shown_as_they_are() {
-        assert_eq!(menu_label("Q&A"), "Q&&A");
-        assert_eq!(menu_label(&"ab".repeat(60)).len(), 63);
     }
 }

@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use std::{io, thread};
 use winfinite_platform::bar::{self, Bar, BarEvent};
+use winfinite_platform::clock::clock;
 use winfinite_platform::desktop::DesktopEvent;
 use winfinite_platform::pinned::{self, Frame, Room};
 use winfinite_platform::programs::{Pinned, Program, Window, pinned_to_taskbar};
@@ -142,7 +143,7 @@ impl Dock {
 
     /// Reads the clock and the battery.
     fn read(&mut self) {
-        let (time, date) = bar::clock().unwrap_or_else(|| {
+        let (time, date) = clock().unwrap_or_else(|| {
             let now = Zoned::now();
             let part = |format| now.strftime(format).to_string();
             (part("%H:%M"), part("%d-%m-%Y"))
