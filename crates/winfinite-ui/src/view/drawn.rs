@@ -1,12 +1,13 @@
 //! Shapes that text and boxes can't show.
 
-use super::panels::{Event, rest_color, scale};
+use super::panels::{Event, bar_style, rest_color, scale};
 use crate::look::Look;
 use iced::widget::canvas::{self, Action, Canvas, Frame, Geometry, LineCap, Path, Stroke};
-use iced::{Color, Element, Event as Input, Fill, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{Space, container, row};
+use iced::{Bottom, Color, Element, Event as Input, Fill, Point, Rectangle, Renderer, Size, Theme};
 use iced::{mouse, touch};
 use std::f32::consts::TAU;
-use winfinite_platform::spectrum::{BANDS, Bands};
+use winfinite_platform::spectrum::Bands;
 
 /// The length and the height of one swing.
 const WAVE: Size = Size::new(15.0, 2.6);
@@ -217,48 +218,21 @@ impl<E> canvas::Program<E> for Symbol {
     }
 }
 
-struct Spectrum {
-    bands: Bands,
-    color: Color,
-    scale: f32,
-}
-
 /// The tones that play now, from low to high.
 pub fn spectrum<'a, E: 'a>(bands: Bands, color: Color, look: &Look) -> Element<'a, E> {
     let scale = scale(look);
-    let width = (BANDS as f32 * 7.0 - 3.0) * scale;
-    Canvas::new(Spectrum {
-        bands,
-        color,
-        scale,
-    })
-    .width(width)
-    .height(26.0 * scale)
-    .into()
-}
-
-impl<E> canvas::Program<E> for Spectrum {
-    type State = ();
-
-    fn draw(
-        &self,
-        (): &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let width = 4.0 * self.scale;
-        for (index, band) in self.bands.iter().enumerate() {
-            let height = (width * 0.75).max(band.clamp(0.0, 1.0) * bounds.height);
-            let corner = Point::new(index as f32 * 7.0 * self.scale, bounds.height - height);
-            let radius = (width / 2.0).min(height / 2.0).into();
-            let bar = Path::rounded_rectangle(corner, Size::new(width, height), radius);
-            frame.fill(&bar, self.color);
-        }
-        vec![frame.into_geometry()]
-    }
+    // A canvas would leave the tips of falling bars behind.
+    let bars = bands.map(|band| {
+        let height = 3.0_f32.max(band.clamp(0.0, 1.0) * 26.0);
+        container(Space::new().width(4.0 * scale).height(height * scale))
+            .style(move |_| bar_style(color))
+            .into()
+    });
+    row(bars)
+        .spacing(3.0 * scale)
+        .height(26.0 * scale)
+        .align_y(Bottom)
+        .into()
 }
 
 pub fn progress<'a>(
