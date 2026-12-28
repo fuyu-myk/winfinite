@@ -1,5 +1,6 @@
 //! A window like the island. Files are dragged out of it and into it, and it prints what happens.
 //! Usage: shelf <copy|move> <x> <y> <file>...
+//! With ANIMATE set, the window never stops changing.
 
 use iced::widget::{button, container, text};
 use iced::window::raw_window_handle::RawWindowHandle;
@@ -17,6 +18,7 @@ const FAR: f32 = 6.0;
 enum Message {
     Opened,
     Happened(Event),
+    Frame,
     Clicked,
     Dragged(String),
 }
@@ -81,6 +83,7 @@ impl Shelf {
                 Task::none()
             }
             Message::Happened(event) => self.follow(event),
+            Message::Frame => Task::none(),
         }
     }
 
@@ -153,7 +156,11 @@ impl Shelf {
 
     /// Everything, also what the button takes for itself.
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, _, _| Some(Message::Happened(event)))
+        let events = event::listen_with(|event, _, _| Some(Message::Happened(event)));
+        if std::env::var_os("ANIMATE").is_none() {
+            return events;
+        }
+        Subscription::batch([events, window::frames().map(|_| Message::Frame)])
     }
 }
 

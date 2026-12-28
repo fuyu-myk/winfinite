@@ -1,21 +1,20 @@
 //! The clipboard while nobody else can change it.
 #![allow(unsafe_code)]
 
+use crate::memory::Memory;
 use std::marker::PhantomData;
 use std::thread;
 use std::time::Duration;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
-};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
 };
-use windows::core::{Error, Result};
+use windows::core::Result;
 
 /// Other programs may use the clipboard in the same moment.
 const WAITS_MS: [u64; 8] = [0, 5, 10, 20, 40, 80, 160, 320];
@@ -87,7 +86,7 @@ impl Open {
         unsafe { EmptyClipboard() }?;
         for (format, memory) in contents {
             // SAFETY: Windows owns the memory once it accepted it, and it is freed here otherwise.
-            unsafe { SetClipboardData(format, Some(HANDLE(memory.0.0))) }?;
+            unsafe { SetClipboardData(format, Some(HANDLE(memory.handle().0))) }?;
             std::mem::forget(memory);
         }
         Ok(())
@@ -115,32 +114,5 @@ impl Drop for Open {
     fn drop(&mut self) {
         // SAFETY: opened by this thread and closed once.
         unsafe { CloseClipboard() }.ok();
-    }
-}
-
-/// Memory in the form that the clipboard takes.
-pub struct Memory(HGLOBAL);
-
-impl Memory {
-    pub fn holding(bytes: &[u8]) -> Result<Memory> {
-        // SAFETY: the memory has room for all bytes, and nobody else knows about it.
-        unsafe {
-            let memory = Memory(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
-            let start = GlobalLock(memory.0).cast::<u8>();
-            if start.is_null() {
-                return Err(Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
-            // Reports an error when nothing is locked any more, which is the point.
-            GlobalUnlock(memory.0).ok();
-            Ok(memory)
-        }
-    }
-}
-
-impl Drop for Memory {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `holding`, and still owned by this value.
-        unsafe { GlobalFree(Some(self.0)) }.ok();
     }
 }

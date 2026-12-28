@@ -1,140 +1,61 @@
 //! Files that are dragged from one program to another.
 
+#[cfg(windows)]
+mod carry;
+#[cfg(windows)]
+mod watch;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     Copy,
     Move,
 }
 
-pub use system::{DragWatch, drag_files};
-
 #[cfg(windows)]
-#[allow(unsafe_code)]
-mod system {
-    use super::Effect;
-    use crate::com::ItemId;
-    use crate::window::{Handle, hwnd};
-    use std::io;
-    use std::path::PathBuf;
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
-    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
-    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use windows::Win32::System::Ole::{
-        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, OleInitialize, OleUninitialize,
-        ReleaseStgMedium,
-    };
-    use windows::Win32::UI::Shell::{
-        BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
-        IDataObjectAsyncCapability, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        PostMessageW, SendMessageW, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-    };
-    use windows::core::{Interface, PCWSTR, Result};
+pub use carry::drag_files;
+#[cfg(not(windows))]
+pub use other::{DragWatch, drag_files};
+#[cfg(windows)]
+pub use watch::DragWatch;
 
-    /// Starts a drag with the mouse button that is down, and returns when it is let go. Returns
-    /// what the target did, or nothing if there was none.
-    pub fn drag_files(
-        window: Handle,
-        files: &[PathBuf],
-        effect: Effect,
-    ) -> io::Result<Option<Effect>> {
-        let started = std::time::Instant::now();
-        let window = hwnd(window);
-        // SAFETY: probe.
-        unsafe {
-            println!("probe ole {:?}", OleInitialize(None));
-            let data = data_of(files)?;
-            let asks = data.cast::<IDataObjectAsyncCapability>();
-            println!(
-                "probe async mode {:?}",
-                asks.as_ref().map(|asks| asks.GetAsyncMode())
-            );
-            if std::env::var_os("PROBE_ASYNC").is_some()
-                && let Ok(asks) = &asks
-            {
-                println!("probe set async {:?}", asks.SetAsyncMode(true));
-            }
-            let allowed = match effect {
-                Effect::Copy => DROPEFFECT_COPY,
-                Effect::Move => DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0),
-            };
-            println!("probe start {}", started.elapsed().as_millis());
-            let done = SHDoDragDrop(Some(window), &data, None, allowed);
-            println!("probe done {done:?} {}", started.elapsed().as_millis());
-            for round in 0..3 {
-                println!(
-                    "probe round {round} performed {:?} logical {:?} busy {:?} exists {:?}",
-                    number(&data, CFSTR_PERFORMEDDROPEFFECT),
-                    number(&data, CFSTR_LOGICALPERFORMEDDROPEFFECT),
-                    asks.as_ref().ok().map(|asks| asks.InOperation()),
-                    files.iter().map(|file| file.exists()).collect::<Vec<_>>()
-                );
-                std::thread::sleep(std::time::Duration::from_millis(300));
-            }
-            if std::env::var_os("PROBE_KEEP").is_none() {
-                let outside = LPARAM(0xFFFF_FFFF);
-                SendMessageW(window, WM_MOUSEMOVE, Some(WPARAM(0)), Some(outside));
-                SendMessageW(window, WM_LBUTTONUP, Some(WPARAM(0)), Some(outside));
-                PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0))?;
-            }
-            drop((data, asks));
-            OleUninitialize();
-        }
-        Ok(None)
-    }
+/// The numbers that Windows has for effects.
+#[cfg_attr(not(windows), allow(dead_code))]
+const COPY: u32 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const MOVE: u32 = 2;
 
-    fn data_of(files: &[PathBuf]) -> Result<IDataObject> {
-        let items = files
-            .iter()
-            .map(|file| ItemId::of_path(file))
-            .collect::<Result<Vec<_>>>()?;
-        let items: Vec<_> = items.iter().collect();
-        let pointers: Vec<_> = items
-            .iter()
-            .map(|item| item.as_ptr().cast_const())
-            .collect();
-        // SAFETY: the items live until the shell has copied them.
-        unsafe {
-            SHCreateShellItemArrayFromIDLists(&pointers)?.BindToHandler(None, &BHID_DataObject)
-        }
-    }
+/// What came of a drag.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, Default)]
+struct Outcome {
+    /// What Explorer says that it did.
+    logical: Option<u32>,
+    /// What is left for the source to know. After a move it doesn't always say so.
+    performed: Option<u32>,
+    /// What every target answers. Explorer answers with nothing when it moved the files itself.
+    answered: u32,
+    /// Whether the files were let go above a window of this program.
+    is_at_home: bool,
+    are_gone: bool,
+}
 
-    fn number(data: &IDataObject, name: PCWSTR) -> Option<u32> {
-        // SAFETY: probe.
-        unsafe {
-            let format = FORMATETC {
-                cfFormat: RegisterClipboardFormatW(name) as u16,
-                ptd: std::ptr::null_mut(),
-                dwAspect: DVASPECT_CONTENT.0,
-                lindex: -1,
-                tymed: TYMED_HGLOBAL.0 as u32,
-            };
-            let mut medium = data.GetData(&raw const format).ok()?;
-            let memory = medium.u.hGlobal;
-            let size = GlobalSize(memory);
-            let at = GlobalLock(memory).cast::<u32>();
-            let value = (size >= 4 && !at.is_null()).then(|| at.read_unaligned());
-            GlobalUnlock(memory).ok();
-            ReleaseStgMedium(&raw mut medium);
-            value
-        }
-    }
-
-    /// Notices when any program starts to drag files.
-    pub struct DragWatch;
-
-    impl DragWatch {
-        /// Reports the start and the end of each drag.
-        pub fn start(_report: impl Fn(bool) + Send + 'static) -> io::Result<DragWatch> {
-            Ok(DragWatch)
+impl Outcome {
+    /// Some targets leave it to the source to delete what they moved. This one never does, so
+    /// only files that are gone were moved.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn effect(self) -> Option<Effect> {
+        let answered = if self.is_at_home { 0 } else { self.answered };
+        let done = self.logical.or(self.performed).unwrap_or(answered);
+        if done & MOVE != 0 && self.are_gone {
+            Some(Effect::Move)
+        } else {
+            (done & (COPY | MOVE) != 0).then_some(Effect::Copy)
         }
     }
 }
 
 #[cfg(not(windows))]
-mod system {
+mod other {
     use super::Effect;
     use crate::window::Handle;
     use std::io;
@@ -150,5 +71,64 @@ mod system {
         pub fn start(_: impl Fn(bool) + Send + 'static) -> io::Result<DragWatch> {
             Ok(DragWatch)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(logical: u32, answered: u32) -> Outcome {
+        Outcome {
+            logical: Some(logical),
+            performed: Some(logical),
+            answered,
+            ..Outcome::default()
+        }
+    }
+
+    #[test]
+    fn a_copy_leaves_the_files() {
+        assert_eq!(told(COPY, COPY).effect(), Some(Effect::Copy));
+        let other_program = Outcome {
+            answered: COPY,
+            ..Outcome::default()
+        };
+        assert_eq!(other_program.effect(), Some(Effect::Copy));
+    }
+
+    #[test]
+    fn only_files_that_are_gone_were_moved() {
+        let moved = Outcome {
+            are_gone: true,
+            ..told(MOVE, 0)
+        };
+        assert_eq!(moved.effect(), Some(Effect::Move));
+        let some_skipped = told(MOVE, 0);
+        assert_eq!(some_skipped.effect(), Some(Effect::Copy));
+        let left_to_us = told(MOVE, MOVE);
+        assert_eq!(left_to_us.effect(), Some(Effect::Copy));
+    }
+
+    #[test]
+    fn nothing_happened() {
+        assert_eq!(Outcome::default().effect(), None);
+        let deleted_meanwhile = Outcome {
+            are_gone: true,
+            ..Outcome::default()
+        };
+        assert_eq!(deleted_meanwhile.effect(), None);
+        let dropped_at_home = Outcome {
+            answered: COPY | MOVE,
+            is_at_home: true,
+            ..Outcome::default()
+        };
+        assert_eq!(dropped_at_home.effect(), None);
+        // The mouse can be back before Explorer is done.
+        let back_early = Outcome {
+            is_at_home: true,
+            ..told(COPY, COPY)
+        };
+        assert_eq!(back_early.effect(), Some(Effect::Copy));
     }
 }

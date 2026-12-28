@@ -28,3 +28,5 @@ pub mod window;
 mod com;
 #[cfg(windows)]
 mod hooks;
+#[cfg(windows)]
+mod memory;

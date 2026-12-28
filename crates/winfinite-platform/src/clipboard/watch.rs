@@ -1,9 +1,10 @@
 #![allow(unsafe_code)]
 
 use super::formats::{self, MAX_FILES, Size};
-use super::open::{Memory, Open, does_owner_answer};
+use super::open::{Open, does_owner_answer};
 use super::{Copied, CopiedPicture, convert};
 use crate::com::Com;
+use crate::memory::Memory;
 use std::cell::{Cell, OnceCell};
 use std::ffi::{OsString, c_void};
 use std::io;
