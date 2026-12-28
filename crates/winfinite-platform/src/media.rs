@@ -21,6 +21,9 @@ const LONGEST_TEXT: usize = 200;
 pub struct Track {
     pub title: String,
     pub artist: String,
+    pub album: String,
+    /// The program that plays it, as in `shell:AppsFolder\<app>`.
+    pub app: Option<String>,
     pub is_playing: bool,
     pub length: Duration,
     /// Where it was when it was last reported.
@@ -288,16 +291,22 @@ mod system {
         if matches!(status, Status::Closed | Status::Stopped) {
             return None;
         }
-        let (title, artist, cover) = if let Some(known) = known {
+        let (title, artist, album, cover) = if let Some(known) = known {
             (
                 known.title.clone(),
                 known.artist.clone(),
+                known.album.clone(),
                 known.cover.clone(),
             )
         } else {
             let piece = wait(session.TryGetMediaPropertiesAsync()).ok()?;
             let text = |text: Result<HSTRING>| clean(&text.unwrap_or_default().to_string_lossy());
-            (text(piece.Title()), text(piece.Artist()), cover(&piece))
+            (
+                text(piece.Title()),
+                text(piece.Artist()),
+                text(piece.AlbumTitle()),
+                cover(&piece),
+            )
         };
         if title.is_empty() {
             return None;
@@ -313,12 +322,20 @@ mod system {
         Some(Track {
             title,
             artist,
+            album,
+            app: app_of(session),
             is_playing,
             length,
             position: position.saturating_add(age.unwrap_or_default()).min(length),
             reported: Instant::now(),
             cover,
         })
+    }
+
+    /// Programs without an entry in the start menu give their file name.
+    fn app_of(session: &Session) -> Option<String> {
+        let app = clean(&session.SourceAppUserModelId().ok()?.to_string_lossy());
+        (!app.is_empty()).then_some(app)
     }
 
     fn age(units: i64) -> Option<Duration> {
@@ -415,6 +432,8 @@ mod tests {
         let mut track = Track {
             title: "A".to_owned(),
             artist: "B".to_owned(),
+            album: String::new(),
+            app: None,
             is_playing: true,
             length: Duration::from_secs(100),
             position: Duration::from_secs(90),
@@ -481,6 +500,8 @@ mod tests {
         let before = Track {
             title: "A".to_owned(),
             artist: "B".to_owned(),
+            album: String::new(),
+            app: None,
             is_playing: true,
             length: Duration::from_secs(100),
             position: Duration::from_secs(10),

@@ -35,6 +35,8 @@ fn track(now: Instant) -> Track {
     Track {
         title: "Slow Sunset over the Quiet Harbour".to_owned(),
         artist: "Evening Waves".to_owned(),
+        album: String::new(),
+        app: None,
         is_playing: true,
         length: Duration::from_secs(214),
         position: Duration::from_secs(83),

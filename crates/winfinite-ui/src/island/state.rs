@@ -256,6 +256,8 @@ mod tests {
         Some(Track {
             title: title.to_owned(),
             artist: String::new(),
+            album: String::new(),
+            app: None,
             is_playing,
             length: Duration::from_secs(200),
             position: Duration::from_millis(1250),
