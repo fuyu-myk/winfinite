@@ -1,6 +1,7 @@
 //! Desktop integration. Everything here also works in a basic form on macOS, for development.
 
 pub mod apps;
+pub mod bar;
 pub mod clipboard;
 pub mod desktop;
 pub mod drag;
@@ -14,10 +15,12 @@ pub mod picture;
 pub mod pinned;
 pub mod power;
 pub mod preferences;
+pub mod programs;
 pub mod seal;
 pub mod shell;
 pub mod spectrum;
 pub mod startup;
+pub mod taskbar;
 pub mod tweaks;
 pub mod volume;
 pub mod wallpaper;

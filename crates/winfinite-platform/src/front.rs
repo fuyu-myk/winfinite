@@ -52,7 +52,7 @@ fn kind(class: &str, program: &str) -> Kind {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{class_of, front, is_open_app, program_of};
+pub(crate) use system::{class_of, front, is_open_app, is_part_of_shell, program_of};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -110,6 +110,10 @@ mod system {
 
     fn kind_of(window: HWND) -> Kind {
         kind(&class_of(window), &program_of(window).unwrap_or_default())
+    }
+
+    pub fn is_part_of_shell(window: HWND) -> bool {
+        kind_of(window) == Kind::Shell
     }
 
     pub fn class_of(window: HWND) -> String {
