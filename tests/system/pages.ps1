@@ -263,8 +263,7 @@ Open-Tab 'Settings'
 Check 'the settings open' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero })
 Start-Sleep 1
 $place = [Desk]::Place([Desk]::Find($ui.Id, 'WinFinite settings'))
-[Desk]::Click($place.Left + 208, $place.Top + 69)
-Start-Sleep 1
+Open-Settings-Tab $place 'Island'
 Save-Picture 'settings'
 $ui.Refresh()
 Write-Host ('private memory {0:N0} MB' -f ($ui.PrivateMemorySize64 / 1MB))

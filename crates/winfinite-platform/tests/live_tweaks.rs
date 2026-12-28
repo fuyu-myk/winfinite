@@ -4,10 +4,13 @@
 use std::process::Command;
 use winfinite_platform::tweaks::{CurrentUser, TWEAKS, TweakError, TweakState, Tweaks};
 
-fn everything_below(key: &str) -> String {
+/// Whether the key exists, and what it holds. Windows changes other keys all the time.
+fn everything_below(key: &str) -> (bool, String) {
     let key = format!(r"HKCU\{key}");
     let output = Command::new("reg").args(["query", &key, "/s"]).output();
-    String::from_utf8_lossy(&output.unwrap().stdout).into_owned()
+    let output = output.unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (output.status.success(), text)
 }
 
 #[test]
@@ -18,13 +21,12 @@ fn every_change_can_be_undone_exactly() {
     let folder = tempfile::tempdir().unwrap();
     let tweaks = Tweaks::new(CurrentUser, folder.path());
     for tweak in &TWEAKS {
-        let parent = tweak.key.rsplit_once('\\').unwrap().0;
-        let before = everything_below(parent);
+        let before = everything_below(tweak.key);
         println!("{}: {:?}", tweak.id, tweaks.preview(tweak).unwrap());
         match tweaks.apply(tweak) {
             Ok(()) => {
                 assert_ne!(tweaks.state(tweak).unwrap(), TweakState::Off);
-                assert_ne!(everything_below(parent), before, "{}", tweak.id);
+                assert_ne!(everything_below(tweak.key), before, "{}", tweak.id);
                 tweaks.undo(tweak).unwrap();
                 println!("{}: changed and undone", tweak.id);
             }
@@ -33,6 +35,6 @@ fn every_change_can_be_undone_exactly() {
             }
             Err(e) => panic!("{}: {e}", tweak.id),
         }
-        assert_eq!(everything_below(parent), before, "{}", tweak.id);
+        assert_eq!(everything_below(tweak.key), before, "{}", tweak.id);
     }
 }

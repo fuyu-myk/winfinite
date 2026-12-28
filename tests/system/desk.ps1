@@ -302,3 +302,10 @@ function Measure-Turns($X, $Y) {
 }
 
 function Send-Text($Text) { [Windows.Forms.SendKeys]::SendWait($Text) }
+
+# From the left edge of the settings window.
+$SettingsTabs = @{ General = 58; Look = 126; Island = 189; Widgets = 263; Dock = 334; Files = 394; Windows = 465 }
+function Open-Settings-Tab($Place, $Name) {
+    [Desk]::Click($Place.Left + $SettingsTabs[$Name], $Place.Top + 69)
+    Start-Sleep -Milliseconds 500
+}

@@ -183,10 +183,9 @@ Start-Sleep 1
 $settings = [Desk]::Find($ui.Id, 'WinFinite settings')
 Check 'which have the keyboard' ([Desk]::GetForegroundWindow() -eq $settings) ([Desk]::InFront())
 $place = [Desk]::Place($settings)
-[Desk]::Click($place.Left + 208, $place.Top + 69)
-Start-Sleep -Milliseconds 400
+Open-Settings-Tab $place 'Widgets'
 Save-Picture 'settings'
-$row = 316, 324, 332, 340, 348 | Where-Object {
+$row = 239, 247, 255, 263 | Where-Object {
     if ((Get-Widget 'Battery') -eq [IntPtr]::Zero) {
         [Desk]::Click($place.Left + 48, $place.Top + 31 + $_)
         Wait-Until 1 { (Get-Widget 'Battery') -ne [IntPtr]::Zero }
@@ -194,7 +193,8 @@ $row = 316, 324, 332, 340, 348 | Where-Object {
 } | Select-Object -First 1
 Check 'the battery comes back' ($row -and (Get-Settings) -match '(?s)battery\]\s*is_on = true') (Get-Settings)
 Check 'behind the settings' ([Desk]::IsBehind((Get-Widget 'Battery'), $settings))
-[Desk]::Click($place.Left + 48, $place.Top + 31 + $row - 226)
+Open-Settings-Tab $place 'Island'
+[Desk]::Click($place.Left + 48, $place.Top + 31 + $row - 139)
 Check 'the island joins them' (Wait-Until 3 { (Get-Settings) -match 'island = true' }) (Get-Settings)
 [Desk]::Click($place.Right - 60, $place.Top + 200)
 Send-Text '%{F4}'

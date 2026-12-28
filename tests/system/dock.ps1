@@ -363,7 +363,7 @@ Check 'and leads to the settings' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinit
 Start-Sleep 1
 $settings = [Desk]::Find($ui.Id, 'WinFinite settings')
 $place = [Desk]::Place($settings)
-[Desk]::Click($place.Left + 280, $place.Top + 69)
+Open-Settings-Tab $place 'Dock'
 Start-Sleep 1
 Save-Picture 'settings'
 Write-Host "settings at $($place.Left),$($place.Top) to $($place.Right),$($place.Bottom)"
