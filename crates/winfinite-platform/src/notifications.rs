@@ -80,7 +80,7 @@ mod system {
     use windows::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{PWSTR, Result, w};
+    use windows::core::{HSTRING, PWSTR, Result, w};
 
     const PAUSE: Duration = Duration::from_secs(2);
     /// Windows removes notifications a moment after it was asked to.
@@ -135,7 +135,7 @@ mod system {
             self.0.send(Signal::Remove(id)).ok();
         }
 
-        /// Removes all that Windows held when it was last asked, so that nothing goes unseen.
+        /// Removes all except those that arrived after the last report, which nobody has seen.
         pub fn clear(&self) {
             self.0.send(Signal::Clear).ok();
         }
@@ -179,8 +179,9 @@ mod system {
                     SETTLE
                 }
                 Ok(Signal::Clear) => {
-                    for notice in known.iter().flat_map(|(_, notices)| notices) {
-                        listener.RemoveNotification(notice.id).ok();
+                    let newest = known.as_ref().and_then(|(_, notices)| notices.first());
+                    if let Some(newest) = newest {
+                        clear(&listener, newest.arrived).ok();
                     }
                     SETTLE
                 }
@@ -203,6 +204,21 @@ mod system {
         Ok((access, arrange(notices.collect(), own)))
     }
 
+    fn clear(listener: &Listener, newest: SystemTime) -> Result<()> {
+        for held in wait(listener.GetNotificationsAsync(NotificationKinds::Toast))? {
+            if arrived(&held) <= newest {
+                listener.RemoveNotification(held.Id()?)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn arrived(held: &UserNotification) -> SystemTime {
+        let time = held.CreationTime().ok();
+        time.and_then(|time| SystemTime::try_from(time).ok())
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    }
+
     fn read(held: &UserNotification) -> Result<Notice> {
         let binding = held
             .Notification()?
@@ -214,16 +230,20 @@ mod system {
             .take(MOST_LINES)
             .filter_map(|line| Some(line.Text().ok()?.to_string_lossy()));
         let (title, text) = title_and_text(lines);
-        let app = held.AppInfo()?;
-        let app_id = clean_to(&app.AppUserModelId()?.to_string_lossy(), LONGEST_NAME);
-        let name = app.DisplayInfo().and_then(|shown| shown.DisplayName());
+        // Unknown for programs that were removed.
+        let app = held.AppInfo().ok();
+        let app_id = app.as_ref().and_then(|app| app.AppUserModelId().ok());
+        let name = app.and_then(|app| app.DisplayInfo().ok()?.DisplayName().ok());
+        let short = |text: Option<HSTRING>| {
+            clean_to(&text.unwrap_or_default().to_string_lossy(), LONGEST_NAME)
+        };
         Ok(Notice {
             id: held.Id()?,
-            app: clean_to(&name.unwrap_or_default().to_string_lossy(), LONGEST_NAME),
-            app_id,
+            app: short(name),
+            app_id: short(app_id),
             title,
             text,
-            arrived: SystemTime::try_from(held.CreationTime()?).unwrap_or(SystemTime::UNIX_EPOCH),
+            arrived: arrived(held),
         })
     }
 

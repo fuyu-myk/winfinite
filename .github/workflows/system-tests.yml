@@ -207,10 +207,6 @@ jobs:
       - name: Read notifications
         shell: pwsh
         run: tests/system/notifications.ps1
-      - name: Look at Windows' settings
-        if: always()
-        shell: pwsh
-        run: tests/system/notifications-probe.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:

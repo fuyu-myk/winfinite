@@ -51,13 +51,13 @@ public static class Ordinary {
 }
 '@
 
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+
 $Folder = 'C:\notices'
 $Seen = "$Folder\seen.txt"
 $Reader = "$Folder\notices.exe"
-$Consent = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\userNotificationListener'
 $Apps = 'HKCU:\Software\Classes\AppUserModelId'
 $PowerShell = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-$isServer = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1
 New-Item -ItemType Directory $Folder, $Pictures -Force | Out-Null
 icacls $Folder /grant "${env:USERNAME}:(OI)(CI)F" | Out-Null
 Copy-Item target\release\examples\notices.exe $Reader
@@ -86,22 +86,41 @@ function Get-Seen {
     })
 }
 function Get-From($App) { @(Get-Seen | Where-Object AppId -eq $App) }
-function Set-Consent($Value) {
-    if (-not (Test-Path $Consent)) { New-Item $Consent -Force | Out-Null }
-    Set-ItemProperty $Consent -Name Value -Value $Value
+# Uses the switch in Windows' settings, like a person would.
+function Set-Access($Wanted, $Picture) {
+    Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+    Start-Process ms-settings:privacy-notifications
+    $all = [Windows.Automation.Condition]::TrueCondition
+    $kind = [Windows.Automation.TogglePattern]::Pattern
+    $script:switch = $null
+    $null = Wait-Until 20 {
+        $script:page = [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $all) | Where-Object { $_.Current.Name -eq 'Settings' } | Select-Object -First 1
+        if ($script:page) {
+            $script:switch = $script:page.FindAll('Descendants', $all) | Where-Object { $_.Current.Name -match '^Let apps' -and $_.GetSupportedPatterns() -contains $kind } | Select-Object -First 1
+        }
+        $null -ne $script:switch
+    }
+    if (-not $script:switch) { throw 'The switch in the settings is missing' }
+    $toggle = $script:switch.GetCurrentPattern($kind)
+    if ("$($toggle.Current.ToggleState)" -ne $Wanted) { $toggle.Toggle() }
+    Start-Sleep 1
+    Check "the switch in Windows' settings is $Wanted" ("$($toggle.Current.ToggleState)" -eq $Wanted)
+    $named = @($script:page.FindAll('Descendants', $all) | Where-Object { $_.Current.Name -match 'WinFinite|notices' })
+    Check 'the settings do not list this program' ($named.Count -eq 0) $named.Current.Name
+    if ($Picture) { Save-Picture $Picture }
 }
 
 Write-Host '--- access'
-if ($isServer) { Set-Consent 'Deny' }
 $id = Start-Reader $Seen
-$reader = Get-Process -Id $id
-$null = $reader.Handle
+$watcher = Get-Process -Id $id
+$null = $watcher.Handle
 Check 'the reader starts' (Wait-Until 10 { Test-Path $Seen })
-if ($isServer) {
-    Check 'reading is denied when Windows is told so' ((Get-Access) -eq 'Denied') (Get-Access)
-    Set-Consent 'Allow'
-}
-Check 'and allowed when Windows is told so' (Wait-Until 6 { (Get-Access) -eq 'Allowed' }) (Get-Access)
+Write-Host "At first it is $(Get-Access)"
+Set-Access 'Off' 'off'
+Check 'reading is denied when that is off' (Wait-Until 8 { (Get-Access) -eq 'Denied' }) (Get-Access)
+Set-Access 'On' 'on'
+Check 'and allowed when it is on' (Wait-Until 8 { (Get-Access) -eq 'Allowed' }) (Get-Access)
+Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
 
 Write-Host '--- reading'
 foreach ($app in 'Alpha', 'Beta', 'Gamma') {
@@ -115,7 +134,7 @@ Check 'with its title' ($first.Title -eq 'Anna') $first
 Check 'and its text' ($first.Text -eq 'Lunch? At 1') $first
 Check 'the name of the program' ($first.App -eq 'Alpha Mail') $first
 Check 'and the time' ($first.Age -ge 0 -and $first.Age -le 6) $first
-Send-Toast 'Test.Beta' "Bank$([char]0x202e)gpj.exe", ('long ' * 400)
+Send-Toast 'Test.Beta' "Bank$([char]0x202e)gpj.exe", ('long' * 400)
 Check 'the newest comes first' (Wait-Until 6 { (Get-Seen)[0].AppId -eq 'Test.Beta' }) (Get-Content $Seen)
 $second = Get-From 'Test.Beta'
 Check 'a text cannot change its direction' ($second.Title -eq 'Bankgpj.exe') $second.Title
@@ -143,9 +162,9 @@ $service = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name LIKE 'Wp
 $serviceId = $service.Id
 function Measure-Look($Name, $Limit) {
     $seconds = 20
-    $ours, $theirs = [Desk]::Work($reader.Handle), [Desk]::Work($service.Handle)
+    $ours, $theirs = [Desk]::Work($watcher.Handle), [Desk]::Work($service.Handle)
     Start-Sleep $seconds
-    $ours = [Desk]::Work($reader.Handle) - $ours
+    $ours = [Desk]::Work($watcher.Handle) - $ours
     $theirs = [Desk]::Work($service.Handle) - $theirs
     $looks = $seconds / 2
     Write-Host ('{0}: {1:N1} ms for each look, and {2:N1} ms in Windows'' service. Together {3:N2} % of one processor' -f $Name, ($ours / $looks), ($theirs / $looks), (($ours + $theirs) / $seconds / 10))
@@ -157,19 +176,20 @@ Check 'many arrive' (Wait-Until 8 { (Get-Seen).Count -ge 50 }) (Get-Seen).Count
 Measure-Look 'with 50 notifications' 3
 Start-Reader "$Folder\other.txt" clear | Out-Null
 Check 'and all can be cleared' (Wait-Until 10 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
-$reader.Refresh()
-Check 'the reader still runs' (-not $reader.HasExited)
+$watcher.Refresh()
+Check 'the reader still runs' (-not $watcher.HasExited)
 $now = (Get-CimInstance Win32_Service -Filter "Name LIKE 'WpnUserService[_]%'").ProcessId
 Check "and so does Windows' service" ($now -eq $serviceId) "$serviceId, $now"
-$reader | Stop-Process -Force
-$reader.WaitForExit()
+$watcher | Stop-Process -Force
+$watcher.WaitForExit()
 
-if ($isServer) {
-    Write-Host '--- asking'
-    Set-Consent 'Deny'
-    Start-Reader "$Folder\other.txt" ask | Out-Null
-    Check 'asking opens the settings of Windows' (Wait-Until 15 { $null -ne (Get-Process SystemSettings -ErrorAction Ignore) })
-    Start-Sleep 3
-    Save-Picture 'settings'
-}
+Write-Host '--- asking'
+Set-Access 'Off'
+Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+Remove-Item "$Folder\other.txt" -ErrorAction Ignore
+Start-Reader "$Folder\other.txt" ask | Out-Null
+Check 'asking opens the settings of Windows' (Wait-Until 15 { $null -ne (Get-Process SystemSettings -ErrorAction Ignore) })
+Check 'because access is denied' ((Get-Content "$Folder\other.txt" -TotalCount 1) -eq 'Denied')
+Start-Sleep 3
+Save-Picture 'settings'
 if ($script:Failed) { throw "$($script:Failed) checks failed" }
