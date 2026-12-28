@@ -2,6 +2,9 @@
 
 use std::time::Duration;
 
+/// In bytes. Anything longer is no name.
+const LONGEST_NAME: usize = 1000;
+
 /// A song as the program that plays it describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
@@ -30,6 +33,7 @@ pub fn key(name: &str) -> String {
 /// A name without remarks such as "(Remastered 2011)" or "feat. Someone". They differ from
 /// program to program, although the words and their times are the same.
 pub fn without_remarks(name: &str) -> String {
+    let name = &name[..name.floor_char_boundary(LONGEST_NAME)];
     let mut rest = name;
     let mut kept = String::with_capacity(name.len());
     while let Some(start) = rest.find(['(', '[']) {
@@ -126,5 +130,14 @@ mod tests {
         assert_eq!(key("\u{6b4c}\u{66f2}"), "\u{6b4c}\u{66f2}");
         assert_eq!(key("\u{c9}T\u{c9}"), "\u{e9}t\u{e9}");
         assert_eq!(key(" "), "");
+    }
+
+    #[test]
+    fn endless_names_are_cut() {
+        let started = std::time::Instant::now();
+        for sign in ["(", "()", "[(", " - ", "\u{e9}"] {
+            assert!(without_remarks(&sign.repeat(1 << 20)).len() <= LONGEST_NAME);
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -15,6 +15,8 @@ use std::time::Duration;
 const LARGEST: usize = 256 << 10;
 const MOST_LINES: usize = 2000;
 const LONGEST_LINE: usize = 300;
+/// In bytes, as in `<00:12.345>` with some room.
+const LONGEST_TAG: usize = 16;
 /// Longer than any song.
 const MOST_MINUTES: u32 = 24 * 60;
 const LONGEST_OFFSET: i64 = 60 * 60 * 1000;
@@ -137,9 +139,14 @@ fn without_word_times(line: &str) -> String {
     while let Some(start) = rest.find('<') {
         let (before, tag) = rest.split_at(start);
         words.push_str(before);
-        let time = enclosed(tag, '<', '>').filter(|(inside, _)| time_of(inside).is_some());
-        rest = if let Some((_, after)) = time {
-            after
+        // Looking further would take ages in a file full of these signs.
+        let end = tag
+            .bytes()
+            .take(LONGEST_TAG)
+            .position(|letter| letter == b'>');
+        let time = end.filter(|end| time_of(&tag[1..*end]).is_some());
+        rest = if let Some(end) = time {
+            &tag[end + 1..]
         } else {
             words.push('<');
             &tag[1..]
@@ -268,6 +275,17 @@ mod tests {
         let many_times = format!("{}a", "[00:01.00]".repeat(5000));
         assert_eq!(lines(&many_times).len(), MOST_LINES);
         assert_eq!(Lyrics::parse(&"[00:01.00]a\n".repeat(50_000)), None);
+    }
+
+    #[test]
+    fn hostile_files_take_no_time() {
+        let started = std::time::Instant::now();
+        for sign in ["<", "[", "<0:01", "[0:01]", ">", "[0:01"] {
+            let text = format!("[00:01.00]{}>", sign.repeat(LARGEST / sign.len() - 20));
+            assert!(text.len() < LARGEST);
+            Lyrics::parse(&text);
+        }
+        assert!(started.elapsed() < millis(1000), "{:?}", started.elapsed());
     }
 
     #[test]

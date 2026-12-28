@@ -16,7 +16,8 @@ const PAUSE: Duration = Duration::from_millis(300);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sources {
     pub folder: Option<PathBuf>,
-    /// Sends the title, the artist, the album and the length over the internet.
+    /// Sends the title, the artist, the album and the length over the internet. When this is
+    /// switched off, ask once more, so that nothing is sent for the question before.
     pub is_online: bool,
 }
 
@@ -75,10 +76,13 @@ struct Worker<G> {
 impl<G: Fn(&str, &str) -> io::Result<Vec<u8>>> Worker<G> {
     fn run(mut self, report: &dyn Fn(Asked, Option<Lyrics>)) {
         while let Some((asked, from)) = self.next() {
-            match self.look(&asked, &from) {
-                Ok(lyrics) => report(asked, lyrics),
-                Err(Stop::Failed) => report(asked, None),
-                Err(Stop::Outdated) => {}
+            let lyrics = match self.look(&asked, &from) {
+                Ok(lyrics) => lyrics,
+                Err(Stop::Failed) => None,
+                Err(Stop::Outdated) => continue,
+            };
+            if self.go_on_after(Duration::ZERO).is_ok() {
+                report(asked, lyrics);
             }
         }
     }
@@ -119,7 +123,6 @@ impl<G: Fn(&str, &str) -> io::Result<Vec<u8>>> Worker<G> {
                 }
             };
         }
-        self.go_on_after(Duration::ZERO)?;
         Ok(lyrics)
     }
 
@@ -324,6 +327,40 @@ mod tests {
         finder.find(song("Four"), ONLINE);
         drop(finder);
         assert!(reports.recv_timeout(PATIENCE).is_err(), "nobody listens");
+    }
+
+    #[test]
+    fn failures_of_older_questions_are_not_reported() {
+        let (asked, requests) = channel();
+        let (answer, answers) = channel::<()>();
+        let (finder, reports, _) = finder(move |path| {
+            asked.send(()).unwrap();
+            if path.contains("One") {
+                answers.recv_timeout(PATIENCE).unwrap();
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(RECORD.into())
+        });
+        finder.find(song("One"), ONLINE);
+        requests.recv_timeout(PATIENCE).unwrap();
+        finder.find(song("Two"), ONLINE);
+        answer.send(()).unwrap();
+        assert_eq!(reports.recv_timeout(PATIENCE).unwrap().0, song("Two"));
+    }
+
+    #[test]
+    fn switching_the_internet_off_stops_a_question() {
+        let (finder, reports, requests) = finder(|_| missing());
+        finder.find(song("One"), ONLINE);
+        std::thread::sleep(PAUSE / 3);
+        let offline = Sources {
+            is_online: false,
+            ..ONLINE
+        };
+        finder.find(song("One"), offline);
+        assert_eq!(words(&reports), None);
+        assert!(reports.recv_timeout(2 * PAUSE).is_err());
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     #[test]
