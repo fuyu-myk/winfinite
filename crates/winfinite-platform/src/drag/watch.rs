@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Belongs to the program that the files come from.
-const CLASS_OF_DRAGS: &str = "CLIPBRDWNDCLASS";
+pub(super) const CLASS_OF_DRAGS: &str = "CLIPBRDWNDCLASS";
 
 /// Notices when files are dragged in Explorer or on the desktop.
 pub struct DragWatch {

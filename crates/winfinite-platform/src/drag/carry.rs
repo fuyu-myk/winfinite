@@ -1,14 +1,19 @@
 //! Dragging out of a window of this program.
 #![allow(unsafe_code)]
 
+use super::watch::CLASS_OF_DRAGS;
 use super::{COPY, Effect, MOVE, Outcome};
 use crate::com::ItemId;
+use crate::front::class_of;
 use crate::memory::Memory;
 use crate::window::{Handle, hwnd};
 use std::io;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread;
+use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -20,21 +25,24 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
     CFSTR_PREFERREDDROPEFFECT, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
-    HWND_MESSAGE, KillTimer, PostMessageW, PostThreadMessageW, SM_SWAPBUTTON, SendMessageW,
-    SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+    CreateWindowExW, DestroyWindow, GUITHREADINFO, GetCursorPos, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, SM_SWAPBUTTON,
+    SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
     WindowFromPoint,
 };
 use windows::core::{PCWSTR, Result, w};
 
-const ESCAPE_EVERY_MS: u32 = 30;
+const PASS_ON_EVERY: Duration = Duration::from_millis(20);
+const MK_SHIFT: usize = 0x4;
+const MK_CONTROL: usize = 0x8;
 
 /// Drags files out of a window with the mouse button that is down, and returns what the target did,
 /// or nothing if there was none. That can take long, because Explorer copies and asks its questions
@@ -56,11 +64,14 @@ pub fn drag_files(window: Handle, files: &[PathBuf], effect: Effect) -> io::Resu
         }
     };
     let press = Press::take_from(window)?;
-    let escape = Escape::follow();
-    probe_watch();
-    // SAFETY: OLE is ready on this thread.
-    let answered = unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT(allowed)) };
-    drop(escape);
+    let own = press.own;
+    was_pressed(VK_ESCAPE);
+    let answered = thread::scope(|scope| {
+        let (_dragging, until) = channel();
+        thread::Builder::new().spawn_scoped(scope, move || pass_on(own, &until))?;
+        // SAFETY: OLE is ready on this thread.
+        unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT(allowed)) }.map_err(io::Error::from)
+    });
     let is_at_home = is_mouse_at_home();
     drop(press);
     let outcome = Outcome {
@@ -227,61 +238,49 @@ impl Drop for Press {
     }
 }
 
-/// The keyboard belongs to another thread or program, so the drag wouldn't notice Escape.
-struct Escape(usize);
-
-impl Escape {
-    fn follow() -> Escape {
-        // SAFETY: the callback is a function, so it lives as long as the program.
-        Escape(unsafe { SetTimer(None, 0, ESCAPE_EVERY_MS, Some(look_for_escape)) })
+/// While threads share the mouse, the drag sometimes sleeps through the end of the press, and it
+/// never hears of Escape, which goes to the window with the focus. So this tells it, until the drag
+/// has let go of the mouse or `dragging` is dropped.
+fn pass_on(thread: u32, dragging: &Receiver<()>) {
+    while dragging.recv_timeout(PASS_ON_EVERY) == Err(RecvTimeoutError::Timeout) {
+        let mut state = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the size is set, and the output is writable.
+        let is_known = unsafe { GetGUIThreadInfo(thread, &raw mut state) }.is_ok();
+        if !is_known || state.hwndCapture.is_invalid() {
+            return;
+        }
+        if class_of(state.hwndCapture) != CLASS_OF_DRAGS {
+            continue;
+        }
+        let (message, detail) = if was_pressed(VK_ESCAPE) {
+            (WM_KEYDOWN, usize::from(VK_ESCAPE.0))
+        } else if !is_button_down() {
+            (WM_LBUTTONUP, keys_held())
+        } else {
+            continue;
+        };
+        // SAFETY: these messages carry no pointers. If the window is gone, so is the drag.
+        unsafe { PostMessageW(Some(state.hwndCapture), message, WPARAM(detail), LPARAM(0)) }.ok();
     }
 }
 
-impl Drop for Escape {
-    fn drop(&mut self) {
-        // SAFETY: the timer belongs to this thread.
-        unsafe { KillTimer(None, self.0) }.ok();
-    }
+/// Also if the key is up again. Forgets it.
+fn was_pressed(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: takes no pointers.
+    unsafe { GetAsyncKeyState(i32::from(key.0)) != 0 }
 }
 
-extern "system" fn look_for_escape(_: HWND, _: u32, _: usize, _: u32) {
-    // SAFETY: these messages carry no pointers.
-    unsafe {
-        if GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 {
-            let key = WPARAM(usize::from(VK_ESCAPE.0));
-            PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, key, LPARAM(0)).ok();
-        }
-    }
-}
-
-fn probe_watch() {
-    // SAFETY: probe.
-    let thread = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || {
-        while is_button_down() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        for wait in [0, 20, 100, 400, 1000, 2000] {
-            std::thread::sleep(std::time::Duration::from_millis(wait));
-            let mut info = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
-                cbSize: size_of::<windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: probe.
-            let result = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetGUIThreadInfo(thread, &raw mut info)
-            };
-            println!(
-                "probe up +{wait} {} capture {:?} {} focus {:?} {} active {:?}",
-                result.is_ok(),
-                info.hwndCapture,
-                crate::front::class_of(info.hwndCapture),
-                info.hwndFocus,
-                crate::front::class_of(info.hwndFocus),
-                info.hwndActive,
-            );
-        }
-    });
+/// The keys that choose between copying and moving, as mouse messages have them.
+fn keys_held() -> usize {
+    [(VK_SHIFT, MK_SHIFT), (VK_CONTROL, MK_CONTROL)]
+        .into_iter()
+        // SAFETY: takes no pointers.
+        .filter(|(key, _)| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+        .map(|(_, flag)| flag)
+        .sum()
 }
 
 /// A window that nobody sees.

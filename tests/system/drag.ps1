@@ -180,29 +180,21 @@ $said = Wait-Result
 Check 'a missing file is an error' ($said -match 'result Err') $said
 Stop-Shelf
 
-$lost = 0
-foreach ($round in 1..16) {
+# The end of a drag must never get lost, however long the mouse rests before it.
+$wrong = @()
+foreach ($round in 1..20) {
     $many = New-File "$root\from\many$round.txt"
-    $how = if ($round % 2) { 'move' } else { 'copy' }
+    $how, $expected = @(('copy', 'Some\(Copy\)'), ('move', 'Some\(Move\)'), ('move', 'None'))[$round % 3]
     Start-Shelf $how $many
-    $aim = if ($round % 4 -eq 0) { 300, 300 } else { $empty }
-    Move-FromShelf $aim[0] $aim[1] (($round % 5) * 150)
+    Move-FromShelf $empty[0] $empty[1]
+    Start-Sleep -Milliseconds (($round % 5) * 150)
+    if ($expected -eq 'None') { [Desk]::Press(@($Escape)) } else { [Hand]::Release() }
+    $said = Wait-Result
     [Hand]::Release()
-    if (-not (Wait-Until 5 { (Get-Shelf) -match 'result' })) {
-        $lost++
-        Write-Host "round $round is lost"
-        Save-Picture "lost $round"
-        [Hand]::Glide(700, 340)
-        Start-Sleep 1
-        Write-Host "after moving: $((Get-Shelf) -match 'result')"
-        [Desk]::Click(500, 560)
-        Start-Sleep 1
-        Write-Host "after a click: $((Get-Shelf) -match 'result')"
-        Get-Content shelf.txt | ForEach-Object { Write-Host "    $_" }
-    }
+    if ($said -notmatch "result Ok\($expected\)") { $wrong += "$round $how $said" }
     Stop-Shelf
 }
-Check 'every drag ends' ($lost -eq 0) "$lost of 16 are lost"
+Check 'all of 20 drags end as they should' ($wrong.Count -eq 0) ($wrong -join "`n")
 Get-Reports | Out-Null
 
 # Another drive, where Explorer copies unless it is told otherwise.
