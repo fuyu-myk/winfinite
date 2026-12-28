@@ -203,7 +203,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: system-software
-      - run: cargo build --release --locked -p winfinite-platform --example notices --example cost
+      - run: cargo build --release --locked -p winfinite-platform --example notices
       - name: Read notifications
         shell: pwsh
         run: tests/system/notifications.ps1

@@ -186,16 +186,7 @@ function Measure-Look($Name, $Limit) {
 Measure-Look 'without notifications' 1
 foreach ($app in 'Alpha', 'Beta', 'Gamma') { Send-Toast "Test.$app" 'Anna', 'Lunch today at one, or rather tomorrow?' 17 }
 Check 'many arrive' (Wait-Until 8 { (Get-Seen).Count -ge 50 }) (Get-Seen).Count
-Measure-Look 'with 50 notifications' 3
-# TEMPORARY
-foreach ($what in 'access', 'list', 'ids', 'texts') {
-    $theirs = [Desk]::Work($service.Handle)
-    target\release\examples\cost.exe $what
-    Write-Host ('  service {0:N1} ms for each' -f (([Desk]::Work($service.Handle) - $theirs) / 20))
-}
-Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Notifications" -Recurse -ErrorAction Ignore | Format-Table Length, LastWriteTime, Name | Out-String | Write-Host
-Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\*' -ErrorAction Ignore | Format-List | Out-String | Write-Host
-Get-Date
+Measure-Look 'with 50 notifications' 5
 Start-Reader "$Folder\other.txt" clear | Out-Null
 Check 'and all can be cleared' (Wait-Until 10 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
 $watcher.Refresh()

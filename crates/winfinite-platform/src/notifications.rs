@@ -94,10 +94,10 @@ mod system {
         End,
     }
 
-    /// Follows the notifications until it is dropped. That means asking Windows every 2 seconds, so
-    /// it should only live while someone can see them. Windows doesn't report changes to ordinary
-    /// programs, and on Windows 11 25H2 its own notification service crashes if one with a package
-    /// asks for that.
+    /// Follows the notifications until it is dropped. That means asking Windows every 2 seconds, and
+    /// with 50 of them each time takes about 50 ms of processor time, so it should only live while
+    /// someone wants them. Windows doesn't report changes to ordinary programs, and on Windows 11
+    /// 25H2 its own notification service crashes if one with a package asks for that.
     pub struct Notifications(Sender<Signal>);
 
     impl Notifications {
