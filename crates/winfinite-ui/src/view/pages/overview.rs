@@ -9,8 +9,9 @@ use crate::view::drawn::Player;
 use crate::view::panels::{
     self, TimerEvent, battery_symbol, cover, filled_bar, glyph, scale, small, symbol,
 };
-use iced::widget::{Space, button, column, container, image, mouse_area, row};
+use iced::widget::{Row, Space, button, column, container, image, mouse_area, row};
 use iced::{Center, Element, Fill, Size, mouse};
+use winfinite_platform::clipboard::Copied;
 use winfinite_platform::media::MediaCommand;
 
 const GAP: f32 = 10.0;
@@ -94,18 +95,37 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
             let newest = contents.pages.notices.first();
             let text = newest.map_or("Nothing new", |notice| notice.title.as_str());
             let count = contents.pages.notices.len();
-            let title = row![
-                glyph(symbol::BELL, look).color(accent),
-                small("Notifications", look).color(muted),
-                Space::new().width(Fill),
-                small(count.to_string(), look).color(muted),
-            ]
-            .spacing(8.0 * scale(look))
-            .align_y(Center);
+            let title = titled(symbol::BELL, "Notifications", look)
+                .push(Space::new().width(Fill))
+                .push(small(count.to_string(), look).color(muted));
             stacked(title, small(text, look), look)
         }
-        Tile::Clipboard | Tile::Shelf => Space::new().into(),
+        Tile::Clipboard => {
+            let newest = contents.pages.clips.history().filter(None, "").next();
+            let content = newest.map(|entry| match &entry.content {
+                Copied::Text(text) => text.chars().take(80).collect(),
+                Copied::Picture(_) => "A picture".to_owned(),
+                Copied::Files(files) => format!("{} files", files.len()),
+            });
+            let content = content.unwrap_or_else(|| "Nothing copied yet".to_owned());
+            let title = titled(symbol::CLIPBOARD, "Clipboard", look);
+            stacked(title, small(content.replace(['\n', '\r'], " "), look), look)
+        }
+        Tile::Shelf => stacked(
+            titled(symbol::SHELF, "Shelf", look),
+            bold(contents.pages.tray.shelf.items().len().to_string(), 1.9, look),
+            look,
+        ),
     }
+}
+
+fn titled<'a>(symbol: char, name: &'a str, look: &'a Look) -> Row<'a, PageEvent> {
+    row![
+        glyph(symbol, look).color(look.color(look.palette().accent)),
+        small(name, look).color(muted(look)),
+    ]
+    .spacing(8.0 * scale(look))
+    .align_y(Center)
 }
 
 fn stacked<'a>(

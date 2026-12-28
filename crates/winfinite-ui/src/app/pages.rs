@@ -2,22 +2,52 @@
 
 use super::board::News;
 use super::{App, ICON_SCALE, Message, unix_now};
-use crate::island::Tab;
+use crate::island::{Island, Tab};
 use crate::island::hover::Wish;
 use crate::item::Command;
 use crate::reminders::calendar::Calendar;
-use crate::view::pages::{Event, NoticeEvent, OverviewEvent, ReminderEvent};
+use crate::view::pages::{
+    CLIPBOARD_CARDS, ClipboardEvent, Event, NoticeEvent, OverviewEvent, ReminderEvent, ShelfEvent,
+};
 use crate::view::panels;
-use iced::Task;
+use iced::mouse::ScrollDelta;
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::window::raw_window_handle::RawWindowHandle;
+use iced::{Task, window};
 use jiff::Zoned;
 use jiff::civil::Weekday;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Instant;
+use winfinite_platform::drag::{Effect, drag_files};
 use winfinite_platform::preferences::Preferences;
 use winfinite_platform::shell::{self, Action};
+use winfinite_platform::window::Handle;
+
+/// How far one step of the wheel goes.
+const WHEEL: f32 = 60.0;
 
 pub(super) fn week_start(preferences: &Preferences) -> Weekday {
     Weekday::from_monday_zero_offset(preferences.week_start).unwrap_or(Weekday::Monday)
+}
+
+/// Takes until the files are let go.
+fn drag(id: window::Id, files: Vec<PathBuf>, effect: Effect) -> Task<Message> {
+    if files.is_empty() {
+        return Task::none();
+    }
+    let dragged = files.clone();
+    let done = window::run(id, move |window| {
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return None;
+        };
+        // If it fails, the files are where they were.
+        drag_files(Handle(handle.hwnd.get()), &dragged, effect)
+            .ok()
+            .flatten()
+    });
+    done.map(move |effect| Message::News(News::Dragged(files.clone(), effect)))
 }
 
 impl App {
@@ -44,6 +74,10 @@ impl App {
             let pages = &mut island.board.pages;
             pages.is_arranging = false;
             pages.calendar = Calendar::new(Zoned::now().date());
+            pages.clips.choose(None);
+            pages.clips.look_for(String::new());
+            island.board.look_at_shelf();
+            let pages = &mut island.board.pages;
             if let Some(tab) = tab {
                 pages.overview.count(tab);
                 island.board.save_overview();
@@ -101,6 +135,100 @@ impl App {
             Event::Overview(event) => return self.on_overview(event),
             Event::Reminders(event) => self.on_reminders(event),
             Event::Notices(event) => return self.on_notices(event),
+            Event::Clipboard(event) => return self.on_clipboard(event),
+            Event::Shelf(event) => return self.on_shelf(event),
+        }
+        self.settle()
+    }
+
+    fn on_clipboard(&mut self, event: ClipboardEvent) -> Task<Message> {
+        let Some(board) = self.island.as_mut().map(|island| &mut island.board) else {
+            return Task::none();
+        };
+        let clips = &mut board.pages.clips;
+        match event {
+            ClipboardEvent::Remember => {
+                self.settings.pages.keeps_clipboard = true;
+                board.follow(&self.settings);
+                self.save_settings();
+            }
+            ClipboardEvent::Pause => clips.is_paused = !clips.is_paused,
+            ClipboardEvent::Choose(kind) => clips.choose(kind),
+            ClipboardEvent::Typed(search) => clips.look_for(search),
+            ClipboardEvent::Use(id) => {
+                board.use_clip(id);
+                // Whoever wants to paste it needs the keyboard where it was.
+                return self.leave();
+            }
+            ClipboardEvent::Pin(id) => {
+                if clips.toggle_pin(id) {
+                    board.save_pins();
+                }
+            }
+            ClipboardEvent::Remove(id) => {
+                clips.remove(id);
+                board.save_pins();
+            }
+            ClipboardEvent::Clear => clips.clear(),
+            ClipboardEvent::Turned(delta) => {
+                let x = match delta {
+                    ScrollDelta::Lines { x, y } => (x + y) * WHEEL,
+                    ScrollDelta::Pixels { x, y } => x + y,
+                };
+                let offset = AbsoluteOffset { x: -x, y: 0.0 };
+                return operation::scroll_by(CLIPBOARD_CARDS, offset);
+            }
+        }
+        self.settle()
+    }
+
+    fn on_shelf(&mut self, event: ShelfEvent) -> Task<Message> {
+        let Some(board) = self.island.as_mut().map(|island| &mut island.board) else {
+            return Task::none();
+        };
+        let tray = &mut board.pages.tray;
+        match event {
+            ShelfEvent::Choose(effect) => tray.effect = effect,
+            ShelfEvent::Remove(path) => {
+                tray.shelf.remove(&path);
+                board.shelf_changed();
+            }
+            ShelfEvent::Clear => {
+                tray.shelf.clear();
+                board.shelf_changed();
+            }
+            ShelfEvent::Drag(one) => {
+                let items = tray.shelf.items().iter();
+                let items = items.filter(|item| {
+                    !item.is_missing && one.as_ref().is_none_or(|one| *one == item.path)
+                });
+                let files: Vec<PathBuf> = items.map(|item| item.path.clone()).collect();
+                let effect = tray.effect;
+                return drag(self.window, files, effect);
+            }
+        }
+        self.settle()
+    }
+
+    /// Files are held over the island, were let go there, or left again.
+    pub(super) fn on_files(&mut self, event: &window::Event) -> Task<Message> {
+        let now = Instant::now();
+        if !self.settings.pages.shown().contains(&Tab::Shelf) {
+            return Task::none();
+        }
+        match event {
+            window::Event::FileHovered(_) => self.change_rules(Island::offer_shelf),
+            window::Event::FilesHoveredLeft => {
+                self.change_rules(|rules| rules.end_offer(false, now));
+            }
+            window::Event::FileDropped(path) => {
+                if let Some(island) = &mut self.island {
+                    island.board.pages.tray.shelf.add([path.clone()]);
+                    island.board.shelf_changed();
+                }
+                self.change_rules(|rules| rules.end_offer(true, now));
+            }
+            _ => {}
         }
         self.settle()
     }

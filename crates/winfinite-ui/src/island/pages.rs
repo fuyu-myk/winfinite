@@ -1,6 +1,8 @@
 //! What the pages of the open island show.
 
+use super::clips::Clips;
 use super::tile::Overview;
+use super::tray::Tray;
 use super::{Tab, tile::Tile};
 use crate::item::Item;
 use crate::reminders::Reminders;
@@ -24,6 +26,8 @@ pub struct Pages {
     pub draft: String,
     pub access: Access,
     pub notices: Vec<Notice>,
+    pub clips: Clips,
+    pub tray: Tray,
 }
 
 /// What is known about the music beside the track itself.
@@ -52,6 +56,8 @@ impl Pages {
             draft: String::new(),
             access: Access::default(),
             notices: Vec::new(),
+            clips: Clips::default(),
+            tray: Tray::default(),
         }
     }
 

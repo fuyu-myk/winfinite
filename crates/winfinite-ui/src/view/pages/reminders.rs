@@ -8,8 +8,6 @@ use iced::{Background, Center, Color, Element, Fill, FillPortion, Padding, borde
 use jiff::civil::{Date, Weekday};
 use std::collections::BTreeSet;
 
-pub const INPUT: &str = "reminder";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Typed(String),
@@ -97,7 +95,6 @@ fn add<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     let pages = contents.pages;
     let size = look.resolved.theme.text.detail;
     let input = text_input("call mum 6pm", &pages.draft)
-        .id(INPUT)
         .size(size)
         .font(look.font)
         .padding(0)

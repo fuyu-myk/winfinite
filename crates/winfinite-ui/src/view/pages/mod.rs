@@ -1,13 +1,17 @@
 //! The pages of the open island.
 
+mod clipboard;
 mod music;
 mod notifications;
 mod overview;
 mod reminders;
+mod shelf;
 
+pub use clipboard::{CARDS as CLIPBOARD_CARDS, Event as ClipboardEvent};
 pub use notifications::Event as NoticeEvent;
 pub use overview::Event as OverviewEvent;
-pub use reminders::{Event as ReminderEvent, INPUT as REMINDER_INPUT};
+pub use reminders::Event as ReminderEvent;
+pub use shelf::Event as ShelfEvent;
 
 use super::panels::{self, Facts, glyph, scale, small};
 use crate::icon_store::IconStore;
@@ -29,6 +33,8 @@ pub enum Event {
     Reminders(ReminderEvent),
     Notices(NoticeEvent),
     Overview(OverviewEvent),
+    Clipboard(ClipboardEvent),
+    Shelf(ShelfEvent),
 }
 
 /// What the pages are drawn from.
@@ -60,7 +66,8 @@ pub fn view<'a>(tab: Tab, contents: Contents<'a>, look: &'a Look) -> Element<'a,
         Tab::Timer => panels::timer(contents.facts, 18.0, look).map(Event::Panel),
         Tab::Notifications => notifications::view(contents, look).map(Event::Notices),
         Tab::Reminders => reminders::view(contents, look).map(Event::Reminders),
-        Tab::Clipboard | Tab::Shelf => note("Nothing here yet", look),
+        Tab::Clipboard => clipboard::view(contents, look).map(Event::Clipboard),
+        Tab::Shelf => shelf::view(contents, look).map(Event::Shelf),
     }
 }
 
@@ -97,8 +104,22 @@ fn card(look: &Look) -> container::Style {
 
 /// A round button that only shows its ground under the mouse.
 fn quiet<'a, E: Clone + 'a>(symbol: char, event: E, look: &'a Look) -> Element<'a, E> {
+    small_button(glyph(symbol, look), event, look)
+}
+
+/// As [`quiet`], in a colour that says something.
+fn tinted<'a, E: Clone + 'a>(
+    symbol: char,
+    color: Color,
+    event: E,
+    look: &'a Look,
+) -> Element<'a, E> {
+    small_button(glyph(symbol, look).color(color), event, look)
+}
+
+fn small_button<'a, E: Clone + 'a>(symbol: Text<'a>, event: E, look: &'a Look) -> Element<'a, E> {
     let side = 24.0 * scale(look);
-    button(container(glyph(symbol, look).size(look.resolved.theme.text.detail)).center(Fill))
+    button(container(symbol.size(look.resolved.theme.text.detail)).center(Fill))
         .width(side)
         .height(side)
         .padding(0)

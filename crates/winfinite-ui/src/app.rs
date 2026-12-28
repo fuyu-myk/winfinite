@@ -473,6 +473,9 @@ impl App {
         match event {
             window::Event::Focused => self.had_focus = true,
             window::Event::Rescaled(_) => return self.on_rescaled(),
+            window::Event::FileHovered(_)
+            | window::Event::FileDropped(_)
+            | window::Event::FilesHoveredLeft => return self.on_files(event),
             window::Event::Unfocused if self.had_focus => {
                 self.had_focus = self.island.is_none();
                 return self.collapse();

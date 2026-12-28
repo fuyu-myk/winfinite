@@ -11,7 +11,7 @@ pub(super) fn open_main_window(
     mailbox: &Mailbox,
 ) -> (window::Id, Task<Message>) {
     let size = island.map_or(launcher, IslandWindow::size);
-    let (id, opened) = open_window(size, window::Level::AlwaysOnTop);
+    let (id, opened) = open_window(size, window::Level::AlwaysOnTop, island.is_some());
     let prepared = if island.is_some() {
         announce(id, mailbox)
     } else {
@@ -23,7 +23,13 @@ pub(super) fn open_main_window(
 }
 
 /// Opens a hidden window without a frame.
-pub(super) fn open_window(size: Size, level: window::Level) -> (window::Id, Task<Message>) {
+pub(super) fn open_window(
+    size: Size,
+    level: window::Level,
+    accepts_files: bool,
+) -> (window::Id, Task<Message>) {
+    #[cfg(not(windows))]
+    let _ = accepts_files;
     let (id, opened) = window::open(window::Settings {
         size,
         visible: false,
@@ -35,7 +41,7 @@ pub(super) fn open_window(size: Size, level: window::Level) -> (window::Id, Task
         #[cfg(windows)]
         platform_specific: window::settings::PlatformSpecific {
             skip_taskbar: true,
-            drag_and_drop: false,
+            drag_and_drop: accepts_files,
             ..Default::default()
         },
         ..window::Settings::default()

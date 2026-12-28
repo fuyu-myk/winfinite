@@ -48,6 +48,21 @@ pub(super) mod symbol {
     pub const RIGHT: char = '\u{e76c}';
     pub const VOLUME: [char; 4] = ['\u{e992}', '\u{e993}', '\u{e994}', '\u{e995}'];
     pub const MUTED: char = '\u{e74f}';
+    pub const DELETE: char = '\u{e74d}';
+    pub const PIN: char = '\u{e718}';
+    pub const PINNED: char = '\u{e840}';
+    pub const LINK: char = '\u{e71b}';
+    pub const DRAG: char = '\u{e7c2}';
+    pub const TEXT: char = '\u{e8a5}';
+    pub const PICTURE: char = '\u{e8b9}';
+    pub const TABLE: char = '\u{e80a}';
+    pub const VIDEO: char = '\u{e714}';
+    pub const PDF: char = '\u{ea90}';
+    pub const FOLDER: char = '\u{e8b7}';
+    pub const ARCHIVE: char = '\u{f012}';
+    pub const CODE: char = '\u{e943}';
+    pub const PROGRAM: char = '\u{ecaa}';
+    pub const FILE: char = '\u{e7c3}';
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
