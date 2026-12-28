@@ -27,6 +27,27 @@ public static class Tray {
     public static string Work() { Rect r; SystemParametersInfo(48, 0, out r, 0); return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     public static int Top() { Rect r; GetWindowRect(Main, out r); return r.Top; }
+    delegate bool Visit(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, System.Text.StringBuilder name, int size);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetStyle(IntPtr window, int part);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window, string name);
+    // The visible windows of a process.
+    public static string Windows(int process) {
+        var all = "";
+        EnumWindows((window, data) => {
+            int owner; Rect r;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != process || !IsWindowVisible(window)) return true;
+            var type = new System.Text.StringBuilder(99); var title = new System.Text.StringBuilder(99);
+            GetClassName(window, type, 99); GetWindowText(window, title, 99); GetWindowRect(window, out r);
+            all += string.Format("    '{0}' '{1}' styles {2:X} {3:X}, withdrawn {4}, at {5},{6} to {7},{8}\n", type, title, (long)GetStyle(window, -16), (long)GetStyle(window, -20), GetProp(window, "ITaskList_Deleted") != IntPtr.Zero, r.Left, r.Top, r.Right, r.Bottom);
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
     static string Shown(string type) { var window = FindWindow(type, null); return window == IntPtr.Zero ? "none" : IsWindowVisible(window) ? "visible" : "hidden"; }
     public static string State() { return "auto-hide " + IsAutoHide() + ", main " + Shown("Shell_TrayWnd") + ", second " + Shown("Shell_SecondaryTrayWnd") + ", work " + Work(); }
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool Tell(uint action, uint a, IntPtr value, uint b);
@@ -278,6 +299,7 @@ Check-Back 'programs'
 Write-Settings 'is_on = true'
 Start-WinFinite
 Wait-Dock 'parts'
+$usual = Get-Width
 Click-Button 0
 Start-Sleep 1
 Write-Host "Start: $([Desk]::InFront())"
@@ -417,6 +439,9 @@ function Check-Follows($Name) {
     Check "$Name, it stays hidden" (Test-Hidden) ([Tray]::State())
     Check "$Name, windows make room" (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
     Check "$Name, the dock shows" (Test-Shown)
+    Write-Host "windows of WinFinite:`n$([Tray]::Windows($ui.Id))"
+    # The time can be a little wider now, but a program takes 54.
+    Check "$Name, it has the same programs" ([Math]::Abs((Get-Width) - $usual) -lt 27) "$(Get-Width) instead of $usual"
 }
 if ($is11) {
     Check 'Explorer ends with its taskbar' (Stop-Explorer)
