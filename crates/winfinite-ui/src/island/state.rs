@@ -1,28 +1,49 @@
+use super::Tab;
 use super::timer::Timer;
 use std::time::{Duration, Instant};
 use winfinite_platform::media::Track;
 
 /// Paused music leaves the island after this long.
 const PAUSED: Duration = Duration::from_secs(120);
-/// A finished timer shows above other programs for this long.
+/// A finished timer or a reminder shows above other programs for this long.
 const ALERT: Duration = Duration::from_secs(12);
+/// A new notification stays on the pill for this long.
+const NEWS: Duration = Duration::from_secs(6);
+/// The shelf stays open after files were dropped on it for this long.
+const DROPPED: Duration = Duration::from_secs(3);
 
 /// Something that goes on for a while and can be watched on the island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
     Music,
     Timer,
+    Reminder,
+    Notice,
 }
 
 impl Activity {
-    pub const ALL: [Activity; 2] = [Activity::Music, Activity::Timer];
+    pub const ALL: [Activity; 4] = [
+        Activity::Notice,
+        Activity::Reminder,
+        Activity::Music,
+        Activity::Timer,
+    ];
+
+    pub fn tab(self) -> Tab {
+        match self {
+            Activity::Music => Tab::Music,
+            Activity::Timer => Tab::Timer,
+            Activity::Reminder => Tab::Reminders,
+            Activity::Notice => Tab::Notifications,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Face {
     #[default]
     Pill,
-    Panel(Activity),
+    Open(Tab),
     Search,
 }
 
@@ -56,6 +77,15 @@ impl Shown {
     }
 }
 
+/// Whether the shelf was opened for files that someone drags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Offer {
+    #[default]
+    None,
+    Open,
+    Taken(Instant),
+}
+
 /// Decides what the island shows. Drawing and Windows are left to others.
 #[derive(Debug, Default)]
 pub struct Island {
@@ -64,7 +94,12 @@ pub struct Island {
     track: Option<Track>,
     paused: Option<Instant>,
     timer: Timer,
-    alert: Option<Instant>,
+    /// The last one that was due, until someone looks at it.
+    reminder: Option<String>,
+    notice: Option<(String, Instant)>,
+    /// What may show above other programs, and since when.
+    alert: Option<(Activity, Instant)>,
+    offer: Offer,
     /// Chosen by the user while more than one is going on.
     preferred: Option<Activity>,
     hidden: Vec<Activity>,
@@ -81,6 +116,14 @@ impl Island {
 
     pub fn timer(&self) -> &Timer {
         &self.timer
+    }
+
+    pub fn reminder(&self) -> Option<&str> {
+        self.reminder.as_deref()
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(text, _)| text.as_str())
     }
 
     pub fn front(&self) -> Front {
@@ -100,8 +143,9 @@ impl Island {
             .filter(|activity| !self.hidden.contains(activity))
             .collect();
         shown.sort_by_key(|activity| {
-            let is_alert = self.alert.is_some() && *activity == Activity::Timer;
-            (!is_alert, Some(*activity) != self.preferred)
+            let is_alert = self.alert.is_some_and(|(alert, _)| alert == *activity);
+            let is_news = *activity == Activity::Notice;
+            (!is_alert, !is_news, Some(*activity) != self.preferred)
         });
         shown
     }
@@ -113,35 +157,104 @@ impl Island {
                 self.track.is_some() && self.paused.is_none_or(is_recent)
             }
             Activity::Timer => self.timer.is_active(),
+            Activity::Reminder => self.reminder.is_some(),
+            Activity::Notice => self.notice.is_some(),
         }
     }
 
     pub fn set_front(&mut self, front: Front) {
         self.front = front;
-        if front == Front::App && matches!(self.face, Face::Panel(_)) {
+        if front == Front::App && self.offer == Offer::None && matches!(self.face, Face::Open(_)) {
             self.close();
         }
     }
 
-    /// Opens an activity, or the timer when nothing is going on.
-    pub fn open(&mut self, activity: Option<Activity>, now: Instant) {
-        let first = || self.activities(now).first().copied();
-        let activity = activity.or_else(first).unwrap_or(Activity::Timer);
-        self.preferred = Some(activity);
-        self.face = Face::Panel(activity);
+    /// Opens a page. Without one, it is what goes on, or the overview.
+    pub fn open(&mut self, tab: Option<Tab>, now: Instant) {
+        let first = self.activities(now).first().copied();
+        let tab = tab.unwrap_or(first.map_or(Tab::Overview, Activity::tab));
+        self.preferred = Activity::ALL
+            .into_iter()
+            .find(|activity| activity.tab() == tab)
+            .or(self.preferred);
+        self.turn_to(tab);
+    }
+
+    fn turn_to(&mut self, tab: Tab) {
+        let is_other = self.face != Face::Open(tab);
+        if is_other {
+            self.finish();
+        }
+        if tab == Tab::Notifications {
+            self.notice = None;
+        }
+        self.face = Face::Open(tab);
+    }
+
+    /// Brings the shelf out for files that are dragged in any program.
+    pub fn offer_shelf(&mut self) {
+        if self.offer == Offer::None && self.face != Face::Open(Tab::Shelf) {
+            self.turn_to(Tab::Shelf);
+            self.offer = Offer::Open;
+        }
+    }
+
+    /// The files were let go, on the shelf or somewhere else.
+    pub fn end_offer(&mut self, is_taken: bool, now: Instant) {
+        if self.offer == Offer::None {
+            return;
+        }
+        if is_taken {
+            self.offer = Offer::Taken(now);
+        } else if self.offer == Offer::Open {
+            self.close();
+        }
     }
 
     pub fn search(&mut self) {
+        self.finish();
         self.face = Face::Search;
     }
 
-    /// Back to the pill. Looking at a finished timer is enough to be done with it.
+    /// Back to the pill.
     pub fn close(&mut self) {
-        if self.face == Face::Panel(Activity::Timer) && self.timer.is_done() {
-            self.timer = self.timer.cancel();
-            self.alert = None;
-        }
+        self.finish();
         self.face = Face::Pill;
+    }
+
+    /// Looking at a finished timer or a reminder is enough to be done with it.
+    fn finish(&mut self) {
+        self.offer = Offer::None;
+        match self.face {
+            Face::Open(Tab::Timer) if self.timer.is_done() => {
+                self.timer = self.timer.cancel();
+                self.end_alert(Activity::Timer);
+            }
+            Face::Open(Tab::Reminders) => {
+                self.reminder = None;
+                self.end_alert(Activity::Reminder);
+            }
+            _ => {}
+        }
+    }
+
+    fn end_alert(&mut self, activity: Activity) {
+        self.alert = self.alert.filter(|(alert, _)| *alert != activity);
+    }
+
+    /// A reminder is due.
+    pub fn remind(&mut self, text: String, now: Instant) {
+        self.show_again(Activity::Reminder);
+        self.reminder = Some(text);
+        self.alert = Some((Activity::Reminder, now));
+    }
+
+    /// Something new arrived in another program.
+    pub fn tell(&mut self, text: String, now: Instant) {
+        if self.face != Face::Open(Tab::Notifications) {
+            self.show_again(Activity::Notice);
+            self.notice = Some((text, now));
+        }
     }
 
     /// Takes an activity off the island until it starts again.
@@ -149,10 +262,13 @@ impl Island {
         if !self.hidden.contains(&activity) {
             self.hidden.push(activity);
         }
-        if activity == Activity::Timer {
-            self.alert = None;
+        self.end_alert(activity);
+        match activity {
+            Activity::Reminder => self.reminder = None,
+            Activity::Notice => self.notice = None,
+            Activity::Music | Activity::Timer => {}
         }
-        if self.face == Face::Panel(activity) {
+        if self.face == Face::Open(activity.tab()) {
             self.close();
         }
     }
@@ -179,7 +295,7 @@ impl Island {
             self.show_again(Activity::Timer);
         }
         if !timer.is_done() {
-            self.alert = None;
+            self.end_alert(Activity::Timer);
         }
         self.timer = timer;
     }
@@ -191,11 +307,17 @@ impl Island {
         self.timer = timer;
         if has_ended {
             self.show_again(Activity::Timer);
-            self.alert = Some(now);
+            self.alert = Some((Activity::Timer, now));
         }
-        let is_over = |since: Instant| now.saturating_duration_since(since) >= ALERT;
-        if self.alert.is_some_and(is_over) {
+        let is_over = |since: Instant, time| now.saturating_duration_since(since) >= time;
+        if self.alert.is_some_and(|(_, since)| is_over(since, ALERT)) {
             self.alert = None;
+        }
+        if self.notice.as_ref().is_some_and(|(_, since)| is_over(*since, NEWS)) {
+            self.notice = None;
+        }
+        if matches!(self.offer, Offer::Taken(since) if is_over(since, DROPPED)) {
+            self.close();
         }
         has_ended
     }
@@ -205,18 +327,27 @@ impl Island {
         if !self.is_visible() || self.face == Face::Search {
             return Shown::default();
         }
-        let has_music = self.face == Face::Panel(Activity::Music);
+        let has_music = self.face == Face::Open(Tab::Music);
         Shown {
             clock: true,
             timer: true,
-            track: has_music,
+            track: has_music || self.face == Face::Open(Tab::Overview),
             bars: has_music || self.face == Face::Pill && has_bars,
         }
     }
 
     /// When something changes by itself next. `minute` is when the clock shows a new time.
     pub fn next_change(&self, now: Instant, minute: Instant, shown: Shown) -> Option<Instant> {
-        let mut times = vec![self.timer.ends(), self.alert.map(|since| since + ALERT)];
+        let dropped = match self.offer {
+            Offer::Taken(since) => Some(since + DROPPED),
+            _ => None,
+        };
+        let mut times = vec![
+            self.timer.ends(),
+            self.alert.map(|(_, since)| since + ALERT),
+            self.notice.as_ref().map(|(_, since)| *since + NEWS),
+            dropped,
+        ];
         if shown.clock {
             times.push(Some(minute));
             times.push(self.paused.map(|paused| paused + PAUSED));
@@ -282,7 +413,7 @@ mod tests {
         let mut island = Island::default();
         assert!(island.is_visible());
         island.open(None, now);
-        assert_eq!(island.face(), Face::Panel(Activity::Timer));
+        assert_eq!(island.face(), Face::Open(Tab::Overview));
         island.set_front(Front::App);
         assert_eq!((island.face(), island.is_visible()), (Face::Pill, false));
         island.search();
@@ -317,7 +448,7 @@ mod tests {
         let mut island = with_timer(5, now);
         island.advance(after(now, 300));
         island.open(None, after(now, 301));
-        assert_eq!(island.face(), Face::Panel(Activity::Timer));
+        assert_eq!(island.face(), Face::Open(Tab::Timer));
         island.close();
         assert!(!island.timer().is_active());
         assert_eq!(island.activities(after(now, 302)), []);
@@ -329,7 +460,7 @@ mod tests {
         let mut island = with_timer(5, now);
         island.set_track(track("A", true, now), now);
         assert_eq!(island.activities(now), [Activity::Music, Activity::Timer]);
-        island.open(Some(Activity::Timer), now);
+        island.open(Some(Tab::Timer), now);
         island.close();
         assert_eq!(island.activities(now), [Activity::Timer, Activity::Music]);
     }
@@ -362,11 +493,82 @@ mod tests {
         assert_eq!(island.activities(after(now, 120)), []);
         island.set_track(track("A", true, now), after(now, 121));
         island.open(None, after(now, 122));
-        assert_eq!(island.face(), Face::Panel(Activity::Music));
+        assert_eq!(island.face(), Face::Open(Tab::Music));
         // Some programs report nothing for a moment between two pieces.
         island.set_track(None, after(now, 123));
-        assert_eq!(island.face(), Face::Panel(Activity::Music));
+        assert_eq!(island.face(), Face::Open(Tab::Music));
         assert_eq!(island.activities(after(now, 123)), []);
+    }
+
+    #[test]
+    fn a_reminder_shows_above_programs_until_someone_looks() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        island.set_track(track("A", true, now), now);
+        island.set_front(Front::App);
+        island.remind("Call Mum".to_owned(), now);
+        assert!(island.is_visible());
+        assert_eq!(
+            island.activities(now),
+            [Activity::Reminder, Activity::Music]
+        );
+        island.advance(after(now, 12));
+        assert!(!island.is_visible());
+        island.set_front(Front::Desktop);
+        assert_eq!(island.reminder(), Some("Call Mum"));
+        island.open(None, after(now, 20));
+        island.open(Some(Tab::Reminders), after(now, 20));
+        island.open(Some(Tab::Music), after(now, 21));
+        assert_eq!(island.reminder(), None);
+    }
+
+    #[test]
+    fn news_stay_for_a_moment_and_never_cover_programs() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        island.set_track(track("A", true, now), now);
+        island.tell("Mail: Your tickets".to_owned(), now);
+        assert_eq!(island.activities(now)[0], Activity::Notice);
+        assert_eq!(
+            island.next_change(now, after(now, 40), island.shown(false)),
+            Some(after(now, 6))
+        );
+        island.advance(after(now, 6));
+        assert_eq!(island.activities(after(now, 6)), [Activity::Music]);
+        island.set_front(Front::App);
+        island.tell("Mail: Another".to_owned(), after(now, 7));
+        assert!(!island.is_visible());
+        island.set_front(Front::Desktop);
+        island.open(Some(Tab::Notifications), after(now, 8));
+        assert_eq!(island.notice(), None);
+        island.tell("Mail: A third".to_owned(), after(now, 9));
+        assert_eq!(island.notice(), None);
+    }
+
+    #[test]
+    fn the_shelf_comes_out_for_files() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        island.set_front(Front::App);
+        island.offer_shelf();
+        island.set_front(Front::App);
+        assert_eq!(island.face(), Face::Open(Tab::Shelf));
+        island.end_offer(false, now);
+        assert!(!island.is_visible());
+        island.offer_shelf();
+        island.end_offer(true, now);
+        island.end_offer(false, now);
+        assert!(island.is_visible());
+        let wake = island.next_change(now, after(now, 40), Shown::default());
+        assert_eq!(wake, Some(after(now, 3)));
+        island.advance(after(now, 3));
+        assert!(!island.is_visible());
+        // Whoever opened it keeps it open.
+        island.set_front(Front::Desktop);
+        island.open(Some(Tab::Shelf), now);
+        island.offer_shelf();
+        island.end_offer(false, now);
+        assert_eq!(island.face(), Face::Open(Tab::Shelf));
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::value::{Error, StringDeserializer};
+use serde::de::{DeserializeOwned, IntoDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 use std::{fs, io};
 
@@ -23,6 +24,18 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<String>) {
             (T::default(), Some(reason))
         }
     }
+}
+
+/// Reads a list of names. Those that only another version knows are left out.
+pub fn read_known<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    source: D,
+) -> Result<Vec<T>, D::Error> {
+    let known = |name: String| {
+        let name: StringDeserializer<Error> = name.into_deserializer();
+        T::deserialize(name).ok()
+    };
+    let names = Vec::<String>::deserialize(source)?;
+    Ok(names.into_iter().filter_map(known).collect())
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {

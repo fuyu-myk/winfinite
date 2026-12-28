@@ -1,7 +1,9 @@
 //! The parts of the app that belong to the settings window.
 
+use super::board::Board;
 use super::island_window::IslandWindow;
 use super::live::Live;
+use super::pages::week_start;
 use super::windows::{open_main_window, with_handle};
 use super::{App, Message};
 use crate::island::Front;
@@ -175,6 +177,9 @@ impl App {
         if has_island != self.island.is_some() {
             tasks.push(self.switch_island());
         }
+        if let Some(island) = &mut self.island {
+            island.board.follow(&self.settings);
+        }
         tasks.push(self.update_widgets());
         Task::batch(tasks)
     }
@@ -201,8 +206,14 @@ impl App {
 
     /// The launcher and the island need different windows.
     fn switch_island(&mut self) -> Task<Message> {
+        let start = |live| {
+            let (settings, mailbox) = (&self.settings, &self.mailbox);
+            let board = Board::start(&self.folder, settings, week_start(&self.preferences), mailbox);
+            IslandWindow::new(live, board)
+        };
         let live = self.live.as_ref().filter(|_| self.settings.island);
-        self.island = live.map(IslandWindow::new);
+        self.island = live.map(start);
+        self.list_favourites();
         self.is_visible = false;
         self.had_focus = false;
         let close = window::close(self.window);

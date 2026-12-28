@@ -1,4 +1,5 @@
-use crate::widget;
+use crate::island::Tab;
+use crate::{store, widget};
 use serde::{Deserialize, Serialize};
 use winfinite_core::DISPLAY_NAME;
 use winfinite_platform::hotkey::Hotkey;
@@ -24,8 +25,39 @@ pub struct Settings {
     /// What was last chosen here. The service keeps its own copy, which only administrators can
     /// change.
     pub service: ServiceChoice,
+    pub pages: Pages,
     #[serde(deserialize_with = "widget::read_choices")]
     pub widgets: widget::Choices,
+}
+
+/// What the open island offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pages {
+    #[serde(deserialize_with = "store::read_known")]
+    pub hidden: Vec<Tab>,
+    /// Opens the island without a click.
+    pub opens_on_hover: bool,
+    /// Remembers what is copied until the program ends, and pinned entries for longer.
+    pub keeps_clipboard: bool,
+    /// Asks lrclib.net for the lyrics of what plays.
+    pub finds_lyrics: bool,
+    /// A folder with `.lrc` files.
+    pub lyrics_folder: String,
+}
+
+impl Pages {
+    pub fn shown(&self) -> Vec<Tab> {
+        let is_shown = |tab: &Tab| !self.hidden.contains(tab);
+        Tab::ALL.into_iter().filter(is_shown).collect()
+    }
+
+    pub fn show(&mut self, tab: Tab, is_shown: bool) {
+        self.hidden.retain(|hidden| *hidden != tab);
+        if !is_shown {
+            self.hidden.push(tab);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +149,7 @@ impl Default for Settings {
             paused_apps: Vec::new(),
             remember_opened: true,
             service: ServiceChoice::default(),
+            pages: Pages::default(),
             widgets: widget::Choices::new(),
         }
     }
@@ -135,7 +168,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store;
     use crate::widget::{Choice, Kind, Place};
 
     #[test]
@@ -153,6 +185,13 @@ mod tests {
             hotkey: "Ctrl+Space".parse().unwrap(),
             backend: Backend::Everything,
             paused_apps: vec!["Discord".to_owned()],
+            pages: Pages {
+                hidden: vec![Tab::Timer],
+                opens_on_hover: true,
+                keeps_clipboard: true,
+                finds_lyrics: true,
+                lyrics_folder: "D:\\Lyrics".to_owned(),
+            },
             widgets: Kind::ALL
                 .into_iter()
                 .zip([None, Some(place)].into_iter().cycle())
@@ -165,6 +204,20 @@ mod tests {
         std::fs::write(&path, "theme = \"slate\"\nunknown = 1").unwrap();
         let (partial, error) = store::load::<Settings>(&path);
         assert_eq!((partial.theme.as_str(), error), ("slate", None));
+    }
+
+    #[test]
+    fn pages_can_be_hidden_and_shown_again() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.shown(), Tab::ALL);
+        pages.show(Tab::Shelf, false);
+        pages.show(Tab::Shelf, false);
+        assert!(!pages.shown().contains(&Tab::Shelf));
+        pages.show(Tab::Shelf, true);
+        assert_eq!(pages, Pages::default());
+        let newer = "[pages]\nhidden = [\"music\", \"weather\"]";
+        let read: Settings = toml::from_str(newer).unwrap();
+        assert_eq!(read.pages.hidden, [Tab::Music]);
     }
 
     #[test]

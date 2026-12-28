@@ -18,7 +18,7 @@ all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
-iced = { version = "0.14", default-features = false, features = ["advanced", "crisp", "image-without-codecs", "thread-pool", "tiny-skia", "web-colors"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image-without-codecs", "thread-pool", "tiny-skia", "web-colors"] }
 iced_test = { version = "0.14", default-features = false }
 rfd = { version = "0.18", default-features = false }
 winfinite-core = { path = "crates/winfinite-core" }

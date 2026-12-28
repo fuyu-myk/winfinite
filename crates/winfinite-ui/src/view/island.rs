@@ -2,12 +2,14 @@ use crate::icon_store::IconStore;
 use crate::island::motion::Shape;
 use crate::island::reveal::Reveal;
 use crate::island::timer::countdown;
-use crate::island::{Activity, Face, Island};
+use crate::island::pages::Pages;
+use crate::island::{Activity, Face, Island, Tab};
 use crate::launcher::Launcher;
 use crate::look::Look;
 use crate::view::launcher;
+use crate::view::pages::{self, Contents};
 use crate::view::panels::{
-    self, Facts, background, bars, bars_width, battery_symbol, cover, glyph, scale, small, symbol,
+    Facts, background, bars, bars_width, battery_symbol, cover, glyph, scale, small, symbol,
 };
 use iced::advanced::text::{Paragraph as _, Renderer as TextRenderer};
 use iced::alignment::Vertical;
@@ -23,10 +25,14 @@ pub const GAP: f32 = 8.0;
 /// Room for shapes that swing past their target.
 const SWING: f32 = 24.0;
 const PILL: f32 = 36.0;
-const PANEL: Size = Size::new(420.0, 212.0);
+/// The room beside the pages, and above and below them.
+pub const SIDE: f32 = 22.0;
+const EDGE: f32 = 14.0;
+const TABS: f32 = 38.0;
 const RADIUS: f32 = 28.0;
 const BUBBLE_GAP: f32 = 6.0;
 const LONGEST_TITLE: f32 = 150.0;
+const LONGEST_NEWS: f32 = 230.0;
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -34,10 +40,10 @@ pub enum Event {
     Pressed,
     Released,
     AskToHide(Activity),
-    Open(Activity),
+    Open(Tab),
     Search,
     Settings,
-    Panel(panels::Event),
+    Page(pages::Event),
 }
 
 /// One part of the pill.
@@ -60,6 +66,7 @@ pub struct Pill {
     width: f32,
     first: Option<Activity>,
     second: Option<Activity>,
+    has_battery: bool,
 }
 
 impl Pill {
@@ -87,6 +94,8 @@ impl Pill {
                 let symbol = Piece::Symbol(symbol::TIMER);
                 vec![symbol, Piece::Number(left), Piece::Gap]
             }
+            Some(Activity::Reminder) => told(symbol::BELL, island.reminder(), look),
+            Some(Activity::Notice) => told(symbol::BELL, island.notice(), look),
             None => Vec::new(),
         };
         if let Some(battery) = battery {
@@ -108,6 +117,7 @@ impl Pill {
             pieces,
             first,
             second: activities.get(1).copied(),
+            has_battery: battery.is_some(),
         }
     }
 
@@ -143,6 +153,12 @@ impl Piece {
     }
 }
 
+/// Something that wants to be read.
+fn told(symbol: char, text: Option<&str>, look: &Look) -> Vec<Piece> {
+    let text = shorten(text.unwrap_or_default(), LONGEST_NEWS * scale(look), look);
+    vec![Piece::Symbol(symbol), Piece::Number(text), Piece::Gap]
+}
+
 /// Everything that is needed for one picture.
 pub struct Scene<'a> {
     pub island: &'a Island,
@@ -154,6 +170,7 @@ pub struct Scene<'a> {
     pub look: &'a Look,
     pub leaving: Option<(Face, &'a Look)>,
     pub pill: &'a Pill,
+    pub pages: &'a Pages,
     pub facts: Facts<'a>,
     pub launcher: &'a Launcher,
     pub icons: &'a IconStore,
@@ -161,7 +178,7 @@ pub struct Scene<'a> {
 
 /// What the pill covers at most, from the upper edge of the screen.
 pub fn reach(look: &Look) -> Size {
-    Size::new(320.0 * scale(look), GAP + PILL * scale(look))
+    Size::new(400.0 * scale(look), GAP + PILL * scale(look))
 }
 
 /// Drawn back into the edge of the screen.
@@ -169,14 +186,29 @@ pub fn gone(look: &Look) -> Shape {
     Shape::new(120.0 * scale(look), 0.0, 0.0)
 }
 
-pub fn shape(face: Face, pill: &Pill, launcher: &Launcher, look: &Look) -> Shape {
+/// The size of a page with its tabs.
+fn page_size(tab: Tab, pages: &Pages, has_battery: bool, look: &Look) -> Size {
+    let height = pages::height(tab, pages, has_battery);
+    Size::new(pages::WIDTH, TABS + height + 2.0 * EDGE) * scale(look)
+}
+
+pub fn shape(
+    face: Face,
+    pill: &Pill,
+    pages: &Pages,
+    launcher: &Launcher,
+    look: &Look,
+) -> Shape {
     let scale = scale(look);
     match face {
         Face::Pill => Shape {
             bubble: pill.second.map_or(0.0, |_| (PILL + BUBBLE_GAP) * scale),
             ..Shape::new(pill.width.ceil(), PILL * scale, PILL * scale / 2.0)
         },
-        Face::Panel(_) => Shape::new(PANEL.width * scale, PANEL.height * scale, RADIUS),
+        Face::Open(tab) => {
+            let size = page_size(tab, pages, pill.has_battery, look);
+            Shape::new(size.width, size.height, RADIUS)
+        }
         Face::Search => {
             let size = launcher::size(launcher, look);
             Shape::new(size.width, size.height, RADIUS.min(size.height / 2.0))
@@ -189,8 +221,8 @@ pub fn window(look: &Look) -> Size {
     let search = launcher::tallest(look);
     let scale = scale(look);
     Size::new(
-        (search.width.max(PANEL.width * scale) + 2.0 * SWING).ceil(),
-        (search.height.max(PANEL.height * scale) + GAP + SWING).ceil(),
+        (search.width.max(pages::WIDTH * scale) + 2.0 * SWING).ceil(),
+        (search.height.max((TABS + pages::TALLEST + 2.0 * EDGE) * scale) + GAP + SWING).ceil(),
     )
 }
 
@@ -206,8 +238,8 @@ pub fn view<'a>(scene: &Scene<'a>) -> Element<'a, Event> {
     if let Some((face, look)) = scene.leaving {
         let scale = scale(look);
         let own = match face {
-            Face::Pill => Size::new(scene.pill.width.ceil(), PILL * scale),
-            _ => PANEL * scale,
+            Face::Open(tab) => page_size(tab, scene.pages, scene.pill.has_battery, look),
+            _ => Size::new(scene.pill.width.ceil(), PILL * scale),
         };
         layers = layers.push(Reveal::new(self::face(scene, face, look), own, size).inactive());
     }
@@ -246,7 +278,7 @@ fn bubble<'a>(scene: &Scene<'a>) -> Element<'a, Event> {
         .style(move |_| background(look, side / 2.0));
     let circle = mouse_area(circle)
         .interaction(mouse::Interaction::Pointer)
-        .on_press(Event::Open(activity))
+        .on_press(Event::Open(activity.tab()))
         .on_right_press(Event::AskToHide(activity));
     row![Space::new().width(room - side), circle].into()
 }
@@ -254,7 +286,7 @@ fn bubble<'a>(scene: &Scene<'a>) -> Element<'a, Event> {
 fn face<'a>(scene: &Scene<'a>, face: Face, look: &'a Look) -> Element<'a, Event> {
     match face {
         Face::Pill => pill(scene, look),
-        Face::Panel(activity) => panel(scene, activity, look),
+        Face::Open(tab) => page(scene, tab, look),
         Face::Search => launcher::view(scene.launcher, scene.icons, look).map(Event::Launcher),
     }
 }
@@ -289,55 +321,55 @@ fn pill<'a>(scene: &Scene<'a>, look: &'a Look) -> Element<'a, Event> {
     area.into()
 }
 
-fn panel<'a>(scene: &Scene<'a>, activity: Activity, look: &'a Look) -> Element<'a, Event> {
-    let scale = scale(look);
-    let content = match (activity, scene.facts.track) {
-        (Activity::Music, Some(track)) => panels::music(scene.facts, track, look).map(Event::Panel),
-        (Activity::Music, None) => {
-            let note = small("Nothing is playing", look).color(look.color(look.palette().muted));
-            container(note).center(Fill).into()
-        }
-        (Activity::Timer, _) => panels::timer(scene.facts, 25.0, look).map(Event::Panel),
+fn page<'a>(scene: &Scene<'a>, tab: Tab, look: &'a Look) -> Element<'a, Event> {
+    let contents = Contents {
+        pages: scene.pages,
+        facts: scene.facts,
+        icons: scene.icons,
     };
-    column![header(scene, activity, look), content]
-        .spacing(12.0 * scale)
-        .padding([14.0 * scale, 20.0 * scale])
+    let scale = scale(look);
+    let page = pages::view(tab, contents, look).map(Event::Page);
+    column![tabs(scene, tab, look), container(page).height(Fill)]
+        .padding([EDGE * scale, SIDE * scale])
         .into()
 }
 
-fn header<'a>(scene: &Scene<'a>, shown: Activity, look: &'a Look) -> Element<'a, Event> {
+fn tabs<'a>(scene: &Scene<'a>, shown: Tab, look: &'a Look) -> Element<'a, Event> {
     let scale = scale(look);
-    let tab = |symbol, is_active, event| {
-        button(container(glyph(symbol, look)).center(Fill))
+    let tab = |symbol, is_active: bool, event| -> Element<'a, Event> {
+        let button = button(container(glyph(symbol, look)).center(Fill))
             .width(34.0 * scale)
-            .height(28.0 * scale)
+            .height(24.0 * scale)
             .padding(0)
             .style(move |_, status| tab_style(look, is_active, status))
-            .on_press(event)
+            .on_press(event);
+        let side = 4.0 * scale;
+        let dot = container(Space::new().width(side).height(side)).style(move |_| {
+            let color = look.color(look.palette().text);
+            container::Style {
+                background: is_active.then_some(Background::Color(color)),
+                border: border::rounded(side / 2.0),
+                ..container::Style::default()
+            }
+        });
+        column![button, dot].align_x(Center).into()
     };
-    let tabs = Activity::ALL.map(|activity| {
-        let symbol = activity_symbol(activity);
-        tab(symbol, activity == shown, Event::Open(activity)).into()
+    let pages = scene.pages.tabs.iter().map(|page| {
+        let event = Event::Open(*page);
+        tab(tab_symbol(*page), *page == shown, event)
     });
-    let muted = look.color(look.palette().muted);
-    let mut facts = row![].spacing(8.0 * scale).align_y(Center);
-    if let Some(battery) = scene.facts.battery {
-        facts = facts.push(glyph(battery_symbol(battery), look).color(muted));
-        facts = facts.push(small(format!("{}%", battery.percent), look).color(muted));
-    }
-    facts =
-        facts.push(small(scene.facts.time.strftime("%a %-d %b").to_string(), look).color(muted));
-    facts = facts.push(small(scene.facts.time.strftime("%H:%M").to_string(), look));
-    row![
-        row(tabs).spacing(4.0 * scale),
-        tab(symbol::SEARCH, false, Event::Search),
-        tab(symbol::SETTINGS, false, Event::Settings),
-        Space::new().width(Fill),
-        facts,
-    ]
-    .spacing(4.0 * scale)
-    .align_y(Center)
-    .into()
+    let content = row(pages)
+        .push(tab(symbol::SEARCH, false, Event::Search))
+        .push(tab(symbol::SETTINGS, false, Event::Settings))
+        .spacing(4.0 * scale);
+    let edit = (shown == Tab::Overview).then(|| {
+        let event = Event::Page(pages::Event::Overview(pages::OverviewEvent::Arrange));
+        container(tab(symbol::EDIT, false, event)).align_right(Fill)
+    });
+    stack![container(content).center_x(Fill)]
+        .push(edit)
+        .height(TABS * scale)
+        .into()
 }
 
 fn tab_style(look: &Look, is_active: bool, status: button::Status) -> button::Style {
@@ -345,9 +377,9 @@ fn tab_style(look: &Look, is_active: bool, status: button::Status) -> button::St
     let is_hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     let mut style = look.link(status);
     if is_active {
-        style.text_color = look.color(palette.accent);
+        style.text_color = look.color(palette.text);
     }
-    if is_active || is_hovered {
+    if is_hovered {
         style.background = Some(Background::Color(look.color(palette.chip)));
     }
     style.border = Border {
@@ -364,8 +396,20 @@ fn tab_style(look: &Look, is_active: bool, status: button::Status) -> button::St
 
 fn activity_symbol(activity: Activity) -> char {
     match activity {
-        Activity::Music => symbol::MUSIC,
-        Activity::Timer => symbol::TIMER,
+        Activity::Reminder => symbol::BELL,
+        _ => tab_symbol(activity.tab()),
+    }
+}
+
+fn tab_symbol(tab: Tab) -> char {
+    match tab {
+        Tab::Overview => symbol::OVERVIEW,
+        Tab::Music => symbol::MUSIC,
+        Tab::Clipboard => symbol::CLIPBOARD,
+        Tab::Shelf => symbol::SHELF,
+        Tab::Notifications => symbol::BELL,
+        Tab::Reminders => symbol::CALENDAR,
+        Tab::Timer => symbol::TIMER,
     }
 }
 

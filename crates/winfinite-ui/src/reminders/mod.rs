@@ -58,6 +58,11 @@ impl Reminders {
         self.items.iter().filter(move |item| item.at.date() == day)
     }
 
+    /// Those that the island hasn't shown yet.
+    pub fn waiting(&self) -> impl Iterator<Item = &Reminder> {
+        self.items.iter().filter(|item| !item.is_over)
+    }
+
     /// The days that have something to show.
     pub fn days(&self) -> BTreeSet<Date> {
         self.items.iter().map(|item| item.at.date()).collect()
@@ -65,8 +70,7 @@ impl Reminders {
 
     /// When the island has to show one.
     pub fn next(&self) -> Option<DateTime> {
-        let waiting = self.items.iter().filter(|item| !item.is_over);
-        waiting.map(|item| item.at).min()
+        self.waiting().map(|item| item.at).min()
     }
 
     /// Takes note of those whose time has come, and returns the newest of them.

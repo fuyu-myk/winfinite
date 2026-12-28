@@ -1,5 +1,6 @@
 //! The parts of the app that belong to the island.
 
+use super::board::Board;
 use super::live::Live;
 use super::windows::with_handle;
 use super::{App, Message};
@@ -27,6 +28,7 @@ pub enum Drag {
 }
 
 pub(super) struct IslandWindow {
+    pub(super) board: Board,
     handle: Option<Handle>,
     size: Size,
     motion: Motion,
@@ -43,9 +45,10 @@ pub(super) struct IslandWindow {
 }
 
 impl IslandWindow {
-    pub(super) fn new(live: &Live) -> IslandWindow {
+    pub(super) fn new(live: &Live, board: Board) -> IslandWindow {
         let content = live.look.clone().without_background();
         IslandWindow {
+            board,
             handle: None,
             size: island_view::window(&live.look),
             motion: Motion::resting(island_view::gone(&live.look)),
@@ -139,7 +142,7 @@ impl IslandWindow {
         let (rules, look) = (&live.rules, &live.look);
         self.pill = Pill::new(rules, live.battery, &live.time, live.now, look);
         let shape = if rules.is_visible() {
-            island_view::shape(rules.face(), &self.pill, launcher, look)
+            island_view::shape(rules.face(), &self.pill, &self.board.pages, launcher, look)
         } else {
             island_view::gone(look)
         };
@@ -204,7 +207,7 @@ impl App {
         self.island.as_mut().zip(self.live.as_mut())
     }
 
-    fn change_rules(&mut self, act: impl FnOnce(&mut Island)) {
+    pub(super) fn change_rules(&mut self, act: impl FnOnce(&mut Island)) {
         match (&mut self.island, &mut self.live) {
             (Some(island), Some(live)) => island.change(live, act),
             (None, Some(live)) => act(&mut live.rules),
@@ -220,12 +223,17 @@ impl App {
         live.advance();
         let mut shown = self.widgets.shown(live.is_on_desktop());
         let mut is_moving = false;
+        let mut also = None;
         if let Some(island) = &mut self.island {
+            if let Some(reminder) = island.board.ring(&live.time) {
+                live.remind(reminder.text);
+            }
             island.settle(live, &self.launcher);
             shown = shown.and(island.shown(live));
             is_moving = island.is_moving();
+            also = island.board.next_change(&live.time, live.now);
         }
-        live.sleep(shown, is_moving);
+        live.sleep(shown, is_moving, also);
         Task::none()
     }
 
@@ -311,9 +319,13 @@ impl App {
 
     pub(super) fn on_track(&mut self, track: Option<Track>) -> Task<Message> {
         if let Some(live) = &mut self.live {
-            live.set_cover(track.as_ref());
+            let is_other = live.set_cover(track.as_ref());
+            if let Some(island) = self.island.as_mut().filter(|_| is_other) {
+                island.board.set_track(track.as_ref());
+            }
         }
         self.change_rules(|rules| rules.set_track(track, Instant::now()));
+        self.request_page_icons();
         self.settle()
     }
 
@@ -387,7 +399,7 @@ impl App {
                 island.change(live, |rules| rules.open(None, now));
             }
             Event::Released => {}
-            Event::Open(activity) => island.change(live, |rules| rules.open(Some(activity), now)),
+            Event::Open(tab) => return self.open_page(tab),
             Event::AskToHide(activity) => {
                 island.asked = Some(activity);
                 if let Some(desktop) = &self.desktop {
@@ -398,7 +410,7 @@ impl App {
             Event::Settings => {
                 return Task::batch([self.close_island(), self.open_settings()]);
             }
-            Event::Panel(event) => live.on_panel(event),
+            Event::Page(event) => return self.on_page_of_island(event),
         }
         self.settle()
     }
@@ -429,7 +441,8 @@ impl App {
     ) -> Element<'a, Message> {
         let rules = &live.rules;
         let look = &live.look;
-        let goal = island_view::shape(rules.face(), &island.pill, &self.launcher, look);
+        let pages = &island.board.pages;
+        let goal = island_view::shape(rules.face(), &island.pill, pages, &self.launcher, look);
         let scene = Scene {
             island: rules,
             facts: live.facts(),
@@ -440,6 +453,7 @@ impl App {
             look: &island.entering_look,
             leaving: island.leaving.map(|face| (face, &island.leaving_look)),
             pill: &island.pill,
+            pages,
             launcher: &self.launcher,
             icons: &self.icons,
         };
@@ -456,7 +470,7 @@ impl App {
         if is_pressed || self.widgets.is_dragged() {
             events.push(event::listen_with(drag));
         }
-        if matches!(live.rules.face(), Face::Panel(_)) {
+        if matches!(live.rules.face(), Face::Open(_)) {
             events.push(event::listen_with(escape));
         }
         Subscription::batch(events)

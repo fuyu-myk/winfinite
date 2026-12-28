@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use winfinite_platform::icons::Icon;
 use winfinite_platform::media::{MediaCommand, Track};
 use winfinite_platform::power::Battery;
+use winfinite_platform::spectrum::{BANDS, Bands};
 
 /// The sizes below are meant for small text of this size, and grow with it.
 const NORMAL_TEXT: f32 = 12.0;
@@ -36,13 +37,26 @@ pub(super) mod symbol {
     pub const STOP: char = '\u{e711}';
     pub const LESS: char = '\u{e738}';
     pub const MORE: char = '\u{e710}';
+    pub const OVERVIEW: char = '\u{f0e2}';
+    pub const CLIPBOARD: char = '\u{f0e3}';
+    pub const SHELF: char = '\u{e7b8}';
+    pub const BELL: char = '\u{ea8f}';
+    pub const CALENDAR: char = '\u{e787}';
+    pub const EDIT: char = '\u{e70f}';
+    pub const DONE: char = '\u{e73e}';
+    pub const LEFT: char = '\u{e76b}';
+    pub const RIGHT: char = '\u{e76c}';
+    pub const VOLUME: [char; 4] = ['\u{e992}', '\u{e993}', '\u{e994}', '\u{e995}'];
+    pub const MUTED: char = '\u{e74f}';
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Media(MediaCommand),
     SeekTo(u16),
     SeekDone,
+    Volume(f32),
+    Mute,
     Timer(TimerEvent),
 }
 
@@ -65,6 +79,8 @@ pub struct Facts<'a> {
     pub seek: Option<u16>,
     /// Moves the bars.
     pub beat: f32,
+    /// The tones that are heard now.
+    pub bands: Option<Bands>,
     pub now: Instant,
     pub time: &'a Zoned,
 }
@@ -248,12 +264,16 @@ pub(super) fn bars_width(look: &Look) -> f32 {
     (count * 3.0 + (count - 1.0) * 2.0) * scale(look)
 }
 
-/// Moves while music plays. It doesn't listen to the sound.
+/// Moves while music plays, as far as possible with what is heard.
 pub(super) fn bars<'a, E: 'a>(facts: Facts<'a>, look: &'a Look) -> Element<'a, E> {
     let is_playing = facts.track.is_some_and(|track| track.is_playing);
     let scale = scale(look);
     let bars = BAR_HEIGHTS.iter().enumerate().map(|(index, speed)| {
-        let swing = if is_playing {
+        let swing = if let Some(bands) = facts.bands {
+            let width = BANDS / BAR_HEIGHTS.len();
+            let bands = &bands[index * width..][..width];
+            bands.iter().sum::<f32>() / width as f32
+        } else if is_playing {
             (facts.beat * speed * 4.0 + index as f32 * 1.3).sin().abs()
         } else {
             0.0
@@ -294,7 +314,7 @@ pub(super) fn round(symbol: char, event: Event, look: &Look) -> Element<'_, Even
         .into()
 }
 
-fn rail_style(look: &Look) -> slider::Style {
+pub(super) fn rail_style(look: &Look) -> slider::Style {
     let palette = look.palette();
     let handle = look.color(palette.text);
     slider::Style {

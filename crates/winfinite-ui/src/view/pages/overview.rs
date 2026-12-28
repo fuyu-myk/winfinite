@@ -1,0 +1,290 @@
+use super::music::press;
+use super::{Contents, Event as PageEvent, bold, boxed, muted, pill, quiet, scroll};
+use crate::island::Tab;
+use crate::island::pages::Pages;
+use crate::island::tile::{COLUMNS, Tile};
+use crate::island::timer::countdown;
+use crate::look::Look;
+use crate::view::drawn::Player;
+use crate::view::panels::{
+    self, TimerEvent, battery_symbol, cover, filled_bar, glyph, scale, small, symbol,
+};
+use iced::widget::{Space, button, column, container, image, mouse_area, row};
+use iced::{Center, Element, Fill, Size, mouse};
+use winfinite_platform::media::MediaCommand;
+
+const GAP: f32 = 10.0;
+const CELL: f32 = 94.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Opens or closes the choice of tiles.
+    Arrange,
+    Toggle(Tile),
+    /// By how often pages are opened, or by the own choice.
+    MostUsed(bool),
+    /// Starts the program at this place in the list.
+    Launch(usize),
+}
+
+pub fn height(pages: &Pages, has_battery: bool) -> f32 {
+    let rows = if pages.is_arranging {
+        2
+    } else {
+        pages.rows(has_battery).len().max(1)
+    };
+    rows as f32 * (CELL + GAP) - GAP
+}
+
+pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    if contents.pages.is_arranging {
+        return choice(contents.pages, look).map(PageEvent::Overview);
+    }
+    let scale = scale(look);
+    let rows = contents.pages.rows(contents.facts.battery.is_some());
+    if rows.is_empty() {
+        return super::note("Choose what to see here with the pencil", look);
+    }
+    let rows = rows.into_iter().map(|tiles| {
+        row(tiles.into_iter().map(|tile| place(tile, contents, look)))
+            .spacing(GAP * scale)
+            .into()
+    });
+    column(rows).spacing(GAP * scale).into()
+}
+
+fn place<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let scale = scale(look);
+    let room = super::WIDTH - 2.0 * super::super::island::SIDE;
+    let cell = (room - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
+    let width = cell * tile.width() as f32 + GAP * (tile.width() - 1) as f32;
+    let content = container(fill(tile, contents, look)).padding(12.0 * scale);
+    let content = boxed(content, Size::new(width, CELL) * scale, look);
+    match tile.tab().filter(|tab| contents.pages.tabs.contains(tab)) {
+        Some(tab) => mouse_area(content)
+            .interaction(mouse::Interaction::Pointer)
+            .on_press(PageEvent::Open(tab))
+            .into(),
+        None => content,
+    }
+}
+
+fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let facts = contents.facts;
+    let accent = look.color(look.palette().accent);
+    let muted = muted(look);
+    let time = facts.time;
+    match tile {
+        Tile::Clock => stacked(
+            small(time.strftime("%A").to_string(), look).color(accent),
+            bold(time.strftime("%H:%M").to_string(), 2.4, look),
+            look,
+        ),
+        Tile::Day => stacked(
+            small(time.strftime("%B").to_string(), look).color(accent),
+            bold(time.day().to_string(), 2.4, look),
+            look,
+        ),
+        Tile::Battery => battery(contents, look),
+        Tile::Timer => timer(contents, look),
+        Tile::Music => music(contents, look),
+        Tile::Reminders => reminders(contents, look),
+        Tile::Apps => apps(contents, look),
+        Tile::Notifications => {
+            let newest = contents.pages.notices.first();
+            let text = newest.map_or("Nothing new", |notice| notice.title.as_str());
+            let count = contents.pages.notices.len();
+            let title = row![
+                glyph(symbol::BELL, look).color(accent),
+                small("Notifications", look).color(muted),
+                Space::new().width(Fill),
+                small(count.to_string(), look).color(muted),
+            ]
+            .spacing(8.0 * scale(look))
+            .align_y(Center);
+            stacked(title, small(text, look), look)
+        }
+        Tile::Clipboard | Tile::Shelf => Space::new().into(),
+    }
+}
+
+fn stacked<'a>(
+    title: impl Into<Element<'a, PageEvent>>,
+    content: impl Into<Element<'a, PageEvent>>,
+    look: &Look,
+) -> Element<'a, PageEvent> {
+    column![title.into(), Space::new().height(Fill), content.into()]
+        .spacing(4.0 * scale(look))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn battery<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let Some(battery) = contents.facts.battery else {
+        return small("No battery", look).color(muted(look)).into();
+    };
+    let accent = look.color(look.palette().accent);
+    let content = column![
+        bold(format!("{}%", battery.percent), 1.8, look),
+        filled_bar(f32::from(battery.percent) / 100.0, look),
+    ]
+    .spacing(8.0 * scale(look));
+    stacked(
+        glyph(battery_symbol(battery), look).color(accent),
+        content,
+        look,
+    )
+}
+
+fn timer<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let timer = contents.facts.timer;
+    let accent = look.color(look.palette().accent);
+    let toggle = PageEvent::Panel(panels::Event::Timer(TimerEvent::Toggle));
+    let icon = if timer.is_running() {
+        symbol::PAUSE
+    } else {
+        symbol::PLAY
+    };
+    let title = row![
+        glyph(symbol::TIMER, look).color(accent),
+        Space::new().width(Fill),
+        quiet(icon, toggle, look),
+    ]
+    .align_y(Center);
+    let left = countdown(timer.left(contents.facts.now));
+    stacked(title, bold(left, 1.9, look), look)
+}
+
+fn music<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let scale = scale(look);
+    let Some(track) = contents.facts.track else {
+        return super::note("Nothing is playing", look);
+    };
+    let toggle = if track.is_playing {
+        Player::Pause
+    } else {
+        Player::Play
+    };
+    let controls = row![
+        press(Player::Back, 13.0, MediaCommand::Previous, look),
+        press(toggle, 16.0, MediaCommand::Toggle, look),
+        press(Player::Forward, 13.0, MediaCommand::Next, look),
+    ];
+    let names = column![
+        bold(track.title.as_str(), 1.05, look),
+        small(track.artist.as_str(), look).color(muted(look)),
+        Element::from(controls).map(PageEvent::Panel),
+    ]
+    .spacing(2.0 * scale);
+    row![
+        cover(contents.facts, 68.0 * scale, look),
+        container(names).width(Fill).clip(true)
+    ]
+    .spacing(12.0 * scale)
+    .align_y(Center)
+    .into()
+}
+
+fn reminders<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let scale = scale(look);
+    let accent = look.color(look.palette().accent);
+    let today = contents.facts.time.date();
+    let waiting = contents.pages.reminders.waiting().take(3).map(|reminder| {
+        let form = if reminder.at.date() == today {
+            "%H:%M"
+        } else {
+            "%a %-d"
+        };
+        let text = container(small(reminder.text.as_str(), look));
+        row![
+            glyph(symbol::BELL, look)
+                .size(look.resolved.theme.text.detail)
+                .color(accent),
+            bold(reminder.at.strftime(form).to_string(), 1.0, look),
+            text.width(Fill).clip(true),
+        ]
+        .spacing(8.0 * scale)
+        .align_y(Center)
+        .into()
+    });
+    let list: Vec<Element<'a, PageEvent>> = waiting.collect();
+    if list.is_empty() {
+        return super::note("No reminders", look);
+    }
+    column(list).spacing(7.0 * scale).into()
+}
+
+fn apps<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let scale = scale(look);
+    let side = 36.0 * scale;
+    let icons = contents.pages.apps.iter().enumerate().map(|(index, app)| {
+        let icon: Element<'a, PageEvent> = match contents.icons.get(app) {
+            Some(icon) => image(icon.clone())
+                .width(side)
+                .height(side)
+                .opacity(look.strength)
+                .into(),
+            None => container(Space::new())
+                .width(side)
+                .height(side)
+                .style(move |_| look.icon_placeholder())
+                .into(),
+        };
+        button(icon)
+            .padding(5.0 * scale)
+            .style(move |_, status| look.row(false, status))
+            .on_press(PageEvent::Overview(Event::Launch(index)))
+            .into()
+    });
+    container(row(icons).spacing(2.0 * scale)).center(Fill).into()
+}
+
+/// All tiles, with a mark on those that were chosen.
+fn choice<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
+    let scale = scale(look);
+    let overview = &pages.overview;
+    let mode = |name, is_most_used: bool| {
+        let is_chosen = overview.is_most_used == is_most_used;
+        let event = Event::MostUsed(is_most_used);
+        pill(small(name, look), is_chosen, event, look)
+    };
+    let title = row![
+        bold("Show on this page", 1.15, look),
+        Space::new().width(Fill),
+        mode("My choice", false),
+        mode("Most used", true),
+        pill(small("Done", look), false, Event::Arrange, look),
+    ]
+    .spacing(6.0 * scale)
+    .align_y(Center);
+    if overview.is_most_used {
+        let note = "The pages that you open most often come first.";
+        return column![title, super::note(note, look)].into();
+    }
+    let tiles = Tile::ALL
+        .into_iter()
+        .filter(|tile| tile.tab().is_none_or(|tab: Tab| pages.tabs.contains(&tab)))
+        .map(|tile| {
+            let is_shown = overview.tiles.contains(&tile);
+            let mark = if is_shown { symbol::DONE } else { symbol::MORE };
+            let color = if is_shown {
+                look.palette().accent
+            } else {
+                look.palette().muted
+            };
+            let content = row![
+                glyph(mark, look)
+                    .size(look.resolved.theme.text.detail)
+                    .color(look.color(color)),
+                small(tile.name(), look),
+            ]
+            .spacing(8.0 * scale)
+            .align_y(Center);
+            pill(content, is_shown, Event::Toggle(tile), look)
+        });
+    let tiles = row(tiles).spacing(8.0 * scale).wrap();
+    column![title, scroll(tiles.vertical_spacing(8.0 * scale))]
+        .spacing(14.0 * scale)
+        .into()
+}

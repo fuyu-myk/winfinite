@@ -1,11 +1,15 @@
+mod board;
 mod island_window;
 mod live;
+mod pages;
 mod settings_window;
 mod widget_windows;
 mod windows;
 
+use self::board::{Board, News};
 use self::island_window::{Drag, IslandWindow};
 use self::live::Live;
+use self::pages::week_start;
 use self::settings_window::needs_live;
 use self::widget_windows::Widgets;
 use self::windows::{open_main_window, with_handle};
@@ -38,7 +42,8 @@ use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::icons::Icon;
 use winfinite_platform::media::Track;
 use winfinite_platform::preferences::{self, Preferences};
-use winfinite_platform::shell::{self, ShellError};
+use winfinite_platform::shell::{self, Action, ShellError};
+use winfinite_platform::spectrum::Bands;
 use winfinite_platform::window::{Handle, activate, apply_surface, place_under_cursor};
 use winfinite_theme::{Library, resolve};
 
@@ -68,6 +73,9 @@ pub enum Message {
     Dragged(window::Id, Drag),
     Escape(window::Id),
     Track(Option<Track>),
+    /// The tones that play now.
+    Bands(Bands),
+    News(News),
     Accent(Option<winfinite_theme::Color>),
     Opened(String),
     NotOpened(NotOpened),
@@ -147,8 +155,11 @@ impl App {
         // The launcher still works without the threads that the island and the widgets need.
         let live = needs_live(&settings).then(|| Live::start(&look, &mailbox).ok());
         let live = live.flatten();
-        let island = live.as_ref().filter(|_| settings.island);
-        let island = island.map(IslandWindow::new);
+        let start = |live| {
+            let board = Board::start(&folder, &settings, week_start(&preferences), &mailbox);
+            IslandWindow::new(live, board)
+        };
+        let island = live.as_ref().filter(|_| settings.island).map(start);
         let (window, opened) = open_main_window(island.as_ref(), window_size, &mailbox);
         let page = Page::new(&settings, &library, page::Draft::new(&id, chosen));
         let mut app = App {
@@ -189,12 +200,11 @@ impl App {
             mailbox,
         };
         app.list_apps();
-        let problems = [
-            settings_error,
-            usage_error,
-            theme_error.map(|e| e.to_string()),
-            app.start_desktop(app.settings.hotkey).err(),
-        ];
+        let mut problems = app.take_problems();
+        let desktop_error = app.start_desktop(app.settings.hotkey).err();
+        let theme_error = theme_error.map(|e| e.to_string());
+        let errors = [settings_error, usage_error, theme_error, desktop_error];
+        problems.extend(errors.into_iter().flatten());
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
         let widgets = app.update_widgets();
@@ -204,11 +214,10 @@ impl App {
     /// Problems open the settings, where they can be fixed.
     fn first_window(
         &mut self,
-        problems: [Option<String>; 4],
+        problems: Vec<String>,
         is_first_run: bool,
         in_background: bool,
     ) -> Task<Message> {
-        let problems: Vec<String> = problems.into_iter().flatten().collect();
         if !problems.is_empty() {
             let task = self.open_settings();
             self.page.complain(problems.join("\n"));
@@ -249,6 +258,7 @@ impl App {
             }
             Message::Apps(Some(apps)) => {
                 self.apps = apps;
+                self.list_favourites();
                 self.refresh()
             }
             Message::Apps(None) => {
@@ -285,6 +295,13 @@ impl App {
             Message::Escape(id) if id == self.window => self.leave(),
             Message::Escape(_) => Task::none(),
             Message::Track(track) => self.on_track(track),
+            Message::Bands(bands) => {
+                if let Some(live) = &mut self.live {
+                    live.hear(bands);
+                }
+                Task::none()
+            }
+            Message::News(news) => self.on_news(news),
             Message::Accent(accent) => self.on_accent(accent),
             Message::ServiceConfigured(choice, result) => {
                 match result {
@@ -620,6 +637,11 @@ impl App {
         let Some(action) = item.action(command) else {
             return Task::none();
         };
+        self.perform(item, action);
+        self.hide()
+    }
+
+    fn perform(&self, item: Item, action: Action) {
         let mailbox = self.mailbox.clone();
         thread::spawn(move || match shell::perform(&action) {
             Ok(()) => mailbox.send(Message::Opened(item.key())),
@@ -630,13 +652,13 @@ impl App {
                 error: error.to_string(),
             })),
         });
-        self.hide()
     }
 
     fn remember(&mut self, key: &str) {
         if self.settings.remember_opened {
             self.usage.record(key, unix_now());
             self.save_usage();
+            self.list_favourites();
         }
     }
 
