@@ -230,6 +230,12 @@ mod tests {
         assert_eq!(strength(&state, grown), 1.0);
         assert_eq!(state.next(grown, false), Next::Never);
         assert_eq!(state.next(grown, true), Next::Now);
+        // The mouse rests, and everything is drawn where it is.
+        state.point_at(Some(SPOT), grown);
+        assert_eq!(state.next(grown, true), Next::Never);
+        state.point_at(Some(Point::new(101.0, 20.0)), grown);
+        assert_eq!(state.next(grown, true), Next::Now);
+        state.point_at(Some(SPOT), grown);
         state.point_at(None, grown);
         let middle = state.touch(after(grown, 60)).unwrap();
         assert!(middle.strength < 1.0 && middle.point == SPOT);
