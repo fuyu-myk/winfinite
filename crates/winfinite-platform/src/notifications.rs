@@ -2,7 +2,7 @@
 
 use crate::media::clean_to;
 use std::cmp::Reverse;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Programs can send as many as they like.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -13,6 +13,8 @@ const MOST_LINES: usize = 5;
 const LONGEST_TITLE: usize = 200;
 #[cfg_attr(not(windows), allow(dead_code))]
 const LONGEST_TEXT: usize = 500;
+#[cfg_attr(not(windows), allow(dead_code))]
+const SECOND_CHANCES: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -27,7 +29,7 @@ pub struct Notice {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Access {
-    /// This Windows doesn't let us.
+    /// This Windows doesn't let us, or its notification service doesn't answer. That can change.
     #[default]
     Missing,
     /// Windows hasn't asked the person yet.
@@ -43,6 +45,15 @@ fn arrange(mut notices: Vec<Notice>, own: Option<&str>) -> Vec<Notice> {
     notices.sort_by_key(|notice| Reverse((notice.arrived, notice.id)));
     notices.truncate(MOST);
     notices
+}
+
+/// Whether a notification needn't be read again. A program that is just starting or updating can
+/// leave gaps at first, and some notifications really have no text.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_settled(notice: &Notice, now: SystemTime) -> bool {
+    let has_gaps = notice.title.is_empty() || notice.app_id.is_empty();
+    let age = now.duration_since(notice.arrived).unwrap_or_default();
+    !has_gaps || age > SECOND_CHANCES
 }
 
 /// The first line is the title. The others become one.
@@ -63,11 +74,12 @@ pub use system::Notifications;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{Access, MOST_LINES, Notice, arrange, title_and_text};
+    use super::{Access, MOST_LINES, Notice, arrange, is_settled, title_and_text};
     use crate::com::Com;
     use crate::media::{clean_to, wait};
     use std::collections::HashMap;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, SystemTime};
     use std::{io, mem, thread};
     use windows::UI::Notifications::Management::{
@@ -86,11 +98,14 @@ mod system {
     /// Windows removes notifications a moment after it was asked to.
     const SETTLE: Duration = Duration::from_millis(200);
     const LONGEST_NAME: usize = 200;
+    /// How many looks can fail before that is reported. The service may be starting again.
+    const PATIENCE: u32 = 4;
 
     enum Signal {
         Look,
         Remove(u32),
-        Clear,
+        /// All that arrived until then.
+        Clear(SystemTime),
         End,
     }
 
@@ -98,7 +113,13 @@ mod system {
     /// with 50 of them each time takes about 50 ms of processor time, so it should only live while
     /// someone wants them. Windows doesn't report changes to ordinary programs, and on Windows 11
     /// 25H2 its own notification service crashes if one with a package asks for that.
-    pub struct Notifications(Sender<Signal>);
+    pub struct Notifications {
+        sender: Sender<Signal>,
+        /// When the newest one arrived that was reported.
+        newest: Newest,
+    }
+
+    type Newest = Arc<Mutex<Option<SystemTime>>>;
 
     impl Notifications {
         /// Reports the newest first, now and after each change.
@@ -106,69 +127,83 @@ mod system {
             report: impl Fn(Access, Vec<Notice>) + Send + 'static,
         ) -> io::Result<Notifications> {
             let (sender, signals) = channel();
+            let newest = Newest::default();
+            let reported = Arc::clone(&newest);
             thread::Builder::new()
                 .name("notifications".to_owned())
                 .spawn(move || {
-                    // Without this part of Windows there is nothing to read.
-                    if follow(&signals, &report).is_err() {
-                        report(Access::Missing, Vec::new());
-                    }
+                    follow(&signals, &|access, notices| {
+                        *reported.lock().unwrap_or_else(PoisonError::into_inner) =
+                            notices.first().map(|notice| notice.arrived);
+                        report(access, notices);
+                    });
                 })?;
-            Ok(Notifications(sender))
+            Ok(Notifications { sender, newest })
         }
 
         /// Lets Windows ask the person for access. It never asks for ordinary programs, so then its
         /// settings open, where the person can allow it.
         pub fn ask(&self) {
-            let sender = self.0.clone();
+            let sender = self.sender.clone();
             // An answer can take as long as the person likes.
             thread::Builder::new()
                 .name("notification access".to_owned())
                 .spawn(move || {
-                    ask().ok();
+                    ask();
                     sender.send(Signal::Look).ok();
                 })
                 .ok();
         }
 
         pub fn remove(&self, id: u32) {
-            self.0.send(Signal::Remove(id)).ok();
+            self.sender.send(Signal::Remove(id)).ok();
         }
 
         /// Removes all except those that arrived after the last report, which nobody has seen.
         pub fn clear(&self) {
-            self.0.send(Signal::Clear).ok();
+            let newest = *self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(newest) = newest {
+                self.sender.send(Signal::Clear(newest)).ok();
+            }
         }
     }
 
     impl Drop for Notifications {
         fn drop(&mut self) {
-            self.0.send(Signal::End).ok();
+            self.sender.send(Signal::End).ok();
         }
     }
 
-    fn ask() -> Result<()> {
-        let _com = Com::start_for_events()?;
-        if Listener::Current()?.RequestAccessAsync()?.join()? != Status::Allowed {
+    fn ask() {
+        if !request().is_ok_and(|answer| answer == Status::Allowed) {
             let page = w!("ms-settings:privacy-notifications");
             // SAFETY: the texts are constants.
             unsafe { ShellExecuteW(None, None, page, None, None, SW_SHOWNORMAL) };
         }
-        Ok(())
     }
 
-    fn follow(signals: &Receiver<Signal>, report: &dyn Fn(Access, Vec<Notice>)) -> Result<()> {
+    fn request() -> Result<Status> {
         let _com = Com::start_for_events()?;
+        Listener::Current()?.RequestAccessAsync()?.join()
+    }
+
+    fn follow(signals: &Receiver<Signal>, report: &dyn Fn(Access, Vec<Notice>)) {
+        let Ok(_com) = Com::start_for_events() else {
+            return report(Access::Missing, Vec::new());
+        };
         let own = own_id();
-        let listener = Listener::Current()?;
         let mut read = HashMap::new();
         let mut known = None;
+        let mut failures = 0;
         let mut pause = PAUSE;
         loop {
-            let now = match look(&listener, &mut read) {
+            let look = look(&mut read);
+            failures = if look.is_ok() { 0 } else { failures + 1 };
+            let now = match look {
                 Ok((access, notices)) => Some((access, arrange(notices, own.as_deref()))),
-                Err(_) if known.is_none() => Some((Access::Missing, Vec::new())),
-                // Windows' notification service may be starting again.
+                Err(_) if known.is_none() || failures > PATIENCE => {
+                    Some((Access::Missing, Vec::new()))
+                }
                 Err(_) => None,
             };
             if now.is_some() && now != known {
@@ -181,23 +216,21 @@ mod system {
                 Err(RecvTimeoutError::Timeout) | Ok(Signal::Look) => PAUSE,
                 Ok(Signal::Remove(id)) => {
                     // It may be gone already.
-                    listener.RemoveNotification(id).ok();
+                    remove(id).ok();
                     SETTLE
                 }
-                Ok(Signal::Clear) => {
-                    let newest = known.as_ref().and_then(|(_, notices)| notices.first());
-                    if let Some(newest) = newest {
-                        clear(&listener, newest.arrived).ok();
-                    }
+                Ok(Signal::Clear(newest)) => {
+                    clear(newest).ok();
                     SETTLE
                 }
-                Ok(Signal::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(Signal::End) | Err(RecvTimeoutError::Disconnected) => return,
             };
         }
     }
 
     /// Reading the texts takes far longer than the list, so `read` keeps them for the next look.
-    fn look(listener: &Listener, read: &mut HashMap<u32, Notice>) -> Result<(Access, Vec<Notice>)> {
+    fn look(read: &mut HashMap<u32, Notice>) -> Result<(Access, Vec<Notice>)> {
+        let listener = Listener::Current()?;
         let access = match listener.GetAccessStatus()? {
             Status::Allowed => Access::Allowed,
             Status::Denied => Access::Denied,
@@ -207,12 +240,13 @@ mod system {
             read.clear();
             return Ok((access, Vec::new()));
         }
+        let now = SystemTime::now();
         let mut before = mem::take(read);
         for held in wait(listener.GetNotificationsAsync(NotificationKinds::Toast))? {
             let id = held.Id()?;
             let arrived = arrived(&held);
             let notice = match before.remove(&id) {
-                Some(notice) if notice.arrived == arrived => notice,
+                Some(notice) if notice.arrived == arrived && is_settled(&notice, now) => notice,
                 _ => read_one(&held, id, arrived),
             };
             read.insert(id, notice);
@@ -220,10 +254,18 @@ mod system {
         Ok((access, read.values().cloned().collect()))
     }
 
-    fn clear(listener: &Listener, newest: SystemTime) -> Result<()> {
+    fn remove(id: u32) -> Result<()> {
+        Listener::Current()?.RemoveNotification(id)
+    }
+
+    fn clear(newest: SystemTime) -> Result<()> {
+        let listener = Listener::Current()?;
         for held in wait(listener.GetNotificationsAsync(NotificationKinds::Toast))? {
             if arrived(&held) <= newest {
-                listener.RemoveNotification(held.Id()?)?;
+                // One that is gone already is no reason to keep the others.
+                held.Id()
+                    .and_then(|id| listener.RemoveNotification(id))
+                    .ok();
             }
         }
         Ok(())
@@ -261,9 +303,9 @@ mod system {
             .GetBinding(&KnownNotificationBindings::ToastGeneric()?)
             .or_else(|_| visual.Bindings()?.GetAt(0))?;
         let lines = binding.GetTextElements()?.into_iter().take(MOST_LINES);
-        Ok(lines
-            .filter_map(|line| Some(line.Text().ok()?.to_string_lossy()))
-            .collect())
+        lines
+            .map(|line| Ok(line.Text()?.to_string_lossy()))
+            .collect()
     }
 
     /// Only programs with a package have one.
@@ -306,7 +348,6 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn notice(id: u32, app_id: &str, seconds: u64) -> Notice {
         Notice {
@@ -352,6 +393,20 @@ mod tests {
         );
         assert_eq!(texts(&["\u{202e}", "Anna"]), pair("Anna", ""));
         assert_eq!(texts(&[]), pair("", ""));
+    }
+
+    #[test]
+    fn gaps_are_read_again_for_a_while() {
+        let full = notice(1, "mail", 100);
+        let gap = Notice {
+            title: String::new(),
+            ..full.clone()
+        };
+        assert!(is_settled(&full, full.arrived));
+        assert!(!is_settled(&notice(1, "", 100), full.arrived));
+        assert!(!is_settled(&gap, full.arrived + SECOND_CHANCES));
+        assert!(is_settled(&gap, full.arrived + SECOND_CHANCES * 2));
+        assert!(!is_settled(&gap, SystemTime::UNIX_EPOCH));
     }
 
     #[test]

@@ -154,6 +154,17 @@ Check 'one with a tag arrives' (Wait-Until 6 { (Get-From 'Test.Delta').Text -eq 
 Send-Toast 'Test.Delta' 'Copying', '20 files' -Tag 'copy'
 Check 'and can be replaced' (Wait-Until 6 { (Get-From 'Test.Delta').Text -eq '20 files' }) (Get-Content $Seen)
 Check 'so there is still one' ((Get-From 'Test.Delta').Count -eq 1) (Get-Content $Seen)
+# TEMPORARY
+$make = "`$dict = New-Object 'System.Collections.Generic.Dictionary[String,String]'; `$dict.Add('status', 'STATUS'); `$data = [Windows.UI.Notifications.NotificationData]::new(`$dict); `$to = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Test.Gamma'); "
+Use-Toasts ($make.Replace('STATUS', 'first') + "`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; `$xml.LoadXml('<toast><visual><binding template=`"ToastGeneric`"><text>Bound</text><text>{status}</text></binding></visual></toast>'); `$toast = New-Object Windows.UI.Notifications.ToastNotification `$xml; `$toast.Tag = 'bound'; `$toast.Data = `$data; `$to.Show(`$toast); Start-Sleep 1")
+Start-Sleep 3
+Write-Host "watcher: $(Get-Seen | Where-Object Title -eq 'Bound')"
+Use-Toasts ($make.Replace('STATUS', 'second') + "`$to.Update(`$data, 'bound'); Start-Sleep 1")
+Start-Sleep 3
+Write-Host "watcher: $(Get-Seen | Where-Object Title -eq 'Bound')"
+Start-Reader "$Folder\fresh.txt" remove 0 | Out-Null
+Start-Sleep 3
+Write-Host "fresh: $((Get-Content "$Folder\fresh.txt") -match 'Bound')"
 
 Write-Host '--- removing'
 Start-Reader "$Folder\other.txt" remove $first.Id | Out-Null
