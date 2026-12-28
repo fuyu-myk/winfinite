@@ -264,8 +264,9 @@ impl App {
             window::Event::FileHovered(_) => self.change_rules(|rules| rules.hold(true, now)),
             window::Event::FilesHoveredLeft => self.change_rules(|rules| rules.hold(false, now)),
             window::Event::FileDropped(path) => {
-                if let Some(island) = &mut self.island {
-                    island.board.pages.tray.shelf.add([path.clone()]);
+                if let Some(island) = &mut self.island
+                    && island.board.pages.tray.shelf.add([path.clone()])
+                {
                     island.board.shelf_changed();
                 }
                 self.change_rules(|rules| rules.take(now));

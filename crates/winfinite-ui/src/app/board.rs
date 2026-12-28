@@ -43,12 +43,16 @@ pub enum News {
     Level(Option<Level>),
     Notices(Access, Vec<Notice>),
     Copied(Copied),
+    /// What was pinned earlier, and why something of it is missing.
+    Pins(History, Option<String>),
     /// Pins couldn't be saved.
     Unsaved(String),
     /// Someone drags files in any program, or stopped.
     Dragging(bool),
     /// What happened to files that were dragged from the shelf.
     Dragged(Vec<PathBuf>, Option<Effect>),
+    /// After all files that were dropped together.
+    ShelfChanged,
     Looked(Vec<shelf::Item>),
     Thumbnail(PathBuf, Option<Icon>),
     /// After the last thumbnail.
@@ -69,6 +73,7 @@ pub(super) struct Board {
     saver: Option<Saver>,
     drags: Option<DragWatch>,
     look: Look,
+    has_news_about_shelf: bool,
     song: Song,
     /// The day of the last reminder that was due, until someone looks at it.
     pub(super) missed: Option<Date>,
@@ -128,6 +133,7 @@ impl Board {
             saver: None,
             drags: None,
             look: Look::Idle,
+            has_news_about_shelf: false,
             song: Song::default(),
             missed: None,
             has_complained: false,
@@ -196,31 +202,50 @@ impl Board {
     }
 
     /// Without the history, everything that isn't pinned is forgotten.
-    fn follow_clipboard(&mut self, is_on: bool) {
-        if is_on == self.pages.clips.is_on {
+    fn follow_clipboard(&mut self, is_wanted: bool) {
+        let clips = &mut self.pages.clips;
+        if is_wanted == (clips.is_on || clips.is_starting) {
             return;
         }
-        let mut history = History::default();
+        clips.is_on = false;
+        clips.is_starting = false;
+        clips.is_paused = false;
+        clips.set_history(History::default());
         self.clipboard = None;
         self.finish_saving();
-        if is_on {
-            let mailbox = self.mailbox.clone();
-            let report = move |copied| mailbox.send(Message::News(News::Copied(copied)));
-            match ClipboardWatch::start(report) {
-                Ok(watch) => self.clipboard = Some(watch),
-                Err(e) => {
-                    self.problems
-                        .push(format!("WinFinite can't see what you copy: {e}"));
-                    return;
-                }
+        if is_wanted {
+            let (path, mailbox) = (self.folder.join(PINS), self.mailbox.clone());
+            // Large pictures take seconds.
+            let started = thread::Builder::new().spawn(move || {
+                let (pins, problem) = History::load(&path);
+                mailbox.send(Message::News(News::Pins(pins, problem)));
+            });
+            match started {
+                Ok(_) => self.pages.clips.is_starting = true,
+                Err(e) => self.cannot_follow(&e),
             }
-            let (saved, error) = History::load(&self.folder.join(PINS));
-            history = saved;
-            self.problems.extend(error);
         }
-        self.pages.clips.is_on = is_on;
-        self.pages.clips.is_paused = false;
-        self.pages.clips.set_history(history);
+    }
+
+    fn start_clipboard(&mut self, pins: History, problem: Option<String>) {
+        // It may have been switched off in the meantime.
+        if !std::mem::take(&mut self.pages.clips.is_starting) {
+            return;
+        }
+        let mailbox = self.mailbox.clone();
+        let report = move |copied| mailbox.send(Message::News(News::Copied(copied)));
+        match ClipboardWatch::start(report) {
+            Ok(watch) => self.clipboard = Some(watch),
+            Err(e) => return self.cannot_follow(&e),
+        }
+        self.problems.extend(problem);
+        self.pages.clips.is_on = true;
+        self.pages.clips.set_history(pins);
+    }
+
+    fn cannot_follow(&mut self, error: &io::Error) {
+        let problem = format!("WinFinite can't see what you copy: {error}");
+        self.problems.push(problem);
     }
 
     pub(super) fn on_news(&mut self, news: News, live: &mut Live) {
@@ -233,12 +258,14 @@ impl Board {
                     self.pages.clips.add(copied, Timestamp::now());
                 }
             }
+            News::Pins(pins, problem) => self.start_clipboard(pins, problem),
             News::Unsaved(problem) => self.note(Err(io::Error::other(problem))),
             News::Dragging(is_dragged) => live.rules.drag(is_dragged, Instant::now()),
             News::Dragged(files, effect) => {
                 self.pages.tray.shelf.after_drag(&files, effect);
                 self.shelf_changed();
             }
+            News::ShelfChanged => self.save_shelf(),
             News::Looked(items) => {
                 self.pages.tray.shelf.update(items);
             }
@@ -290,11 +317,17 @@ impl Board {
         self.saver = None;
     }
 
-    /// Call this after each change to the shelf.
+    /// Call this after each change to the shelf. Many files can arrive one by one.
     pub(super) fn shelf_changed(&mut self) {
+        if !std::mem::replace(&mut self.has_news_about_shelf, true) {
+            self.mailbox.send(Message::News(News::ShelfChanged));
+        }
+    }
+
+    fn save_shelf(&mut self) {
+        self.has_news_about_shelf = false;
         let result = store::save(&self.folder.join(SHELF), &self.pages.tray.shelf);
         self.note(result);
-        // Many files can arrive one by one.
         if self.look == Look::Idle {
             self.look_at_shelf();
         } else {
@@ -324,6 +357,10 @@ impl Board {
     }
 
     fn receive(&mut self, access: Access, notices: Vec<Notice>, live: &mut Live) {
+        // They may have been on their way when notifications were switched off.
+        if self.notifications.is_none() {
+            return;
+        }
         let ids = notices.iter().map(|notice| notice.id).collect();
         let seen = self.seen.replace(ids);
         // The first list only says what was missed before.

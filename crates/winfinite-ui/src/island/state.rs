@@ -278,14 +278,17 @@ impl Island {
 
     /// Shows what was missed while nobody could see it.
     pub fn alert_again(&mut self, now: Instant) {
-        let missed = if !self.reminders.is_empty() {
-            Activity::Reminder
-        } else if self.timer.is_done() {
-            Activity::Timer
-        } else {
-            return;
+        let is_missed = |activity: &Activity| match activity {
+            Activity::Reminder => !self.reminders.is_empty(),
+            Activity::Timer => self.timer.is_done() && !self.hidden.contains(activity),
+            Activity::Music | Activity::Notice => false,
         };
-        self.alert = Some((missed, now));
+        let missed = [Activity::Reminder, Activity::Timer]
+            .into_iter()
+            .find(is_missed);
+        if let Some(missed) = missed {
+            self.alert = Some((missed, now));
+        }
     }
 
     /// Something new arrived in another program.
@@ -673,6 +676,22 @@ mod tests {
         island.close();
         assert_eq!(island.reminder(), None);
         island.alert_again(after(now, 95));
+        assert!(!island.is_visible());
+    }
+
+    #[test]
+    fn a_finished_timer_that_was_hidden_stays_away() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        island.set_front(Front::App);
+        island.set_timer(Timer::default().set_minutes(1).toggle(now));
+        island.advance(after(now, 61));
+        island.advance(after(now, 90));
+        assert!(!island.is_visible());
+        island.alert_again(after(now, 91));
+        assert!(island.is_visible());
+        island.hide(Activity::Timer);
+        island.alert_again(after(now, 92));
         assert!(!island.is_visible());
     }
 
