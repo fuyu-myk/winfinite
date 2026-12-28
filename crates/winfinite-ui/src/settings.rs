@@ -1,5 +1,5 @@
 use crate::island::Tab;
-use crate::{store, widget};
+use crate::{dock, store, widget};
 use serde::{Deserialize, Serialize};
 use winfinite_core::DISPLAY_NAME;
 use winfinite_platform::hotkey::Hotkey;
@@ -28,6 +28,8 @@ pub struct Settings {
     pub pages: Pages,
     #[serde(deserialize_with = "widget::read_choices")]
     pub widgets: widget::Choices,
+    #[serde(deserialize_with = "dock::options::read")]
+    pub dock: dock::options::Options,
 }
 
 /// What the open island offers.
@@ -40,6 +42,8 @@ pub struct Pages {
     pub opens_on_hover: bool,
     /// Remembers what is copied until the program ends, and pinned entries for longer.
     pub keeps_clipboard: bool,
+    /// Reads the notifications that Windows holds.
+    pub shows_notifications: bool,
     /// Asks lrclib.net for the lyrics of what plays.
     pub finds_lyrics: bool,
     /// A folder with `.lrc` files.
@@ -52,6 +56,7 @@ pub enum PageChoice {
     Show(Tab, bool),
     OpenOnHover(bool),
     KeepClipboard(bool),
+    ShowNotifications(bool),
     FindLyrics(bool),
     LyricsFolder(String),
 }
@@ -72,6 +77,7 @@ impl Pages {
             }
             PageChoice::OpenOnHover(wanted) => self.opens_on_hover = wanted,
             PageChoice::KeepClipboard(wanted) => self.keeps_clipboard = wanted,
+            PageChoice::ShowNotifications(wanted) => self.shows_notifications = wanted,
             PageChoice::FindLyrics(wanted) => self.finds_lyrics = wanted,
             PageChoice::LyricsFolder(folder) => self.lyrics_folder = folder,
         }
@@ -169,6 +175,7 @@ impl Default for Settings {
             service: ServiceChoice::default(),
             pages: Pages::default(),
             widgets: widget::Choices::new(),
+            dock: dock::options::Options::default(),
         }
     }
 }
@@ -207,6 +214,7 @@ mod tests {
                 hidden: vec![Tab::Timer],
                 opens_on_hover: true,
                 keeps_clipboard: true,
+                shows_notifications: true,
                 finds_lyrics: true,
                 lyrics_folder: "D:\\Lyrics".to_owned(),
             },
@@ -250,6 +258,18 @@ mod tests {
             settings.widgets.into_keys().collect::<Vec<_>>(),
             [Kind::Clock]
         );
+    }
+
+    #[test]
+    fn a_damaged_dock_costs_no_other_setting() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        for text in ["dock = 3", "[dock]\nicon = \"big\"\npins = 4\nedge = [1]"] {
+            std::fs::write(&path, format!("theme = \"slate\"\n{text}")).unwrap();
+            let (settings, error) = store::load::<Settings>(&path);
+            assert_eq!((settings.theme.as_str(), error), ("slate", None));
+            assert_eq!(settings.dock.icon, 30);
+        }
     }
 
     #[test]

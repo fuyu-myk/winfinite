@@ -25,9 +25,9 @@ fn lyrics<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
             Event::Page(PageChoice::FindLyrics(wanted))
         }),
         small(
-            "For each piece that plays, videos in a browser included, this sends its title, artist, \
-             album and length to lrclib.net, a free service. Like any website, it also sees your \
-             internet address. Nothing is sent while this is off.",
+            "For each piece that plays, this sends its title, artist, album and length to \
+             lrclib.net, a free service. Like any website, it also sees your internet address. \
+             Nothing is sent while this is off, or about what plays in a browser.",
             look
         ),
         folder.spacing(GAP),
@@ -77,6 +77,17 @@ pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Ev
         small(
             "Only until you quit. Pinned entries are saved, encrypted for your account. What \
              password managers mark as private is never remembered.",
+            look
+        ),
+        heading("Notifications"),
+        switch(
+            "Show the notifications of other programs",
+            pages.shows_notifications,
+            |wanted| Event::Page(PageChoice::ShowNotifications(wanted))
+        ),
+        small(
+            "WinFinite then reads those that Windows holds. They are never saved or sent. Removing \
+             one here removes it in Windows too.",
             look
         ),
         lyrics(pages, look),

@@ -112,7 +112,11 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
 
 fn notifications<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
     let newest = contents.pages.notices.first();
-    let text = newest.map_or("Nothing new", |notice| notice.title.as_str());
+    let text = match newest {
+        _ if contents.pages.access.is_none() => "Switched off",
+        Some(notice) => notice.title.as_str(),
+        None => "Nothing new",
+    };
     let count = contents.pages.notices.len();
     let title = titled(symbol::BELL, "Notifications", look)
         .push(Space::new().width(Fill))

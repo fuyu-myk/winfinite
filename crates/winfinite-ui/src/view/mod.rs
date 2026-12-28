@@ -1,3 +1,5 @@
+pub mod dock;
+mod dock_settings;
 pub mod drawn;
 mod fit;
 pub mod island;

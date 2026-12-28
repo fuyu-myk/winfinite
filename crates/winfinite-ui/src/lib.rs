@@ -4,6 +4,7 @@ pub mod app;
 pub mod chips;
 pub mod cleanup;
 pub mod clipboard;
+pub mod dock;
 pub mod field;
 pub mod icon_store;
 pub mod island;

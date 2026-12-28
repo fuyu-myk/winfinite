@@ -99,7 +99,7 @@ fn full() -> Stage {
         }));
     }
     pages.reminders.ring(day.at(13, 57, 0, 0));
-    pages.access = Access::Allowed;
+    pages.access = Some(Access::Allowed);
     pages.notices = vec![
         notice(
             3,
@@ -178,11 +178,14 @@ fn clicks<const N: usize>(tab: Tab, places: [(f32, f32); N]) -> Vec<Page> {
     let mut stage = full();
     stage.island.open(Some(tab), stage.now);
     let events = stage.show(&format!("clicks {tab:?}"), stage.goal(), &places);
-    let page = |event| match event {
+    events.into_iter().map(page).collect()
+}
+
+fn page(event: Event) -> Page {
+    match event {
         Event::Page(event) => event,
         other => panic!("{other:?}"),
-    };
-    events.into_iter().map(page).collect()
+    }
 }
 
 #[test]
@@ -203,9 +206,26 @@ fn every_page_is_drawn_with_content() {
     stage.pages.calendar.zoom = Zoom::Years;
     stage.show("full Reminders years", stage.goal(), &[]);
     stage.island.open(Some(Tab::Notifications), stage.now);
-    for access in [Access::Missing, Access::Unasked, Access::Denied] {
+    for access in [
+        None,
+        Some(Access::Missing),
+        Some(Access::Unasked),
+        Some(Access::Denied),
+    ] {
         stage.pages.access = access;
-        stage.show(&format!("Notifications {access:?}"), stage.goal(), &[]);
+        let events = stage.show(
+            &format!("Notifications {access:?}"),
+            stage.goal(),
+            &[(0.0, 170.0)],
+        );
+        let expected = match access {
+            None => Some(NoticeEvent::SwitchOn),
+            Some(Access::Missing) => None,
+            Some(_) => Some(NoticeEvent::Ask),
+        };
+        let expected: Vec<_> = expected.into_iter().map(Page::Notices).collect();
+        let events: Vec<_> = events.into_iter().map(page).collect();
+        assert_eq!(events, expected, "{access:?}");
     }
 }
 

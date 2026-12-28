@@ -2,7 +2,7 @@
 
 use super::live::Live;
 use super::{Mailbox, Message};
-use crate::clipboard::History;
+use crate::clipboard::{History, Saver};
 use crate::island::Tab;
 use crate::island::pages::Pages;
 use crate::item::Item;
@@ -13,12 +13,13 @@ use crate::view::panels::cover_image;
 use crate::{shelf, store};
 use jiff::civil::{Date, Weekday};
 use jiff::{Timestamp, Zoned};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::{io, thread};
 use winfinite_core::usage::UsageHistory;
 use winfinite_platform::apps::App as InstalledApp;
+use winfinite_platform::browsers::is_browser;
 use winfinite_platform::clipboard::{ClipboardWatch, Copied};
 use winfinite_platform::drag::{DragWatch, Effect};
 use winfinite_platform::icons::Icon;
@@ -42,6 +43,8 @@ pub enum News {
     Level(Option<Level>),
     Notices(Access, Vec<Notice>),
     Copied(Copied),
+    /// Pins couldn't be saved.
+    Unsaved(String),
     /// Someone drags files in any program, or stopped.
     Dragging(bool),
     /// What happened to files that were dragged from the shelf.
@@ -63,6 +66,7 @@ pub(super) struct Board {
     /// The notifications that were there before.
     seen: Option<BTreeSet<u32>>,
     clipboard: Option<ClipboardWatch>,
+    saver: Option<Saver>,
     drags: Option<DragWatch>,
     look: Look,
     song: Song,
@@ -78,6 +82,8 @@ struct Song {
     finder: Option<Finder>,
     sources: Sources,
     asked: Option<Asked>,
+    /// It may be a video, so only files are looked at.
+    is_from_browser: bool,
     lyrics: Option<Lyrics>,
 }
 
@@ -119,6 +125,7 @@ impl Board {
             notifications: None,
             seen: None,
             clipboard: None,
+            saver: None,
             drags: None,
             look: Look::Idle,
             song: Song::default(),
@@ -140,12 +147,14 @@ impl Board {
             let start = || Volume::start(report).ok();
             self.volume = has(Tab::Music).then(start).flatten();
         }
-        if has(Tab::Notifications) != self.notifications.is_some() {
+        let has_notifications = has(Tab::Notifications) && settings.pages.shows_notifications;
+        if has_notifications != self.notifications.is_some() {
             let mailbox = self.mailbox.clone();
             let report =
                 move |access, notices| mailbox.send(Message::News(News::Notices(access, notices)));
             let start = || Notifications::start(report).ok();
-            self.notifications = has(Tab::Notifications).then(start).flatten();
+            self.notifications = has_notifications.then(start).flatten();
+            self.pages.access = has_notifications.then(Access::default);
             self.pages.notices = Vec::new();
             self.seen = None;
         }
@@ -180,7 +189,9 @@ impl Board {
 
     fn ask_for_lyrics(&self) {
         if let Some((finder, asked)) = self.song.finder.as_ref().zip(self.song.asked.as_ref()) {
-            finder.find(asked.clone(), self.song.sources.clone());
+            let mut sources = self.song.sources.clone();
+            sources.is_online &= !self.song.is_from_browser;
+            finder.find(asked.clone(), sources);
         }
     }
 
@@ -191,6 +202,7 @@ impl Board {
         }
         let mut history = History::default();
         self.clipboard = None;
+        self.finish_saving();
         if is_on {
             let mailbox = self.mailbox.clone();
             let report = move |copied| mailbox.send(Message::News(News::Copied(copied)));
@@ -221,6 +233,7 @@ impl Board {
                     self.pages.clips.add(copied, Timestamp::now());
                 }
             }
+            News::Unsaved(problem) => self.note(Err(io::Error::other(problem))),
             News::Dragging(is_dragged) => live.rules.drag(is_dragged, Instant::now()),
             News::Dragged(files, effect) => {
                 self.pages.tray.shelf.after_drag(&files, effect);
@@ -258,8 +271,23 @@ impl Board {
     }
 
     pub(super) fn save_pins(&mut self) {
-        let result = self.pages.clips.history().save(&self.folder.join(PINS));
-        self.note(result);
+        if self.saver.is_none() {
+            let mailbox = self.mailbox.clone();
+            let complain =
+                move |e: io::Error| mailbox.send(Message::News(News::Unsaved(e.to_string())));
+            match Saver::start(self.folder.join(PINS), complain) {
+                Ok(saver) => self.saver = Some(saver),
+                Err(e) => return self.note(Err(e)),
+            }
+        }
+        if let Some(saver) = &self.saver {
+            saver.save(self.pages.clips.history());
+        }
+    }
+
+    /// Waits until all pins are on the disk.
+    pub(super) fn finish_saving(&mut self) {
+        self.saver = None;
     }
 
     /// Call this after each change to the shelf.
@@ -304,8 +332,19 @@ impl Board {
             live.rules
                 .tell(format!("{}: {}", notice.app, notice.title), Instant::now());
         }
-        self.pages.access = access;
+        self.pages.access = Some(access);
         self.pages.notices = notices;
+    }
+
+    /// How many notifications each program has.
+    pub(super) fn counts(&self) -> BTreeMap<String, u32> {
+        let mut counts = BTreeMap::new();
+        for notice in &self.pages.notices {
+            if !notice.app_id.is_empty() {
+                *counts.entry(notice.app_id.clone()).or_default() += 1;
+            }
+        }
+        counts
     }
 
     pub(super) fn notifications(&self) -> Option<&Notifications> {
@@ -337,13 +376,15 @@ impl Board {
             album: track.album.clone(),
             length: track.length,
         });
-        if asked != self.song.asked {
+        let app = track.and_then(|track| track.app.as_ref());
+        let is_from_browser = app.is_none_or(|app| is_browser(app));
+        if asked != self.song.asked || is_from_browser != self.song.is_from_browser {
             self.song.asked = asked;
+            self.song.is_from_browser = is_from_browser;
             self.song.lyrics = None;
             self.ask_for_lyrics();
         }
         let music = &mut self.pages.music;
-        let app = track.and_then(|track| track.app.as_ref());
         music.app = app.map(|id| {
             Item::App(InstalledApp {
                 name: String::new(),

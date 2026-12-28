@@ -2,8 +2,10 @@
 
 mod history;
 mod pins;
+mod saver;
 
 pub use history::{Entry, History};
+pub use saver::Saver;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use winfinite_platform::clipboard::Copied;

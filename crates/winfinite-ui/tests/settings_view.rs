@@ -7,6 +7,7 @@ use winfinite_core::usage::UsageHistory;
 use winfinite_core::{BackendStatus, CancelToken, Capabilities, KnownFolder, SearchBackend};
 use winfinite_platform::tweaks::{Preview, TWEAKS, TweakState};
 use winfinite_theme::{Environment, Library, resolve};
+use winfinite_ui::dock::page::Event as DockEvent;
 use winfinite_ui::icon_store::IconStore;
 use winfinite_ui::item::Ranking;
 use winfinite_ui::launcher::{Context, Launcher};
@@ -61,10 +62,12 @@ fn page(settings: &Settings, library: &Library) -> Page {
 /// Set `WINFINITE_SNAPSHOTS` to a folder to get pictures of every tab.
 #[test]
 fn every_tab_draws_and_changes_need_a_second_click() {
-    let settings = Settings {
+    let mut settings = Settings {
         paused_apps: vec!["Discord".to_owned()],
         ..Settings::default()
     };
+    // Everything else about the dock only shows while it is on.
+    settings.dock.is_on = true;
     let library = Library::new("missing");
     let mut page = page(&settings, &library);
     let theme = library.load("midnight").unwrap();
@@ -77,9 +80,10 @@ fn every_tab_draws_and_changes_need_a_second_click() {
             launcher: &launcher,
             icons: &icons,
         };
+        let height = if tab == Tab::Dock { 1300.0 } else { 760.0 };
         let mut ui = Simulator::with_size(
             iced::Settings::default(),
-            Size::new(820.0, 760.0),
+            Size::new(820.0, height),
             view(&page, &settings, &sample, &look),
         );
         let picture = ui.snapshot(&look.widget_theme()).unwrap();
@@ -93,6 +97,10 @@ fn every_tab_draws_and_changes_need_a_second_click() {
             ui.simulate(iced_test::simulator::click());
             let seen: Vec<Event> = ui.into_messages().collect();
             assert!(matches!(seen[..], [Event::Widget(Kind::Calendar, true)]));
+        } else if tab == Tab::Dock {
+            ui.click("Back to the usual style").unwrap();
+            let seen: Vec<Event> = ui.into_messages().collect();
+            assert!(matches!(seen[..], [Event::Dock(DockEvent::Reset)]));
         } else if tab == Tab::Windows {
             assert!(ui.find("Make this change").is_err());
             ui.click("Show the change").unwrap();

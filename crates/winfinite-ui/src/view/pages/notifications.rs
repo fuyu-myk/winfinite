@@ -13,7 +13,8 @@ const TEXT: f32 = 410.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// Lets Windows ask for access.
+    SwitchOn,
+    /// Lets Windows ask for access, or opens its settings.
     Ask,
     Open(u32),
     Remove(u32),
@@ -23,25 +24,26 @@ pub enum Event {
 pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     let pages = contents.pages;
     let (text, action) = match pages.access {
-        Access::Allowed => return list(contents, look),
-        Access::Missing => (
-            "Run the installer again and tick \"Show notifications\" to see them here.",
-            None,
+        Some(Access::Allowed) => return list(contents, look),
+        None => (
+            "See here what other programs tell you. Nothing of it is saved or sent.",
+            Some(("Show notifications", Event::SwitchOn)),
         ),
-        Access::Unasked => (
+        Some(Access::Missing) => ("Windows can't give them to WinFinite right now.", None),
+        Some(Access::Unasked) => (
             "Windows asks you once whether they may be shown here.",
-            Some("Show notifications"),
+            Some(("Ask now", Event::Ask)),
         ),
-        Access::Denied => (
-            "Allow it in Windows' settings under Privacy & security, Notifications.",
-            None,
+        Some(Access::Denied) => (
+            "Windows keeps apps from reading them. You can change that in its settings.",
+            Some(("Open Windows' settings", Event::Ask)),
         ),
     };
     let mut content = column![small(text, look).color(muted(look))]
         .spacing(14.0 * scale(look))
         .align_x(Center);
-    if let Some(action) = action {
-        content = content.push(pill(small(action, look), Ground::Always, Event::Ask, look));
+    if let Some((action, event)) = action {
+        content = content.push(pill(small(action, look), Ground::Always, event, look));
     }
     container(content).center(Fill).into()
 }

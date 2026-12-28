@@ -3,7 +3,7 @@ use crate::launcher::Launcher;
 use crate::look::Look;
 use crate::page::{Event, Page, Tab, TweakRow};
 use crate::settings::{Backend, Settings};
-use crate::view::{island_settings, launcher};
+use crate::view::{dock_settings, island_settings, launcher};
 use crate::widget::{Kind, is_on};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
@@ -13,11 +13,11 @@ use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::tweaks::{TweakState, WINDOWS_SEARCH_GUIDANCE};
 use winfinite_theme::{COLOR_SLOTS, NUMBERS, Surface};
 
-const TEXT: f32 = 14.0;
-const SMALL: f32 = 12.5;
+pub(super) const TEXT: f32 = 14.0;
+pub(super) const SMALL: f32 = 12.5;
 pub(super) const GAP: f32 = 10.0;
 const MARGIN: f32 = 24.0;
-const LABEL_WIDTH: f32 = 170.0;
+pub(super) const LABEL_WIDTH: f32 = 170.0;
 
 /// A small launcher with example files that shows the theme being edited.
 pub struct Sample<'a> {
@@ -47,6 +47,7 @@ pub fn view<'a>(
         Tab::Look => look_tab(page, settings, look),
         Tab::Island => island_settings::view(settings, look),
         Tab::Desktop => desktop(settings, look),
+        Tab::Dock => dock_settings::view(page, &settings.dock, look),
         Tab::Files => files(page, settings, look),
         Tab::Windows => windows(page, look),
     };
@@ -94,7 +95,10 @@ pub(super) fn action<'a>(
         .into()
 }
 
-fn labelled<'a>(label: &'a str, control: impl Into<Element<'a, Event>>) -> Element<'a, Event> {
+pub(super) fn labelled<'a>(
+    label: &'a str,
+    control: impl Into<Element<'a, Event>>,
+) -> Element<'a, Event> {
     row![text(label).size(TEXT).width(LABEL_WIDTH), control.into()]
         .spacing(GAP)
         .align_y(Center)

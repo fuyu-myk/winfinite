@@ -25,6 +25,8 @@ pub struct Room {
     pub scale: f32,
 }
 
+#[cfg(windows)]
+pub(crate) use system::to_frame;
 pub use system::{cursor, frame, is_button_down, move_to, room_near, send_back, settle};
 
 #[cfg(windows)]
@@ -121,7 +123,7 @@ mod system {
         unsafe { SetWindowPos(window, after, x, y, 0, 0, flags | SWP_NOACTIVATE) }.ok();
     }
 
-    fn to_frame(rect: RECT) -> Frame {
+    pub fn to_frame(rect: RECT) -> Frame {
         Frame {
             x: rect.left,
             y: rect.top,

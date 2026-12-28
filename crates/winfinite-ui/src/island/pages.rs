@@ -24,7 +24,8 @@ pub struct Pages {
     pub start: Weekday,
     /// What is being typed for a new reminder.
     pub draft: String,
-    pub access: Access,
+    /// Nothing while notifications are switched off.
+    pub access: Option<Access>,
     pub notices: Vec<Notice>,
     pub clips: Clips,
     pub tray: Tray,
@@ -54,7 +55,7 @@ impl Pages {
             calendar: Calendar::new(today),
             start,
             draft: String::new(),
-            access: Access::default(),
+            access: None,
             notices: Vec::new(),
             clips: Clips::default(),
             tray: Tray::default(),

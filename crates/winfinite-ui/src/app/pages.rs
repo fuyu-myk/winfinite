@@ -1,7 +1,8 @@
 //! What happens on the island's pages.
 
 use super::board::News;
-use super::{App, ICON_SCALE, Message, unix_now};
+use super::windows::with_handle;
+use super::{App, ICON_SCALE, Mailbox, Message, unix_now};
 use crate::island::hover::Wish;
 use crate::island::{Face, Island, Tab};
 use crate::item::Command;
@@ -12,7 +13,6 @@ use crate::view::pages::{
 use crate::view::panels;
 use iced::mouse::ScrollDelta;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Task, window};
 use jiff::Zoned;
 use jiff::civil::Weekday;
@@ -22,7 +22,6 @@ use std::time::Instant;
 use winfinite_platform::drag::{Effect, drag_files};
 use winfinite_platform::preferences::Preferences;
 use winfinite_platform::shell::{self, Action};
-use winfinite_platform::window::Handle;
 
 /// How far one step of the wheel goes.
 const WHEEL: f32 = 60.0;
@@ -31,23 +30,18 @@ pub(super) fn week_start(preferences: &Preferences) -> Weekday {
     Weekday::from_monday_zero_offset(preferences.week_start).unwrap_or(Weekday::Monday)
 }
 
-/// Takes until the files are let go.
-fn drag(id: window::Id, files: Vec<PathBuf>, effect: Effect) -> Task<Message> {
+/// Explorer only answers once it is done with the files, so this waits on a thread of its own.
+fn drag(id: window::Id, files: Vec<PathBuf>, effect: Effect, mailbox: Mailbox) -> Task<Message> {
     if files.is_empty() {
         return Task::none();
     }
-    let dragged = files.clone();
-    let done = window::run(id, move |window| {
-        let handle = window.window_handle().ok()?;
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return None;
-        };
-        // If it fails, the files are where they were.
-        drag_files(Handle(handle.hwnd.get()), &dragged, effect)
-            .ok()
-            .flatten()
-    });
-    done.map(move |effect| Message::News(News::Dragged(files.clone(), effect)))
+    with_handle(id, move |handle| {
+        thread::spawn(move || {
+            // If it fails, the files are where they were.
+            let done = drag_files(handle, &files, effect).ok().flatten();
+            mailbox.send(Message::News(News::Dragged(files, done)));
+        });
+    })
 }
 
 impl App {
@@ -78,9 +72,22 @@ impl App {
 
     pub(super) fn on_news(&mut self, news: News) -> Task<Message> {
         if let Some((island, live)) = self.island.as_mut().zip(self.live.as_mut()) {
+            let is_about_notices = matches!(news, News::Notices(..));
             island.board.on_news(news, live);
+            if is_about_notices {
+                self.count_notices();
+            }
         }
         self.settle()
+    }
+
+    pub(super) fn count_notices(&mut self) {
+        let island = self.island.as_ref();
+        self.set_badges(
+            island
+                .map(|island| island.board.counts())
+                .unwrap_or_default(),
+        );
     }
 
     /// Opens the page that someone chose, or the one that fits best now.
@@ -241,7 +248,7 @@ impl App {
                 });
                 let files: Vec<PathBuf> = items.map(|item| item.path.clone()).collect();
                 let effect = tray.effect;
-                return drag(self.window, files, effect);
+                return drag(self.window, files, effect, self.mailbox.clone());
             }
         }
         self.settle()
@@ -333,6 +340,14 @@ impl App {
     }
 
     fn on_notices(&mut self, event: NoticeEvent) -> Task<Message> {
+        if event == NoticeEvent::SwitchOn {
+            self.settings.pages.shows_notifications = true;
+            if let Some(island) = &mut self.island {
+                island.board.follow(&self.settings);
+            }
+            self.save_settings();
+            return self.settle();
+        }
         let Some(board) = self.island.as_ref().map(|island| &island.board) else {
             return Task::none();
         };
@@ -340,6 +355,7 @@ impl App {
             return Task::none();
         };
         match event {
+            NoticeEvent::SwitchOn => {}
             NoticeEvent::Ask => notifications.ask(),
             NoticeEvent::Remove(id) => notifications.remove(id),
             NoticeEvent::Clear => notifications.clear(),
