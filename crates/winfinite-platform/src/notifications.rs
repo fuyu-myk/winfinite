@@ -69,7 +69,7 @@ mod system {
     use std::collections::HashMap;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
     use std::{io, mem, thread};
     use windows::UI::Notifications::Management::{
         UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Status,
@@ -84,6 +84,9 @@ mod system {
     use windows::core::{PWSTR, Result, w};
 
     const PAUSE: Duration = Duration::from_secs(2);
+    /// With many notifications a look takes longer, so the pauses grow to this many times that.
+    const REST: u32 = 40;
+    const LONGEST_PAUSE: Duration = Duration::from_secs(10);
     /// Windows removes notifications a moment after it was asked to.
     const SETTLE: Duration = Duration::from_millis(200);
     const LONGEST_NAME: usize = 200;
@@ -98,10 +101,10 @@ mod system {
         End,
     }
 
-    /// Follows the notifications until it is dropped. That means asking Windows every 2 seconds, and
-    /// with 50 of them each time takes about 50 ms of processor time, so it should only live while
-    /// someone wants them. Windows doesn't report changes to ordinary programs, and on Windows 11
-    /// 25H2 its own notification service crashes if one with a package asks for that.
+    /// Follows the notifications until it is dropped. That means asking Windows every 2 seconds, or
+    /// less often when there are many, so it should only live while someone wants them. Windows
+    /// doesn't report changes to ordinary programs, and on Windows 11 25H2 its own notification
+    /// service crashes if one with a package asks for that.
     pub struct Notifications {
         sender: Sender<Signal>,
         /// When the newest one arrived that was reported.
@@ -194,7 +197,9 @@ mod system {
         let mut failures = 0;
         let mut pause = PAUSE;
         loop {
+            let start = Instant::now();
             let look = look(&mut senders);
+            let rest = (start.elapsed() * REST).clamp(PAUSE, LONGEST_PAUSE);
             failures = if look.is_ok() { 0 } else { failures + 1 };
             let now = match look {
                 Ok((access, notices)) => Some((access, arrange(notices, own.as_deref()))),
@@ -210,7 +215,7 @@ mod system {
                 }
             }
             pause = match signals.recv_timeout(pause) {
-                Err(RecvTimeoutError::Timeout) | Ok(Signal::Look) => PAUSE,
+                Err(RecvTimeoutError::Timeout) | Ok(Signal::Look) => rest,
                 Ok(Signal::Remove(id)) => {
                     // It may be gone already.
                     remove(id).ok();

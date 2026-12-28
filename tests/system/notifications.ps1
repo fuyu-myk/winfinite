@@ -184,24 +184,23 @@ Get-Process powershell -ErrorAction Ignore | Where-Object Id -notin $before | St
 Write-Host '--- processor time'
 $service = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name LIKE 'WpnUserService[_]%'").ProcessId
 $serviceId = $service.Id
-function Measure-Look($Name, $Limit) {
-    $seconds = 20
+function Measure-Rest($Name, $Limit) {
+    $seconds = 30
     $ours, $theirs = [Desk]::Work($watcher.Handle), [Desk]::Work($service.Handle)
     Start-Sleep $seconds
     $ours = [Desk]::Work($watcher.Handle) - $ours
     $theirs = [Desk]::Work($service.Handle) - $theirs
-    $looks = $seconds / 2
-    Write-Host ('{0}: {1:N1} ms for each look, and {2:N1} ms in Windows'' service. Together {3:N2} % of one processor' -f $Name, ($ours / $looks), ($theirs / $looks), (($ours + $theirs) / $seconds / 10))
+    Write-Host ('{0}: {1:N1} ms each second, and {2:N1} ms in Windows'' service' -f $Name, ($ours / $seconds), ($theirs / $seconds))
     Check "$Name costs less than $Limit % of one processor" (($ours + $theirs) / $seconds / 10 -lt $Limit)
 }
-Measure-Look 'without notifications' 1
+Measure-Rest 'without notifications' 0.5
 foreach ($app in 'Alpha', 'Beta', 'Gamma') { Send-Toast "Test.$app" 'Anna', 'Lunch today at one, or rather tomorrow?' 17 }
 Check 'many arrive' (Wait-Until 8 { (Get-Seen).Count -ge 50 }) (Get-Seen).Count
 # Windows shows them one after the other, which takes its own time.
 Start-Sleep 20
-Measure-Look 'with 50 notifications' 5
+Measure-Rest 'with 50 notifications' 4
 Start-Reader "$Folder\other.txt" clear | Out-Null
-Check 'and all can be cleared' (Wait-Until 10 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
+Check 'and all can be cleared' (Wait-Until 15 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
 $watcher.Refresh()
 Check 'the reader still runs' (-not $watcher.HasExited)
 $now = (Get-CimInstance Win32_Service -Filter "Name LIKE 'WpnUserService[_]%'").ProcessId
