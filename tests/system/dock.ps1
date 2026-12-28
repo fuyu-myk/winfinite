@@ -70,11 +70,21 @@ function Start-WinFinite {
     $script:starts++
     $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru -RedirectStandardError "errors $starts.txt"
 }
+# Asks Explorer to end, and waits for that. Some versions of Windows start another one by themselves.
+function Stop-Explorer {
+    $old = @(Get-Process explorer -ErrorAction Ignore).Id
+    [Tray]::LeaveExplorer()
+    Wait-Until 45 { -not (Get-Process -Id $old -ErrorAction Ignore) }
+}
+function Start-Explorer {
+    if (-not (Wait-Until 3 { [Tray]::Main -ne [IntPtr]::Zero })) { Start-Process explorer }
+    Wait-Until 30 { [Tray]::Main -ne [IntPtr]::Zero }
+}
 # Writes down what the taskbar does, whenever that changes.
 function Watch-Taskbar($Seconds) {
     $watch, $last = [Diagnostics.Stopwatch]::StartNew(), ''
     while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
-        $now = "$([Tray]::State()), top $([Tray]::Top()), dock $(Test-Shown), $([Desk]::InFront())"
+        $now = "$([Tray]::State()), top $([Tray]::Top()), dock $(Test-Shown), $([Desk]::InFront()), taskbar $([Tray]::Main), Explorer $((Get-Process explorer -ErrorAction Ignore).Id -join ' and ')"
         if ($now -ne $last) { Write-Host ('    {0:N1} s: {1}' -f $watch.Elapsed.TotalSeconds, $now); $last = $now }
         Start-Sleep -Milliseconds 40
     }
@@ -270,7 +280,7 @@ function Click-Arrow { $bar = Get-Bar; [Desk]::Click(($bar.Left + 15 + (2 + $cou
 Click-Arrow
 Check 'the arrow shows the taskbar' (Wait-Until 3 { [Tray]::State() -match 'main visible' }) ([Tray]::State())
 Check 'in place of the dock' (Wait-Until 2 { -not (Test-Shown) })
-Watch-Taskbar 1.5
+Watch-Taskbar 2
 Check 'where everyone can see it' ([Tray]::Top() -lt $screen.Height - 30) ([Tray]::Top())
 Save-Picture 'taskbar'
 [Desk]::Click(500, 200)
@@ -360,24 +370,22 @@ Check 'the test puts it back' (Wait-Until 5 { [Tray]::State() -eq $before }) ([T
 Write-Host '--- Explorer restarts'
 Start-WinFinite
 Wait-Dock 'before it'
-[Tray]::LeaveExplorer()
-Check 'Explorer ends' (Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero }) (Get-Process explorer -ErrorAction Ignore).StartTime
-Start-Sleep 2
+$watch = [Diagnostics.Stopwatch]::StartNew()
+Check 'Explorer ends' (Stop-Explorer)
+Write-Host "after $([int]$watch.Elapsed.TotalSeconds) s"
 Check 'the dock stays' (Test-Shown)
-Start-Process explorer
-Check 'Explorer has a taskbar again' (Wait-Until 30 { [Tray]::Main -ne [IntPtr]::Zero })
+Check 'Explorer has a taskbar again' (Start-Explorer)
 Watch-Taskbar 8
 Check 'which is hidden' (Wait-Until 15 { Test-Hidden }) ([Tray]::State())
 Start-Sleep 3
 Check 'and stays hidden' (Test-Hidden) ([Tray]::State())
 Check 'windows make room again' (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
 Save-Picture 'after Explorer'
-[Tray]::LeaveExplorer()
-Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero } | Out-Null
+Stop-Explorer | Out-Null
 Stop-Process $ui
 Start-Sleep 3
-Write-Host 'killed without Explorer'
-Start-Process explorer
+Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"
+Start-Explorer | Out-Null
 Check-Back 'Explorer came later' 60
 Save-Picture 'taskbar after Explorer'
 

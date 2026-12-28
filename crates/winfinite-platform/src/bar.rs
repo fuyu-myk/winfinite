@@ -126,6 +126,12 @@ mod system {
     const PLACE_MS: u32 = 300;
     const PEEK: usize = 3;
     const PEEK_MS: u32 = 1000 / Peek::LOOKS_PER_SECOND;
+    /// The taskbar stays down if it gets the keyboard while it is still being shown.
+    const RISE: usize = 4;
+    const RISE_MS: u32 = 300;
+    /// A new Explorer can start while the old one still has its taskbar.
+    const AGAIN: usize = 5;
+    const AGAIN_MS: u32 = 1500;
 
     const WINDOW_CREATED: usize = 1;
     const WINDOW_DESTROYED: usize = 2;
@@ -247,6 +253,8 @@ mod system {
         front: Cell<Option<Handle>>,
         full_screen: Cell<Option<HWND>>,
         peek: Cell<Option<Peek>>,
+        /// The taskbar that was hidden.
+        taskbar: Cell<Option<HWND>>,
         is_covered: Cell<bool>,
     }
 
@@ -318,6 +326,7 @@ mod system {
                 front: Cell::default(),
                 full_screen: Cell::default(),
                 peek: Cell::default(),
+                taskbar: Cell::default(),
                 is_covered: Cell::default(),
             };
             STATE.with(|slot| slot.set(Rc::new(state))).ok();
@@ -344,9 +353,8 @@ mod system {
                     unsafe { PostQuitMessage(0) };
                 }
                 _ if message == self.taskbar_created => {
-                    self.hooks.clear();
-                    self.granted.set(None);
                     self.take_over();
+                    self.later(AGAIN, AGAIN_MS);
                 }
                 _ if message == self.shell_hook => match wparam.0 {
                     WINDOW_CREATED | WINDOW_DESTROYED | WINDOW_REPLACED => {
@@ -369,6 +377,8 @@ mod system {
                 LIST => self.list(),
                 PLACE => self.place(),
                 PEEK => self.look_at_peek(),
+                RISE => self.raise_taskbar(),
+                AGAIN => self.take_over(),
                 _ => {}
             }
         }
@@ -437,7 +447,11 @@ mod system {
             }
         }
 
+        /// Can be repeated. Everything that an earlier Explorer knew is told again.
         fn take_over(&self) {
+            self.hooks.clear();
+            self.granted.set(None);
+            self.taskbar.set(main_taskbar());
             self.hide_taskbar();
             for event in [
                 EVENT_OBJECT_SHOW,
@@ -562,6 +576,10 @@ mod system {
         }
 
         fn look_at_front(&self) {
+            let taskbar = main_taskbar();
+            if taskbar.is_some() && taskbar != self.taskbar.get() {
+                self.later(AGAIN, AGAIN_MS);
+            }
             // SAFETY: takes no arguments.
             let window = unsafe { GetForegroundWindow() };
             let is_known = window != self.window && !is_part_of_shell(window);
@@ -607,11 +625,16 @@ mod system {
             };
             self.peek.set(Some(Peek::default()));
             self.report_cover();
-            // SAFETY: only asks Explorer's window. Hiding itself, it comes up when it gets the
-            // keyboard.
-            unsafe {
-                ShowWindow(taskbar, SW_SHOWNA).ok().ok();
-                SetForegroundWindow(taskbar).ok().ok();
+            // SAFETY: only asks Explorer's window.
+            unsafe { ShowWindow(taskbar, SW_SHOWNA) }.ok().ok();
+            self.later(RISE, RISE_MS);
+        }
+
+        /// A taskbar that hides itself comes up when it gets the keyboard.
+        fn raise_taskbar(&self) {
+            if let Some(taskbar) = main_taskbar() {
+                // SAFETY: only asks Windows, which may refuse it.
+                unsafe { SetForegroundWindow(taskbar) }.ok().ok();
             }
             self.later(PEEK, PEEK_MS);
         }

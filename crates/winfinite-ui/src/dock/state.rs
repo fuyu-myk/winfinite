@@ -31,11 +31,13 @@ impl Fade {
     }
 
     fn at(&self, now: Instant) -> f32 {
-        let past = now.saturating_duration_since(self.start).as_secs_f32();
-        let share = if self.is_over(now) {
+        // It may wait for its start, and last no time at all.
+        let share = if now < self.start {
+            0.0
+        } else if self.is_over(now) {
             1.0
         } else {
-            past / self.duration.as_secs_f32()
+            (now - self.start).as_secs_f32() / self.duration.as_secs_f32()
         };
         let eased = 1.0 - (1.0 - share).powi(3);
         self.from + (self.to - self.from) * eased
@@ -267,6 +269,21 @@ mod tests {
         assert_eq!(
             (strength(&state, now), state.next(now, false)),
             (1.0, Next::Never)
+        );
+    }
+
+    #[test]
+    fn a_dock_hides_without_animation_too() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        state.set_up(false, true, false, now);
+        assert_eq!(state.shown(now), 1.0);
+        assert_eq!(state.next(now, false), Next::At(after(now, 400)));
+        assert_eq!(state.shown(after(now, 399)), 1.0);
+        let hidden = after(now, 400);
+        assert_eq!(
+            (state.shown(hidden), state.next(hidden, false)),
+            (0.0, Next::Never)
         );
     }
 
