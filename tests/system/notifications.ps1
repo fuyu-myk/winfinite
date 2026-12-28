@@ -7,6 +7,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
     throw 'This script changes the machine. Run it only on disposable virtual machines.'
 }
 . "$PSScriptRoot\desk.ps1"
+. "$PSScriptRoot\toasts.ps1"
 Add-Type @'
 using System;
 using System.ComponentModel;
@@ -51,12 +52,9 @@ public static class Ordinary {
 }
 '@
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-
 $Folder = 'C:\notices'
 $Seen = "$Folder\seen.txt"
 $Reader = "$Folder\notices.exe"
-$Apps = 'HKCU:\Software\Classes\AppUserModelId'
 $PowerShell = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 New-Item -ItemType Directory $Folder, $Pictures -Force | Out-Null
 icacls $Folder /grant "${env:USERNAME}:(OI)(CI)F" | Out-Null
@@ -64,17 +62,6 @@ Copy-Item target\release\examples\notices.exe $Reader
 # GitHub's machines are set up for developers, and other PCs aren't.
 Remove-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock AllowDevelopmentWithoutDevLicense -ErrorAction Ignore
 
-# Only Windows' own PowerShell can use these parts of Windows.
-function Use-Toasts($Script) {
-    $start = '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; '
-    $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ProgressPreference = 'SilentlyContinue'; $start $Script"))
-    powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $code
-}
-function Send-Toast($App, $Lines, $Count = 1, $Tag = '') {
-    $texts = -join ($Lines | ForEach-Object { "<text>$([Security.SecurityElement]::Escape($_))</text>" })
-    $xml = "<toast><visual><binding template=`"ToastGeneric`">$texts</binding></visual></toast>" -replace "'", "''"
-    Use-Toasts "`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; `$xml.LoadXml('$xml'); `$to = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('$App'); foreach (`$turn in 1..$Count) { `$toast = New-Object Windows.UI.Notifications.ToastNotification `$xml; if ('$Tag') { `$toast.Tag = '$Tag' }; `$to.Show(`$toast) }; Start-Sleep -Milliseconds 500"
-}
 # Its text can change later, like the progress of a download.
 function Send-Bound($Text, [switch] $Again) {
     $start = "`$dict = New-Object 'System.Collections.Generic.Dictionary[String,String]'; `$dict.Add('status', '$Text'); `$data = [Windows.UI.Notifications.NotificationData]::new(`$dict); `$to = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Test.Gamma'); "
@@ -82,8 +69,6 @@ function Send-Bound($Text, [switch] $Again) {
     if ($Again) { $show = "`$null = `$to.Update(`$data, 'bound'); " }
     Use-Toasts "$start $show Start-Sleep -Milliseconds 500"
 }
-# How many Windows itself still holds.
-function Get-Held($App) { [int](Use-Toasts "@([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('$App')).Count") }
 function Start-Reader { [Ordinary]::Start((@("`"$Reader`"") + $args) -join ' ') }
 function Get-Access { (Get-Content $Seen -TotalCount 1 -ErrorAction Ignore) }
 function Get-Seen {
@@ -93,33 +78,6 @@ function Get-Seen {
     })
 }
 function Get-From($App) { @(Get-Seen | Where-Object AppId -eq $App) }
-function Close-Settings {
-    Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
-    $null = Wait-Until 10 { $null -eq (Get-Process SystemSettings -ErrorAction Ignore) }
-}
-# Uses the switch in Windows' settings, like a person would.
-function Set-Access($Wanted, $Picture) {
-    Close-Settings
-    Start-Process ms-settings:privacy-notifications
-    $all = [Windows.Automation.Condition]::TrueCondition
-    $kind = [Windows.Automation.TogglePattern]::Pattern
-    $script:switch = $null
-    $null = Wait-Until 20 {
-        $script:page = [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $all) | Where-Object { $_.Current.Name -eq 'Settings' } | Select-Object -First 1
-        if ($script:page) {
-            $script:switch = $script:page.FindAll('Descendants', $all) | Where-Object { $_.Current.Name -match '^Let apps' -and $_.GetSupportedPatterns() -contains $kind } | Select-Object -First 1
-        }
-        $null -ne $script:switch
-    }
-    if (-not $script:switch) { throw 'The switch in the settings is missing' }
-    $toggle = $script:switch.GetCurrentPattern($kind)
-    if ("$($toggle.Current.ToggleState)" -ne $Wanted) { $toggle.Toggle() }
-    Start-Sleep 1
-    Check "the switch in Windows' settings is $Wanted" ("$($toggle.Current.ToggleState)" -eq $Wanted)
-    $named = @($script:page.FindAll('Descendants', $all) | Where-Object { $_.Current.Name -match 'WinFinite|notices' })
-    Check 'the settings do not list this program' ($named.Count -eq 0) $named.Current.Name
-    if ($Picture) { Save-Picture $Picture }
-}
 
 Write-Host '--- access'
 $id = Start-Reader $Seen
@@ -134,10 +92,7 @@ Check 'and allowed when it is on' (Wait-Until 8 { (Get-Access) -eq 'Allowed' }) 
 Close-Settings
 
 Write-Host '--- reading'
-foreach ($app in 'Alpha', 'Beta', 'Gamma', 'Delta') {
-    New-Item "$Apps\Test.$app" -Force | Out-Null
-    Set-ItemProperty "$Apps\Test.$app" -Name DisplayName -Value "$app Mail"
-}
+foreach ($app in 'Alpha', 'Beta', 'Gamma', 'Delta') { Add-Sender "Test.$app" "$app Mail" }
 Send-Toast 'Test.Alpha' 'Anna', 'Lunch?', 'At 1'
 Check 'a notification arrives' (Wait-Until 6 { (Get-From 'Test.Alpha').Count -eq 1 }) (Get-Content $Seen)
 $first = Get-From 'Test.Alpha'

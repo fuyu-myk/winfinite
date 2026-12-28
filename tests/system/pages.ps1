@@ -7,7 +7,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 }
 . "$PSScriptRoot\desk.ps1"
 . "$PSScriptRoot\panel.ps1"
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+. "$PSScriptRoot\toasts.ps1"
 
 $Folder = "$env:LOCALAPPDATA\WinFinite"
 $Files = "$env:RUNNER_TEMP\files"
@@ -41,6 +41,9 @@ function Copy-It($Name, $Action) {
 }
 function Test-Saved($File, $Text) { (Get-Content "$Folder\$File" -Raw -ErrorAction Ignore) -match $Text }
 
+Set-Access 'On'
+Close-Settings
+Add-Sender 'Test.Mail' 'Mail'
 Check 'the desktop is empty' (Close-Greetings) ([Desk]::InFront())
 $shell.MinimizeAll()
 Start-Sleep 1
@@ -64,7 +67,7 @@ Write-Host '--- reminders'
 Open-Tab 'Reminders'
 Save-Picture 'reminders'
 Click-Page 128 267
-Send-Text 'tea in 1 min'
+Send-Text 'tea in 3 min'
 Start-Sleep -Milliseconds 300
 Save-Picture 'typing a reminder'
 Send-Text '{ENTER}'
@@ -76,15 +79,32 @@ Click-Page 316 64
 Save-Picture 'months'
 Close-Page
 
-Write-Host '--- notifications and music without anything'
+Write-Host '--- notifications, and music without anything'
 Open-Page 'Notifications'
+Save-Picture 'notifications off'
+Click-Page 280 162
+Check 'notifications can be switched on' (Wait-Until 3 { Test-Saved 'settings.toml' 'shows_notifications = true' })
+Send-Toast 'Test.Mail' 'Anna', 'Lunch at one?'
+Send-Toast 'Test.Mail' 'Ben', 'The tickets are here'
+Start-Sleep 5
 Save-Picture 'notifications'
+Click-Page 514 132
+Check 'one can be removed in Windows too' (Wait-Until 8 { (Get-Held 'Test.Mail') -eq 1 }) (Get-Held 'Test.Mail')
+Start-Sleep 3
+Save-Picture 'one notification'
+Click-Page 505 65
+Check 'and all of them' (Wait-Until 8 { (Get-Held 'Test.Mail') -eq 0 }) (Get-Held 'Test.Mail')
 Open-Tab 'Music'
 Save-Picture 'no music'
+Close-Page
+Send-Toast 'Test.Mail' 'Clara', 'See you soon'
+Check 'a new one shows on the pill' (Wait-Until 6 { (Get-Width) -gt 200 }) (Get-Width)
+Save-Picture 'notification on the pill'
+Start-Sleep 7
 
 Write-Host '--- clipboard'
 Set-Clipboard 'copied before'
-Open-Tab 'Clipboard'
+Open-Page 'Clipboard'
 Save-Picture 'clipboard off'
 Click-Page 280 174
 Check 'the history can be switched on' (Wait-Until 3 { Test-Saved 'settings.toml' 'keeps_clipboard = true' })
@@ -125,15 +145,13 @@ Write-Host '--- the reminder'
 $notepad = Start-Process notepad -PassThru
 Check 'notepad opens' (Wait-Until 15 { $notepad.Refresh(); $notepad.MainWindowHandle -ne [IntPtr]::Zero })
 Show-Notepad
-$left = 64 - ((Get-Date) - $typed).TotalSeconds
-Write-Host ('{0:N0} s left' -f $left)
-if ($left -gt 5) {
-    Check 'the island is gone' (Wait-Until 3 { -not (Test-Shown) })
-    Check 'the reminder shows above a program' (Wait-Until $left { Test-Shown })
-    Start-Sleep 1
-    Save-Picture 'reminder above a program'
-    Check 'without taking the keyboard' ([Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle)
-}
+$left = 184 - ((Get-Date) - $typed).TotalSeconds
+Check 'the reminder is still to come' ($left -gt 5) ('{0:N0} s' -f $left)
+Check 'the island is gone' (Wait-Until 3 { -not (Test-Shown) })
+Check 'the reminder shows above a program' (Wait-Until $left { Test-Shown })
+Start-Sleep 1
+Save-Picture 'reminder above a program'
+Check 'without taking the keyboard' ([Desk]::GetForegroundWindow() -eq $notepad.MainWindowHandle)
 Stop-Process $notepad
 
 Write-Host '--- a new start'
