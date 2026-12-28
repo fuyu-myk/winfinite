@@ -1,11 +1,11 @@
 //! A window like the island. Files are dragged out of it and into it, and it prints what happens.
 //! Usage: shelf <copy|move> <x> <y> <file>...
-//! With ANIMATE set, the window never stops changing.
 
 use iced::widget::{button, container, text};
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{Element, Event, Fill, Point, Subscription, Task, event, mouse, window};
 use std::path::PathBuf;
+use std::thread;
 use std::time::{Duration, Instant};
 use winfinite_platform::drag::{Effect, drag_files};
 use winfinite_platform::window::{Area, Handle, limit_to, pin};
@@ -18,9 +18,7 @@ const FAR: f32 = 6.0;
 enum Message {
     Opened,
     Happened(Event),
-    Frame,
     Clicked,
-    Dragged(String),
 }
 
 struct Shelf {
@@ -78,12 +76,7 @@ impl Shelf {
                 self.say("clicked");
                 Task::none()
             }
-            Message::Dragged(result) => {
-                self.say(&result);
-                Task::none()
-            }
             Message::Happened(event) => self.follow(event),
-            Message::Frame => Task::none(),
         }
     }
 
@@ -123,20 +116,14 @@ impl Shelf {
 
     fn drag(&self) -> Task<Message> {
         self.say("drag");
-        let (files, effect) = (self.files.clone(), self.effect);
+        let (files, effect, start) = (self.files.clone(), self.effect, self.start);
         self.with_window(move |handle| {
-            let started = Instant::now();
-            if std::env::var_os("PROBE_THREAD").is_some() {
-                std::thread::spawn(move || {
-                    let result = drag_files(handle, &files, effect);
-                    println!("0 result {result:?} after {:?}", started.elapsed());
-                });
-                return "started".to_owned();
-            }
-            let result = drag_files(handle, &files, effect);
-            format!("result {result:?} after {:?}", started.elapsed())
+            thread::spawn(move || {
+                let result = drag_files(handle, &files, effect);
+                println!("{} result {result:?}", start.elapsed().as_millis());
+            });
         })
-        .map(Message::Dragged)
+        .discard()
     }
 
     fn with_window<T: Default + Send + 'static>(
@@ -163,11 +150,7 @@ impl Shelf {
 
     /// Everything, also what the button takes for itself.
     fn subscription(&self) -> Subscription<Message> {
-        let events = event::listen_with(|event, _, _| Some(Message::Happened(event)));
-        if std::env::var_os("ANIMATE").is_none() {
-            return events;
-        }
-        Subscription::batch([events, window::frames().map(|_| Message::Frame)])
+        event::listen_with(|event, _, _| Some(Message::Happened(event)))
     }
 }
 
@@ -180,9 +163,9 @@ fn main() -> iced::Result {
     let mut number = || arguments.next().and_then(|text| text.parse::<f32>().ok());
     let place = Point::new(number().unwrap_or(0.0), number().unwrap_or(0.0));
     let files: Vec<PathBuf> = arguments.map(PathBuf::from).collect();
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         // A test that forgets about this window doesn't keep it.
-        std::thread::sleep(Duration::from_secs(180));
+        thread::sleep(Duration::from_secs(180));
         std::process::exit(1);
     });
     iced::daemon(

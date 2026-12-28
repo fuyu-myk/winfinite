@@ -14,6 +14,5 @@ foreach ($round in 1..10) {
     Start-Sleep -Milliseconds 300
 }
 . "$PSScriptRoot\copy.ps1"
-$env:PROBE = '1'
 . "$PSScriptRoot\drag.ps1"
 if ($script:Failed) { throw "$($script:Failed) checks failed" }

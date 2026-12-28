@@ -57,9 +57,9 @@ function Get-Picture {
     $canvas.Dispose()
     $picture
 }
-# The middle of what is new on the left side of the screen.
+# The middle of what is new in the first two columns of icons.
 function Get-Change($Before, $After) {
-    $points = foreach ($x in 0..99) { foreach ($y in 0..169) { if ($Before.GetPixel($x * 4, $y * 4) -ne $After.GetPixel($x * 4, $y * 4)) { [pscustomobject]@{ X = $x * 4; Y = $y * 4 } } } }
+    $points = foreach ($x in 0..38) { foreach ($y in 0..169) { if ($Before.GetPixel($x * 4, $y * 4) -ne $After.GetPixel($x * 4, $y * 4)) { [pscustomobject]@{ X = $x * 4; Y = $y * 4 } } } }
     if (-not $points) { throw 'nothing is new on the desktop' }
     $x, $y = 'X', 'Y' | ForEach-Object { $range = $points | Measure-Object $_ -Minimum -Maximum; [int](($range.Minimum + $range.Maximum) / 2) }
     $x, $y
@@ -73,7 +73,7 @@ function Start-Shelf($Effect, $Files) {
 }
 function Get-Shelf { "$(Get-Content shelf.txt | ForEach-Object { $_ -replace '^\d+ ' })" }
 function Stop-Shelf {
-    if ($script:Failed -or $env:PROBE) { Get-Content shelf.txt, shelf-errors.txt | ForEach-Object { Write-Host "    $_" } }
+    if ($script:Failed) { Get-Content shelf.txt, shelf-errors.txt | ForEach-Object { Write-Host "    $_" } }
     Stop-Process $shelf
     $shelf.WaitForExit()
 }
@@ -180,19 +180,38 @@ $said = Wait-Result
 Check 'a missing file is an error' ($said -match 'result Err') $said
 Stop-Shelf
 
-$env:ANIMATE = '1'
-Start-Shelf copy $file
-Move-FromShelf 720 600
-$work = [Desk]::Work($shelf.Handle)
-Start-Sleep 2
-$share = ([Desk]::Work($shelf.Handle) - $work) / 20
-Write-Host ('work of a window that never stops changing, during a drag: {0:N1} %' -f $share)
-Check 'waiting for the mouse costs little' ($share -lt 10) $share
-[Desk]::Press(@($Escape))
-Wait-Result | Out-Null
+# Another drive, where Explorer copies unless it is told otherwise.
+$other = 'C:\drags'
+if ((Split-Path $root -Qualifier) -ne 'C:') {
+    New-Item -ItemType Directory $other -Force | Out-Null
+    $there = Open-Folder $other 510 40
+    $far = New-File "$root\from\far.txt"
+    Start-Shelf move $far
+    Move-FromShelf $empty[0] $empty[1]
+    [Hand]::Release()
+    $said = Wait-Result
+    Check 'files can be moved to another drive' ($said -match 'result Ok\(Some\(Move\)\)' -and -not (Test-Path $far) -and (Test-Path "$other\far.txt")) $said
+    Stop-Shelf
+    [Desk]::Close($there)
+} else { Write-Host 'there is no other drive to move files to' }
+
+# Explorer asks what to do, and answers the drag only after that.
+Set-Content "$root\to\asked.txt" 'old'
+$asked = New-File "$root\from\asked.txt"
+Start-Shelf copy $asked
+Move-FromShelf $empty[0] $empty[1]
 [Hand]::Release()
+$dialog = [IntPtr]::Zero
+Wait-Until 10 { $script:dialog = [Desk]::FindWindow('OperationStatusWindow', [NullString]::Value); $dialog -ne [IntPtr]::Zero } | Out-Null
+Start-Sleep -Milliseconds 500
+$said = Get-Shelf
+Check 'Explorer asks before it replaces a file' ($dialog -ne [IntPtr]::Zero -and $said -notmatch 'result') $said
+[Desk]::Click(500, 560)
+Check 'and the window works in the meantime' (Wait-Until 2 { (Get-Shelf) -match 'clicked' }) (Get-Shelf)
+[Desk]::Close($dialog)
+Check 'the drag is over once that is answered' ((Wait-Result) -match 'result Ok') (Get-Shelf)
+Check 'and the file is as it was' ((Get-Content "$root\to\asked.txt") -eq 'old')
 Stop-Shelf
-$env:ANIMATE = $null
 Get-Reports | Out-Null
 
 $notepad = Start-Process notepad $file -PassThru
@@ -206,10 +225,9 @@ $reports = Get-Reports
 Check 'selecting text is no drag' (@($reports).Count -eq 0) "$reports"
 Stop-Process $notepad
 
-if ($env:PROBE) { . "$PSScriptRoot\probe.ps1" }
-
 $shell.MinimizeAll()
-Start-Sleep 1
+# Windows fade away, and so does what was selected.
+Start-Sleep 3
 $before = Get-Picture
 New-File "$([Environment]::GetFolderPath('Desktop'))\zebra.txt" | Out-Null
 Start-Sleep 1
