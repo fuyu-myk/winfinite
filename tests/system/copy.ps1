@@ -21,6 +21,9 @@ public static class Board {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassW(ref Class type);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint extended, string type, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProcW(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll")] static extern int GetMessageW(out Message message, IntPtr window, uint from, uint to);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref Message message);
 
@@ -55,6 +58,20 @@ public static class Board {
             Thread.Sleep(5);
         }
         return longest;
+    }
+    // Promises a mark, but is gone before anybody asks for it.
+    public static string PutAndLeave(string text, uint mark, int wait) {
+        IntPtr window = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Open(window);
+        EmptyClipboard();
+        SetClipboardData(13, Memory(System.Text.Encoding.Unicode.GetBytes(text + "\0")));
+        SetClipboardData(mark, IntPtr.Zero);
+        CloseClipboard();
+        string before = GetClipboardSequenceNumber() + " " + IsClipboardFormatAvailable(mark);
+        Thread.Sleep(wait);
+        DestroyWindow(window);
+        Thread.Sleep(50);
+        return before + ", then " + GetClipboardSequenceNumber() + " " + IsClipboardFormatAvailable(mark);
     }
     // Only gives the text when somebody asks, and takes its time. Before that it is busy.
     public static void PutSlowly(int wait, int busy) {
@@ -197,6 +214,14 @@ Check 'a copy that no history should keep is left out' (@(Get-Reports).Count -eq
 Copy-Data @{ UnicodeText = 'allowed'; CanIncludeInClipboardHistory = (New-Stream ([byte[]](1, 0, 0, 0))) }
 $reports = Get-Reports
 Check 'a copy that a history may keep arrives' ("$reports" -eq 'text 7 "allowed"') "$reports"
+
+foreach ($wait in 0, 600) {
+    $mark = [Windows.Forms.DataFormats]::GetFormat('ExcludeClipboardContentFromMonitorProcessing').Id
+    $told = [Board]::PutAndLeave("secret $wait", $mark, $wait)
+    $reports = Get-Reports
+    Check 'a private copy stays private when its program ends' (@($reports).Count -eq 0) "$wait $told $reports"
+    Write-Host "probe $wait $told"
+}
 
 # Broken data.
 $png = [Windows.Forms.DataFormats]::GetFormat('PNG').Id
