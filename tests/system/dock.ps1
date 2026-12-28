@@ -14,18 +14,22 @@ using System.Text;
 public static class Tray {
     [StructLayout(LayoutKind.Sequential)] public struct Data { public int Size; public IntPtr Window; public uint Message, Edge; public int Left, Top, Right, Bottom; public IntPtr Value; }
     [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint message, ref Data data);
-    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, out Desk.Rect rect, uint b);
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, out Rect rect, uint b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
-    public static IntPtr Main { get { return Desk.FindWindow("Shell_TrayWnd", null); } }
+    public static IntPtr Main { get { return FindWindow("Shell_TrayWnd", null); } }
     static Data Make(IntPtr window) { return new Data { Size = Marshal.SizeOf(typeof(Data)), Window = window }; }
     public static bool IsAutoHide() { var data = Make(Main); return ((int)SHAppBarMessage(4, ref data) & 1) != 0; }
     public static void SetAutoHide(bool on) { var data = Make(Main); data.Value = (IntPtr)(on ? 1 : 0); SHAppBarMessage(10, ref data); }
     public static void Remove(IntPtr window) { var data = Make(window); SHAppBarMessage(1, ref data); }
-    public static string Work() { Desk.Rect r; SystemParametersInfo(48, 0, out r, 0); return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom; }
+    public static string Work() { Rect r; SystemParametersInfo(48, 0, out r, 0); return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom; }
     public static string State() {
-        var place = Desk.Place(Main);
-        return "auto-hide " + IsAutoHide() + ", visible " + Desk.IsWindowVisible(Main) + ", at " + place.Left + "," + place.Top + "," + place.Right + "," + place.Bottom + ", work " + Work() + ", " + Desk.InFront();
+        Rect place; GetWindowRect(Main, out place);
+        return "auto-hide " + IsAutoHide() + ", visible " + IsWindowVisible(Main) + ", at " + place.Left + "," + place.Top + "," + place.Right + "," + place.Bottom + ", work " + Work();
     }
 }
 '@
@@ -87,7 +91,7 @@ function Start-Bar($Log, $Height) {
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PWD\child.ps1", '-Log', "$PWD\$Log", '-Height', $Height -PassThru -WindowStyle Hidden
 }
 function Show-Log($Log) { Get-Content $Log | ForEach-Object { Write-Host "    $_" } }
-function Say($Name) { Write-Host "$Name`: $([Tray]::State())" }
+function Say($Name) { Write-Host "$Name`: $([Tray]::State()), $([Desk]::InFront())" }
 
 foreach ($round in 1..10) {
     $titles = 'System Properties', 'Performance Options', 'Virtual Memory'
