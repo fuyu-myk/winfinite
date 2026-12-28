@@ -1,5 +1,13 @@
 //! What is copied in any program. Whatever a program marks as private is left out.
 
+#[cfg(windows)]
+mod convert;
+mod formats;
+#[cfg(windows)]
+mod open;
+#[cfg(windows)]
+mod watch;
+
 use crate::icons::Icon;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,21 +28,23 @@ pub struct CopiedPicture {
     pub preview: Icon,
 }
 
-pub use system::ClipboardWatch;
+#[cfg(not(windows))]
+pub use other::ClipboardWatch;
+#[cfg(windows)]
+pub use watch::ClipboardWatch;
 
-mod system {
+#[cfg(not(windows))]
+mod other {
     use super::Copied;
     use std::io;
 
-    /// Follows the clipboard until it is dropped.
     pub struct ClipboardWatch;
 
     impl ClipboardWatch {
-        /// Doesn't report what was copied before the start, nor what `put` copies.
-        pub fn start(_report: impl Fn(Copied) + Send + 'static) -> io::Result<ClipboardWatch> {
+        pub fn start(_: impl Fn(Copied) + Send + 'static) -> io::Result<ClipboardWatch> {
             Ok(ClipboardWatch)
         }
 
-        pub fn put(&self, _content: Copied) {}
+        pub fn put(&self, _: Copied) {}
     }
 }
