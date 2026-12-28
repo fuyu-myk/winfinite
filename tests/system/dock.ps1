@@ -73,11 +73,11 @@ function Start-WinFinite {
     $script:starts++
     $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru -RedirectStandardError "errors $starts.txt"
 }
-# Asks Explorer to end, and waits for that.
+# Asks Explorer to end, and waits until its taskbar is gone. Its process can stay for a while.
 function Stop-Explorer {
-    $old = @(Get-Process explorer -ErrorAction Ignore).Id
+    $old = [Tray]::Main
     [Tray]::LeaveExplorer()
-    Wait-Until 30 { -not (Get-Process -Id $old -ErrorAction Ignore) }
+    Wait-Until 30 { [Tray]::Main -ne $old }
 }
 function Start-Explorer {
     if (-not (Wait-Until 3 { [Tray]::Main -ne [IntPtr]::Zero })) { Start-Process explorer }
@@ -419,7 +419,7 @@ function Check-Follows($Name) {
     Check "$Name, the dock shows" (Test-Shown)
 }
 if ($is11) {
-    Check 'Explorer ends' (Stop-Explorer)
+    Check 'Explorer ends with its taskbar' (Stop-Explorer)
     Write-Host "its taskbar is $([Tray]::Main)"
     Start-WinFinite
     Check 'the dock shows without Explorer' (Wait-Until 20 { Test-Shown })
@@ -434,7 +434,7 @@ if ($is11) {
     Check 'the arrow shows the new taskbar' (Wait-Until 3 { Test-Up }) ([Tray]::Top())
     [Desk]::Click(500, 200)
     Check 'and it goes again' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
-    Stop-Explorer | Out-Null
+    Check 'Explorer ends once more' (Stop-Explorer)
     Stop-Process $ui
     Start-Sleep 3
     Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"
