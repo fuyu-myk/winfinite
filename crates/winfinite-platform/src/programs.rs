@@ -181,7 +181,7 @@ mod system {
         GetLastActivePopup, GetPropW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
         GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindowVisible, PostMessageW,
         SC_CLOSE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_SYSCOMMAND,
-        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
     };
     use windows::core::{BOOL, BSTR, HSTRING, PWSTR, w};
 
@@ -233,20 +233,21 @@ mod system {
                     "Windows.UI.Core.CoreWindow" | "Progman" | "WorkerW"
                 ),
                 is_withdrawn: !GetPropW(window, w!("ITaskList_Deleted")).is_invalid()
-                    || is_own_without_title_bar(window),
+                    || is_own_without_buttons(window),
             }
         }
     }
 
-    /// Our own windows ask Explorer for no button, which fails while it isn't running.
-    fn is_own_without_title_bar(window: HWND) -> bool {
+    /// Our own windows ask Explorer for no button on the taskbar, which fails while it isn't
+    /// running. All of them have a title bar as their style, but only real ones keep its buttons.
+    fn is_own_without_buttons(window: HWND) -> bool {
         let mut process = 0;
         // SAFETY: the output is writable. A window that is gone belongs to no process.
         let style = unsafe {
             GetWindowThreadProcessId(window, Some(&raw mut process));
             GetWindowLongPtrW(window, GWL_STYLE) as u32
         };
-        process == std::process::id() && style & WS_CAPTION.0 != WS_CAPTION.0
+        process == std::process::id() && style & WS_SYSMENU.0 == 0
     }
 
     fn is_cloaked(window: HWND) -> bool {

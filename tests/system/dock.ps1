@@ -299,7 +299,7 @@ Check-Back 'programs'
 Write-Settings 'is_on = true'
 Start-WinFinite
 Wait-Dock 'parts'
-$usual = Get-Width
+$normal = Get-Width
 Click-Button 0
 Start-Sleep 1
 Write-Host "Start: $([Desk]::InFront())"
@@ -441,7 +441,7 @@ function Check-Follows($Name) {
     Check "$Name, the dock shows" (Test-Shown)
     Write-Host "windows of WinFinite:`n$([Tray]::Windows($ui.Id))"
     # The time can be a little wider now, but a program takes 54.
-    Check "$Name, it has the same programs" ([Math]::Abs((Get-Width) - $usual) -lt 27) "$(Get-Width) instead of $usual"
+    Check "$Name, it has the same programs" ([Math]::Abs((Get-Width) - $normal) -lt 27) "$(Get-Width) instead of $normal"
 }
 if ($is11) {
     Check 'Explorer ends with its taskbar' (Stop-Explorer)
