@@ -97,8 +97,9 @@ Check 'and all of them' (Wait-Until 8 { (Get-Held 'Test.Mail') -eq 0 }) (Get-Hel
 Open-Tab 'Music'
 Save-Picture 'no music'
 Close-Page
+$narrow = Get-Width
 Send-Toast 'Test.Mail' 'Clara', 'See you soon'
-Check 'a new one shows on the pill' (Wait-Until 6 { (Get-Width) -gt 200 }) (Get-Width)
+Check 'a new one shows on the pill' (Wait-Until 6 { (Get-Width) -gt $narrow + 20 }) "$narrow, $(Get-Width)"
 Save-Picture 'notification on the pill'
 Start-Sleep 7
 
