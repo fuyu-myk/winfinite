@@ -30,19 +30,16 @@ fn is_more_than_a_line(taskbar: Frame, screen: Frame) -> bool {
 }
 
 #[cfg(windows)]
-pub use system::{MOST_TRIES, is_up, raise};
+pub use system::{give_keyboard, is_up};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
     use super::is_more_than_a_line;
-    use crate::keys::go_to_tray_icons;
     use crate::pinned::to_frame;
     use crate::screen::{main_screen, whole};
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetForegroundWindow};
-
-    pub const MOST_TRIES: u32 = 4;
 
     pub fn is_up(taskbar: HWND) -> bool {
         let mut rect = RECT::default();
@@ -52,15 +49,9 @@ mod system {
         has_rect && screen.is_some_and(|screen| is_more_than_a_line(to_frame(rect), screen))
     }
 
-    /// A taskbar that hides itself comes up when it gets the keyboard, but not every time.
-    /// Windows' own keys for it also work then.
-    pub fn raise(taskbar: HWND, tries: u32) {
-        if tries == 0 {
-            // SAFETY: only asks Windows, which may refuse it.
-            unsafe { SetForegroundWindow(taskbar) }.ok().ok();
-        } else {
-            go_to_tray_icons();
-        }
+    pub fn give_keyboard(window: HWND) {
+        // SAFETY: only asks Windows, which may refuse it.
+        unsafe { SetForegroundWindow(window) }.ok().ok();
     }
 }
 

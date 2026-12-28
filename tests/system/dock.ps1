@@ -299,7 +299,11 @@ Check 'where everyone can see it' (Test-Up) ([Tray]::Top())
 Save-Picture 'taskbar'
 [Desk]::Click(500, 200)
 Check 'which goes away after a click elsewhere' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
+# With a program in front, and with the animations of Windows.
+Start-Process $Notepad
+Wait-Until 10 { (Get-Notepads).Count -eq 1 } | Out-Null
 foreach ($round in 1..6) {
+    [Tray]::SetAnimated($round -gt 3)
     Click-Arrow
     $watch = [Diagnostics.Stopwatch]::StartNew()
     Check "time $round, the taskbar comes up" (Wait-Until 3 { Test-Up }) ([Tray]::Top())
@@ -309,6 +313,9 @@ foreach ($round in 1..6) {
     [Desk]::Click(500, 200)
     Check 'then the dock is back' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
 }
+[Tray]::SetAnimated($false)
+Get-Notepads | Stop-Process
+Start-Sleep 1
 Click-Arrow
 Wait-Until 3 { [Tray]::State() -match 'main visible' } | Out-Null
 [Desk]::SetCursorPos(500, 200) | Out-Null

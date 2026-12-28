@@ -60,7 +60,7 @@ mod system {
     use crate::front::{class_of, is_desktop, is_part_of_shell};
     use crate::hooks::Hooks;
     use crate::menu::{Item, choose};
-    use crate::peek::{MOST_TRIES, Peek, is_up, raise};
+    use crate::peek::{Peek, give_keyboard, is_up};
     use crate::pinned::{Frame, Room, to_frame};
     use crate::programs::{Window, open, root_owner};
     use crate::screen::{is_full, is_mouse_on_shell, is_on, main_screen, whole};
@@ -107,6 +107,8 @@ mod system {
     const PEEK_MS: u32 = 1000 / Peek::LOOKS_PER_SECOND;
     const RISE: usize = 4;
     const RISE_MS: u32 = 300;
+    const DROP_MS: u32 = 500;
+    const MOST_TRIES: u32 = 5;
     /// A new Explorer can start while the old one still has its taskbar.
     const AGAIN: usize = 5;
     const AGAIN_MS: u32 = 1500;
@@ -233,7 +235,7 @@ mod system {
         front: Cell<Option<Handle>>,
         full_screen: Cell<Option<HWND>>,
         peek: Cell<Option<Peek>>,
-        /// How often the taskbar was asked to come up.
+        /// How often the taskbar got the keyboard or lost it, until it came up.
         tries: Cell<u32>,
         /// The taskbar that was hidden.
         taskbar: Cell<Option<HWND>>,
@@ -613,23 +615,31 @@ mod system {
                 return;
             };
             self.peek.set(Some(Peek::default()));
-            self.tries.set(0);
             self.report_cover();
             // SAFETY: only asks Explorer's window.
             unsafe { ShowWindow(taskbar, SW_SHOWNA) }.ok().ok();
+            // It comes up when it gets the keyboard, and stays as long as it has it.
+            give_keyboard(taskbar);
+            self.tries.set(1);
             self.later(RISE, RISE_MS);
         }
 
-        /// Waits a moment after every try, and stops as soon as the taskbar is up.
+        /// A taskbar that was hidden before it was down itself still thinks that it is up. It
+        /// notices once it loses the keyboard, and then comes up like any other.
         fn raise_taskbar(&self) {
             let tries = self.tries.get();
             let down = main_taskbar().filter(|taskbar| !is_up(*taskbar));
             let Some(taskbar) = down.filter(|_| tries < MOST_TRIES) else {
                 return self.later(PEEK, PEEK_MS);
             };
-            raise(taskbar, tries);
             self.tries.set(tries + 1);
-            self.later(RISE, RISE_MS);
+            if tries.is_multiple_of(2) {
+                give_keyboard(taskbar);
+                self.later(RISE, RISE_MS);
+            } else {
+                give_keyboard(self.window);
+                self.later(RISE, DROP_MS);
+            }
         }
 
         fn look_at_peek(&self) {
