@@ -8,9 +8,9 @@ use winfinite_platform::{startup, taskbar};
 /// Windows can't be undone, because it holds the previous value.
 pub fn run() -> Result<(), String> {
     let folder = settings_folder().map_err(|e| e.to_string())?;
-    taskbar::wait_for_guard()
-        .and_then(|()| taskbar::restore(&folder))
-        .map_err(|e| e.to_string())?;
+    // Restoring has a lock of its own, so it is safe even if the other process hangs.
+    taskbar::wait_for_guard().ok();
+    taskbar::restore(&folder).map_err(|e| e.to_string())?;
     if startup::is_enabled().map_err(|e| e.to_string())? {
         startup::set_enabled(false).map_err(|e| e.to_string())?;
     }

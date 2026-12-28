@@ -41,8 +41,8 @@ fn main() -> ExitCode {
 /// Afterwards nothing uses the program's files, and Windows has its taskbar back.
 fn quit() -> io::Result<()> {
     quit_running_copy()?;
-    taskbar::wait_for_guard()?;
-    taskbar::restore(&settings_folder()?)
+    let waited = taskbar::wait_for_guard();
+    taskbar::restore(&settings_folder()?).and(waited)
 }
 
 fn run(in_background: bool) -> iced::Result {

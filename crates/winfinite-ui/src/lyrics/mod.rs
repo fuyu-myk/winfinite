@@ -70,10 +70,11 @@ impl Lyrics {
         self.0.get(index).map(|(_, words)| words.as_str())
     }
 
-    /// When `at` gives another answer than at this position.
-    pub fn next_change(&self, position: Duration) -> Option<Duration> {
+    /// When `at` gives another answer than at this position. Lines after the end never come.
+    pub fn next_change(&self, position: Duration, end: Duration) -> Option<Duration> {
         let next = self.0.partition_point(|(time, _)| *time <= position);
-        self.0.get(next).map(|(time, _)| *time)
+        let time = self.0.get(next).map(|(time, _)| *time);
+        time.filter(|time| *time <= end)
     }
 }
 
@@ -292,13 +293,20 @@ mod tests {
     fn the_right_line_is_found() {
         let text = "[00:01.00]one\n[00:02.00]two\n[00:02.00]zwei\n[00:03.00]three";
         let lyrics = Lyrics::parse(text).unwrap();
-        let at = |time| (lyrics.at(millis(time)), lyrics.next_change(millis(time)));
+        let at = |time| {
+            (
+                lyrics.at(millis(time)),
+                lyrics.next_change(millis(time), Duration::MAX),
+            )
+        };
         assert_eq!(at(0), (None, Some(millis(1000))));
         assert_eq!(at(1000), (Some(0), Some(millis(2000))));
         assert_eq!(at(1999), (Some(0), Some(millis(2000))));
         assert_eq!(at(2000), (Some(1), Some(millis(3000))));
         assert_eq!(at(3000), (Some(3), None));
         assert_eq!(at(u64::MAX), (Some(3), None));
+        let until = |end| lyrics.next_change(millis(1000), millis(end));
+        assert_eq!((until(1999), until(2000)), (None, Some(millis(2000))));
         assert_eq!(lyrics.line(2), Some("zwei"));
         assert_eq!(lyrics.line(4), None);
     }
@@ -331,7 +339,7 @@ mod tests {
             return Ok(());
         };
         let mut position = Duration::ZERO;
-        while let Some(next) = lyrics.next_change(position) {
+        while let Some(next) = lyrics.next_change(position, Duration::MAX) {
             prop_assert!(next > position);
             let before = lyrics.at(position);
             position = next;

@@ -205,7 +205,7 @@ fn content<'a>(entry: &'a Entry, contents: Contents<'a>, look: &'a Look) -> Elem
         },
         (Copied::Files(files), _) => {
             let name = files.first().and_then(|file| file.file_name());
-            let name = name.unwrap_or_default().to_string_lossy().into_owned();
+            let name = first(&name.unwrap_or_default().to_string_lossy());
             let mut content = column![
                 glyph(symbol::FOLDER, look)
                     .size(look.resolved.theme.text.detail * 2.0)

@@ -414,7 +414,11 @@ impl Board {
     pub(super) fn next_line(&self, track: Option<&Track>, now: Instant) -> Option<Instant> {
         let track = track.filter(|track| track.is_playing)?;
         let position = track.position(now);
-        let next = self.song.lyrics.as_ref()?.next_change(position)?;
+        let next = self
+            .song
+            .lyrics
+            .as_ref()?
+            .next_change(position, track.length)?;
         now.checked_add(next.saturating_sub(position))
     }
 
