@@ -130,11 +130,14 @@ fn add<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
                 Ok(draft) => draft.at.strftime("%a %-d %b, %H:%M").to_string(),
                 Err(problem) => problem.to_string(),
             });
-    let Some(hint) = hint else {
-        return field.into();
+    let hint: Element<'a, Event> = match hint {
+        Some(hint) => container(small(hint, look).color(muted(look)))
+            .padding([0.0, 14.0 * scale])
+            .into(),
+        // Without it, the field would move to another place in the column and lose the keyboard.
+        None => Space::new().into(),
     };
-    let hint = container(small(hint, look).color(muted(look)));
-    column![hint.padding([0.0, 14.0 * scale]), field]
+    column![hint, field]
         .spacing(4.0 * scale)
         .into()
 }

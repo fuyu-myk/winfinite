@@ -19,7 +19,7 @@ use winfinite_ui::reminders::when::Draft;
 use winfinite_ui::shelf::Item;
 use winfinite_ui::view::island::Event;
 use winfinite_ui::view::pages::{
-    Event as Page, NoticeEvent, OverviewEvent, ReminderEvent, ShelfEvent,
+    ClipboardEvent, Event as Page, NoticeEvent, OverviewEvent, ReminderEvent, ShelfEvent,
 };
 use winfinite_ui::view::panels;
 
@@ -291,4 +291,25 @@ fn files_can_be_dragged_from_the_shelf() {
         panic!("{events:?}");
     };
     assert_eq!(*file, root().join("Report 2026.docx"));
+}
+
+#[test]
+fn fields_keep_the_keyboard_while_typing() {
+    let mut stage = full();
+    let now = stage.now;
+    stage.island.open(Some(Tab::Reminders), now);
+    stage.type_into((-120.0, 275.0), "tea in 5 min", |stage, event| {
+        if let Event::Page(Page::Reminders(ReminderEvent::Typed(text))) = event {
+            stage.pages.draft = text;
+        }
+    });
+    assert_eq!(stage.pages.draft, "tea in 5 min");
+
+    stage.island.open(Some(Tab::Clipboard), now);
+    stage.type_into((120.0, 73.0), "olive xyz", |stage, event| {
+        if let Event::Page(Page::Clipboard(ClipboardEvent::Typed(text))) = event {
+            stage.pages.clips.look_for(text);
+        }
+    });
+    assert_eq!(stage.pages.clips.search(), "olive xyz");
 }

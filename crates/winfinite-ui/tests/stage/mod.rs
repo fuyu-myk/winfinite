@@ -1,9 +1,14 @@
 //! Shows the island without a window.
 #![allow(dead_code)]
 
-use iced::Theme;
+use iced::advanced::clipboard::Null;
+use iced::advanced::renderer::Headless;
+use iced::futures::executor::block_on;
+use iced::mouse::Cursor;
 use iced::widget::image::Handle;
-use iced_test::simulator::Simulator;
+use iced::{Point, Theme};
+use iced_test::runtime::user_interface::{Cache, UserInterface};
+use iced_test::simulator::{self, Simulator};
 use jiff::Zoned;
 use jiff::civil::{Weekday, date};
 use std::time::{Duration, Instant};
@@ -101,20 +106,16 @@ impl Stage {
         )
     }
 
-    /// Draws the island in this shape and returns what the clicks on these points caused.
-    pub fn show(&self, name: &str, shape: Shape, clicks: &[(f32, f32)]) -> Vec<Event> {
-        let content = self.ground.clone().without_background();
-        let pill = self.pill();
-        let size = window(&self.ground);
-        let scene = Scene {
+    fn scene<'a>(&'a self, shape: Shape, content: &'a Look, pill: &'a Pill) -> Scene<'a> {
+        Scene {
             island: &self.island,
             shape,
             goal: self.goal(),
-            window: size,
+            window: window(&self.ground),
             ground: &self.ground,
-            look: &content,
+            look: content,
             leaving: None,
-            pill: &pill,
+            pill,
             pages: &self.pages,
             facts: Facts {
                 track: self.island.track(),
@@ -129,7 +130,47 @@ impl Stage {
             },
             launcher: &self.launcher,
             icons: &self.icons,
-        };
+        }
+    }
+
+    /// Clicks on a point and types. The island is drawn again after each letter, as in the app.
+    pub fn type_into(
+        &mut self,
+        (x, y): (f32, f32),
+        text: &str,
+        mut react: impl FnMut(&mut Stage, Event),
+    ) {
+        let size = window(&self.ground);
+        let cursor = Cursor::Available(Point::new(size.width / 2.0 + x, y));
+        let backend = Some("tiny-skia");
+        let renderer = <iced::Renderer as Headless>::new(self.ground.font, 14.0.into(), backend);
+        let mut renderer = block_on(renderer).unwrap();
+        let mut cache = Cache::default();
+        let click = simulator::click().collect();
+        let letters = text.chars();
+        let letters = letters.map(|letter| simulator::typewrite(&letter.to_string()).collect());
+        for events in std::iter::once(click).chain(letters) {
+            let events: Vec<iced::Event> = events;
+            let mut messages = Vec::new();
+            let content = self.ground.clone().without_background();
+            let pill = self.pill();
+            let scene = self.scene(self.goal(), &content, &pill);
+            let mut ui: UserInterface<'_, Event, Theme, iced::Renderer> =
+                UserInterface::build(view(&scene), size, cache, &mut renderer);
+            ui.update(&events, cursor, &mut renderer, &mut Null, &mut messages);
+            cache = ui.into_cache();
+            for message in messages {
+                react(self, message);
+            }
+        }
+    }
+
+    /// Draws the island in this shape and returns what the clicks on these points caused.
+    pub fn show(&self, name: &str, shape: Shape, clicks: &[(f32, f32)]) -> Vec<Event> {
+        let content = self.ground.clone().without_background();
+        let pill = self.pill();
+        let size = window(&self.ground);
+        let scene = self.scene(shape, &content, &pill);
         let mut ui = Simulator::with_size(iced::Settings::default(), size, view(&scene));
         // Lighter than the island, so that its outline shows.
         let desktop = iced::theme::Palette {
@@ -142,8 +183,8 @@ impl Stage {
             assert!(picture.matches_image(path).unwrap());
         }
         for (x, y) in clicks {
-            ui.point_at(iced::Point::new(size.width / 2.0 + x, *y));
-            ui.simulate(iced_test::simulator::click());
+            ui.point_at(Point::new(size.width / 2.0 + x, *y));
+            ui.simulate(simulator::click());
         }
         ui.into_messages().collect()
     }

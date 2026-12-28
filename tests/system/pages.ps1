@@ -32,6 +32,13 @@ function Close-Page {
     Check 'closes' (Wait-Closed)
     Start-Sleep -Milliseconds 700
 }
+# Programs give up if someone else holds the clipboard for too long.
+function Copy-It($Name, $Action) {
+    $problem = ''
+    try { & $Action } catch { $problem = "$_" }
+    Check "$Name can be copied" (-not $problem) $problem
+    Start-Sleep -Milliseconds 600
+}
 function Test-Saved($File, $Text) { (Get-Content "$Folder\$File" -Raw -ErrorAction Ignore) -match $Text }
 
 Check 'the desktop is empty' (Close-Greetings) ([Desk]::InFront())
@@ -82,21 +89,17 @@ Save-Picture 'clipboard off'
 Click-Page 280 174
 Check 'the history can be switched on' (Wait-Until 3 { Test-Saved 'settings.toml' 'keeps_clipboard = true' })
 Close-Page
-Set-Clipboard 'Bread, olive oil and tomatoes'
-Start-Sleep -Milliseconds 400
-Set-Clipboard 'https://github.com/iced-rs/iced'
-Start-Sleep -Milliseconds 400
+Copy-It 'a text' { Set-Clipboard 'Bread, olive oil and tomatoes' }
+Copy-It 'a link' { Set-Clipboard 'https://github.com/iced-rs/iced' }
 $drawing = New-Object Drawing.Bitmap 320, 200
 $canvas = [Drawing.Graphics]::FromImage($drawing)
 $canvas.Clear([Drawing.Color]::SteelBlue)
 $canvas.FillEllipse([Drawing.Brushes]::Orange, 90, 40, 120, 120)
-[Windows.Forms.Clipboard]::SetImage($drawing)
-Start-Sleep -Milliseconds 600
+Copy-It 'a picture' { [Windows.Forms.Clipboard]::SetImage($drawing) }
 'content' | Set-Content "$Files\from\one.txt"
 $list = New-Object Collections.Specialized.StringCollection
 $list.Add("$Files\from\one.txt") | Out-Null
-[Windows.Forms.Clipboard]::SetFileDropList($list)
-Start-Sleep -Milliseconds 600
+Copy-It 'a file' { [Windows.Forms.Clipboard]::SetFileDropList($list) }
 Open-Page 'Clipboard'
 Save-Picture 'clipboard'
 Click-Page 146 65
