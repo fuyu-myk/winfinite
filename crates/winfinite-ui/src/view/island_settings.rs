@@ -37,9 +37,9 @@ pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Ev
             Event::Page(PageChoice::FindLyrics(wanted))
         }),
         small(
-            "For each piece that plays, this sends its title, artist, album and length to \
-             lrclib.net, a free service. Like any website, it also sees your internet address. \
-             Nothing is sent while this is off.",
+            "For each piece that plays, videos in a browser included, this sends its title, artist, \
+             album and length to lrclib.net, a free service. Like any website, it also sees your \
+             internet address. Nothing is sent while this is off.",
             look
         ),
         folder.spacing(GAP),

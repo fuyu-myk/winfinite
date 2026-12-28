@@ -88,6 +88,7 @@ someone can see them and music plays.
 
 The bars compare each tone with the loudest one of the last seconds, so quiet and loud music look
 alike. Windows hands over the sound before its volume and mute are applied.
+It stays in memory for less than a fifth of a second.
 
 The clipboard history needs a click before it starts. It lives in memory. Pinned entries are
 encrypted with the key of the Windows account. Copies are skipped if they carry one of the marks that
@@ -97,7 +98,7 @@ The file shelf remembers paths. Whether a file was moved or copied is up to the 
 it, so the shelf looks again afterwards.
 
 Lyrics are the only reason for a connection. They are off at first, and the switch says what is sent
-and to whom.
+and to whom. A file in the chosen folder always wins, so nothing is asked for it.
 
 ## The widgets' windows
 

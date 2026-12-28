@@ -139,7 +139,7 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 
 ## Privacy
 
-WinFinite connects to the internet for one thing, and only if you switch it on: the lyrics of the current song. It then sends the title, artist, album and length to [LRCLIB](https://lrclib.net), which also sees your internet address, as every website does. Lyrics from your own `.lrc` files need no connection.
+WinFinite connects to the internet for one thing, and only if you switch it on: the lyrics of the current song. It then sends the title, artist, album and length to [LRCLIB](https://lrclib.net), which also sees your internet address, as every website does. Browsers report videos like songs, so that includes their titles. Lyrics from your own `.lrc` files need no connection.
 
 The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
 
