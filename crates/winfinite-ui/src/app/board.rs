@@ -151,7 +151,11 @@ impl Board {
     }
 
     pub(super) fn set_apps(&mut self, apps: &[InstalledApp], usage: &UsageHistory, now: i64) {
-        let known = |key: &&str| apps.iter().map(|app| Item::App(app.clone())).find(|app| app.key() == **key);
+        let known = |key: &&str| {
+            apps.iter()
+                .map(|app| Item::App(app.clone()))
+                .find(|app| app.key() == **key)
+        };
         let ranked = usage.ranked(now);
         self.pages.apps = ranked.iter().filter_map(known).take(FAVOURITES).collect();
     }

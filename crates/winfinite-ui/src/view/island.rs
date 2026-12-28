@@ -1,8 +1,8 @@
 use crate::icon_store::IconStore;
 use crate::island::motion::Shape;
+use crate::island::pages::Pages;
 use crate::island::reveal::Reveal;
 use crate::island::timer::countdown;
-use crate::island::pages::Pages;
 use crate::island::{Activity, Face, Island, Tab};
 use crate::launcher::Launcher;
 use crate::look::Look;
@@ -192,13 +192,7 @@ fn page_size(tab: Tab, pages: &Pages, has_battery: bool, look: &Look) -> Size {
     Size::new(pages::WIDTH, TABS + height + 2.0 * EDGE) * scale(look)
 }
 
-pub fn shape(
-    face: Face,
-    pill: &Pill,
-    pages: &Pages,
-    launcher: &Launcher,
-    look: &Look,
-) -> Shape {
+pub fn shape(face: Face, pill: &Pill, pages: &Pages, launcher: &Launcher, look: &Look) -> Shape {
     let scale = scale(look);
     match face {
         Face::Pill => Shape {
@@ -222,7 +216,12 @@ pub fn window(look: &Look) -> Size {
     let scale = scale(look);
     Size::new(
         (search.width.max(pages::WIDTH * scale) + 2.0 * SWING).ceil(),
-        (search.height.max((TABS + pages::TALLEST + 2.0 * EDGE) * scale) + GAP + SWING).ceil(),
+        (search
+            .height
+            .max((TABS + pages::TALLEST + 2.0 * EDGE) * scale)
+            + GAP
+            + SWING)
+            .ceil(),
     )
 }
 

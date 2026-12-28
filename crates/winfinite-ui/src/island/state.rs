@@ -313,7 +313,11 @@ impl Island {
         if self.alert.is_some_and(|(_, since)| is_over(since, ALERT)) {
             self.alert = None;
         }
-        if self.notice.as_ref().is_some_and(|(_, since)| is_over(*since, NEWS)) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, since)| is_over(*since, NEWS))
+        {
             self.notice = None;
         }
         if matches!(self.offer, Offer::Taken(since) if is_over(since, DROPPED)) {

@@ -72,6 +72,8 @@ pub enum Message {
     /// The mouse moved to this height while it holds something, or let it go.
     Dragged(window::Id, Drag),
     Escape(window::Id),
+    /// The mouse came or left.
+    Hovered(window::Id, bool),
     Track(Option<Track>),
     /// The tones that play now.
     Bands(Bands),
@@ -293,7 +295,8 @@ impl App {
             Message::Dragged(id, drag) if id == self.window => self.on_drag(drag),
             Message::Dragged(id, drag) => self.drag_widget(id, matches!(drag, Drag::At(_))),
             Message::Escape(id) if id == self.window => self.leave(),
-            Message::Escape(_) => Task::none(),
+            Message::Hovered(id, is_inside) if id == self.window => self.on_hover(is_inside),
+            Message::Escape(_) | Message::Hovered(..) => Task::none(),
             Message::Track(track) => self.on_track(track),
             Message::Bands(bands) => {
                 if let Some(live) = &mut self.live {

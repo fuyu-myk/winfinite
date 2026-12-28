@@ -1,6 +1,6 @@
 //! The state of the settings window. Anything that reaches outside it is returned as an [`Effect`].
 
-use crate::settings::{Backend, ServiceChoice, Settings};
+use crate::settings::{Backend, PageChoice, ServiceChoice, Settings};
 use crate::widget::Kind;
 use std::path::{Path, PathBuf};
 use winfinite_platform::hotkey::Hotkey;
@@ -12,15 +12,17 @@ pub enum Tab {
     #[default]
     General,
     Look,
+    Island,
     Desktop,
     Files,
     Windows,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::General,
         Tab::Look,
+        Tab::Island,
         Tab::Desktop,
         Tab::Files,
         Tab::Windows,
@@ -30,7 +32,8 @@ impl Tab {
         match self {
             Tab::General => "General",
             Tab::Look => "Look",
-            Tab::Desktop => "Desktop",
+            Tab::Island => "Island",
+            Tab::Desktop => "Widgets",
             Tab::Files => "Files",
             Tab::Windows => "Windows",
         }
@@ -59,6 +62,8 @@ pub enum Event {
     LightTheme(ThemeChoice),
     MatchWindows(bool),
     Island(bool),
+    Page(PageChoice),
+    PickLyricsFolder,
     Widget(Kind, bool),
     ThemeName(String),
     ThemeFont(String),
@@ -96,6 +101,7 @@ pub enum Effect {
     ConfigureService(Vec<String>),
     PickImport,
     PickExport,
+    PickLyricsFolder,
     Tweak(&'static str, bool),
     CleanUp,
 }
@@ -239,6 +245,11 @@ impl Page {
             }
             Event::StartWithWindows(wanted) => Effect::StartWithWindows(wanted),
             Event::Island(wanted) => changed(&mut settings.island, wanted),
+            Event::Page(choice) => {
+                settings.pages.choose(choice);
+                Effect::Changed
+            }
+            Event::PickLyricsFolder => Effect::PickLyricsFolder,
             Event::Widget(kind, wanted) => {
                 changed(&mut settings.widgets.entry(kind).or_default().is_on, wanted)
             }

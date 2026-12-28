@@ -123,12 +123,13 @@ fn add<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
             border: border::rounded(height / 2.0),
             ..container::Style::default()
         });
-    let hint = pages
-        .understood(contents.facts.time.datetime())
-        .map(|understood| match understood {
-            Ok(draft) => draft.at.strftime("%a %-d %b, %H:%M").to_string(),
-            Err(problem) => problem.to_string(),
-        });
+    let hint =
+        pages
+            .understood(contents.facts.time.datetime())
+            .map(|understood| match understood {
+                Ok(draft) => draft.at.strftime("%a %-d %b, %H:%M").to_string(),
+                Err(problem) => problem.to_string(),
+            });
     let Some(hint) = hint else {
         return field.into();
     };
@@ -214,7 +215,12 @@ fn choices<'a>(
                 look.palette().text
             };
             let name = small(name.clone(), look).color(look.color(color));
-            cell(container(name).center(Fill).into(), None, event.clone(), look)
+            cell(
+                container(name).center(Fill).into(),
+                None,
+                event.clone(),
+                look,
+            )
         }))
         .height(Fill)
         .into()
@@ -233,9 +239,11 @@ fn days<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     });
     let days: Vec<Date> = pages.calendar.days(pages.start).collect();
     let weeks = days.chunks(7).map(|week| {
-        row(week.iter().map(|day| number(*day, today, &marked, pages, look)))
-            .height(Fill)
-            .into()
+        row(week
+            .iter()
+            .map(|day| number(*day, today, &marked, pages, look)))
+        .height(Fill)
+        .into()
     });
     column![row(names)].extend(weeks).height(Fill).into()
 }
@@ -311,7 +319,11 @@ fn cell<'a>(
             }
         })
         .on_press(event);
-    container(button).center_x(Fill).height(Fill).width(Fill).into()
+    container(button)
+        .center_x(Fill)
+        .height(Fill)
+        .width(Fill)
+        .into()
 }
 
 #[cfg(test)]

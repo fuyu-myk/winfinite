@@ -9,7 +9,7 @@ use super::{App, Message};
 use crate::island::Front;
 use crate::look::Look;
 use crate::page::{self, Page};
-use crate::settings::Settings;
+use crate::settings::{PageChoice, Settings};
 use crate::view::launcher as launcher_view;
 use crate::widget::{Kind, is_on};
 use crate::{cleanup, system};
@@ -130,6 +130,7 @@ impl App {
             Effect::ConfigureService(arguments) => self.configure_service(arguments),
             Effect::PickImport => return pick(false),
             Effect::PickExport => return pick(true),
+            Effect::PickLyricsFolder => return pick_lyrics_folder(),
             Effect::Tweak(id, wanted) => {
                 if let Err(e) = system::set_tweak(&self.folder, id, wanted) {
                     self.page.complain(format!("Nothing was changed: {e}."));
@@ -208,7 +209,12 @@ impl App {
     fn switch_island(&mut self) -> Task<Message> {
         let start = |live| {
             let (settings, mailbox) = (&self.settings, &self.mailbox);
-            let board = Board::start(&self.folder, settings, week_start(&self.preferences), mailbox);
+            let board = Board::start(
+                &self.folder,
+                settings,
+                week_start(&self.preferences),
+                mailbox,
+            );
             IslandWindow::new(live, board)
         };
         let live = self.live.as_ref().filter(|_| self.settings.island);
@@ -265,6 +271,16 @@ impl App {
 /// Whether anything is shown that follows the time and what is going on.
 pub(super) fn needs_live(settings: &Settings) -> bool {
     settings.island || Kind::ALL.iter().any(|kind| is_on(&settings.widgets, *kind))
+}
+
+fn pick_lyrics_folder() -> Task<Message> {
+    Task::perform(rfd::AsyncFileDialog::new().pick_folder(), |folder| {
+        let folder = folder.map(|folder| folder.path().to_string_lossy().into_owned());
+        Message::Page(match folder {
+            Some(folder) => page::Event::Page(PageChoice::LyricsFolder(folder)),
+            None => page::Event::Ignored,
+        })
+    })
 }
 
 fn pick(is_export: bool) -> Task<Message> {

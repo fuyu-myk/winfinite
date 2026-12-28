@@ -21,7 +21,9 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     let accent = look.color(known.accent.unwrap_or(look.palette().accent));
     let picture = stack![
         container(cover(facts, COVER * scale, look)),
-        container(badge(contents, look)).align_right(Fill).align_bottom(Fill)
+        container(badge(contents, look))
+            .align_right(Fill)
+            .align_bottom(Fill)
     ]
     .width((COVER + 7.0) * scale)
     .height((COVER + 5.0) * scale);

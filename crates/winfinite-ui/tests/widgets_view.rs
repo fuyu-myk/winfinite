@@ -74,6 +74,7 @@ impl Stage {
             battery: self.battery,
             cover: self.cover.as_ref(),
             seek: None,
+            bands: None,
             beat: 0.7,
             now: self.now,
             time: &self.time,

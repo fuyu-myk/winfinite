@@ -4,6 +4,7 @@ use super::board::Board;
 use super::live::Live;
 use super::windows::with_handle;
 use super::{App, Message};
+use crate::island::hover::Hover;
 use crate::island::motion::{Fade, Motion, Shape};
 use crate::island::{Activity, Face, Front, Island, Shown};
 use crate::launcher::Launcher;
@@ -29,6 +30,7 @@ pub enum Drag {
 
 pub(super) struct IslandWindow {
     pub(super) board: Board,
+    pub(super) hover: Hover,
     handle: Option<Handle>,
     size: Size,
     motion: Motion,
@@ -49,6 +51,7 @@ impl IslandWindow {
         let content = live.look.clone().without_background();
         IslandWindow {
             board,
+            hover: Hover::default(),
             handle: None,
             size: island_view::window(&live.look),
             motion: Motion::resting(island_view::gone(&live.look)),
@@ -231,7 +234,8 @@ impl App {
             island.settle(live, &self.launcher);
             shown = shown.and(island.shown(live));
             is_moving = island.is_moving();
-            also = island.board.next_change(&live.time, live.now);
+            let next = island.board.next_change(&live.time, live.now);
+            also = next.into_iter().chain(island.hover.due()).min();
         }
         live.sleep(shown, is_moving, also);
         Task::none()
@@ -250,7 +254,7 @@ impl App {
         if !self.is_visible && self.island.is_some() {
             self.launcher.reset();
         }
-        self.settle()
+        self.follow_hover().unwrap_or_else(|| self.settle())
     }
 
     pub(super) fn island_ready(&mut self, handle: Handle) -> Task<Message> {
@@ -388,18 +392,15 @@ impl App {
     }
 
     pub(super) fn on_island(&mut self, event: Event) -> Task<Message> {
-        let now = Instant::now();
-        let Some((island, live)) = self.parts() else {
+        let Some(island) = &mut self.island else {
             return Task::none();
         };
         match event {
             Event::Launcher(event) => return self.on_launcher(event),
             Event::Pressed => island.is_pressed = true,
-            Event::Released if island.is_pressed => {
-                island.change(live, |rules| rules.open(None, now));
-            }
+            Event::Released if island.is_pressed => return self.open_page(None),
             Event::Released => {}
-            Event::Open(tab) => return self.open_page(tab),
+            Event::Open(tab) => return self.open_page(Some(tab)),
             Event::AskToHide(activity) => {
                 island.asked = Some(activity);
                 if let Some(desktop) = &self.desktop {
@@ -473,6 +474,9 @@ impl App {
         if matches!(live.rules.face(), Face::Open(_)) {
             events.push(event::listen_with(escape));
         }
+        if self.settings.pages.opens_on_hover {
+            events.push(event::listen_with(hover));
+        }
         Subscription::batch(events)
     }
 }
@@ -494,6 +498,14 @@ fn drag(event: iced::Event, _: event::Status, window: window::Id) -> Option<Mess
         | iced::Event::Touch(touch::Event::FingerMoved { position, .. }) => {
             Some(Message::Dragged(window, Drag::At(position.y)))
         }
+        _ => None,
+    }
+}
+
+fn hover(event: iced::Event, _: event::Status, window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(mouse::Event::CursorEntered) => Some(Message::Hovered(window, true)),
+        iced::Event::Mouse(mouse::Event::CursorLeft) => Some(Message::Hovered(window, false)),
         _ => None,
     }
 }

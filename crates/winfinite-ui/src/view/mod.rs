@@ -1,5 +1,6 @@
 pub mod drawn;
 pub mod island;
+mod island_settings;
 pub mod launcher;
 pub mod pages;
 pub mod panels;

@@ -346,7 +346,9 @@ mod tests {
 
     #[test]
     fn any_text_is_survived() {
-        for text in ["é:é", "at", "in", "in a", "on", ":", "pm", "0pm 13pm", "24 24"] {
+        for text in [
+            "é:é", "at", "in", "in a", "on", ":", "pm", "0pm 13pm", "24 24",
+        ] {
             read(text).ok();
         }
         let long = read(&format!("{} 7pm", "ü ".repeat(4000))).unwrap();

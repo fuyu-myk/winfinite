@@ -155,7 +155,10 @@ mod tests {
         let calendar = Calendar::new(date(2026, 12, 7)).zoom_out().zoom_out();
         assert!(calendar.years().any(|year| year == 2024));
         let calendar = calendar.open_year(2024);
-        assert_eq!((calendar.zoom, calendar.title()), (Zoom::Months, "2024".to_owned()));
+        assert_eq!(
+            (calendar.zoom, calendar.title()),
+            (Zoom::Months, "2024".to_owned())
+        );
         let calendar = calendar.open_month(2);
         assert_eq!(calendar.title(), "February 2024");
         let calendar = calendar.choose(date(2024, 3, 1));

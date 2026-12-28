@@ -46,16 +46,34 @@ pub struct Pages {
     pub lyrics_folder: String,
 }
 
+/// One change to [`Pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageChoice {
+    Show(Tab, bool),
+    OpenOnHover(bool),
+    KeepClipboard(bool),
+    FindLyrics(bool),
+    LyricsFolder(String),
+}
+
 impl Pages {
     pub fn shown(&self) -> Vec<Tab> {
         let is_shown = |tab: &Tab| !self.hidden.contains(tab);
         Tab::ALL.into_iter().filter(is_shown).collect()
     }
 
-    pub fn show(&mut self, tab: Tab, is_shown: bool) {
-        self.hidden.retain(|hidden| *hidden != tab);
-        if !is_shown {
-            self.hidden.push(tab);
+    pub fn choose(&mut self, choice: PageChoice) {
+        match choice {
+            PageChoice::Show(tab, is_shown) => {
+                self.hidden.retain(|hidden| *hidden != tab);
+                if !is_shown {
+                    self.hidden.push(tab);
+                }
+            }
+            PageChoice::OpenOnHover(wanted) => self.opens_on_hover = wanted,
+            PageChoice::KeepClipboard(wanted) => self.keeps_clipboard = wanted,
+            PageChoice::FindLyrics(wanted) => self.finds_lyrics = wanted,
+            PageChoice::LyricsFolder(folder) => self.lyrics_folder = folder,
         }
     }
 }
@@ -210,10 +228,10 @@ mod tests {
     fn pages_can_be_hidden_and_shown_again() {
         let mut pages = Pages::default();
         assert_eq!(pages.shown(), Tab::ALL);
-        pages.show(Tab::Shelf, false);
-        pages.show(Tab::Shelf, false);
+        pages.choose(PageChoice::Show(Tab::Shelf, false));
+        pages.choose(PageChoice::Show(Tab::Shelf, false));
         assert!(!pages.shown().contains(&Tab::Shelf));
-        pages.show(Tab::Shelf, true);
+        pages.choose(PageChoice::Show(Tab::Shelf, true));
         assert_eq!(pages, Pages::default());
         let newer = "[pages]\nhidden = [\"music\", \"weather\"]";
         let read: Settings = toml::from_str(newer).unwrap();

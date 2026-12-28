@@ -3,7 +3,7 @@ use crate::launcher::Launcher;
 use crate::look::Look;
 use crate::page::{Event, Page, Tab, TweakRow};
 use crate::settings::{Backend, Settings};
-use crate::view::launcher;
+use crate::view::{island_settings, launcher};
 use crate::widget::{Kind, is_on};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
@@ -15,7 +15,7 @@ use winfinite_theme::{COLOR_SLOTS, NUMBERS, Surface};
 
 const TEXT: f32 = 14.0;
 const SMALL: f32 = 12.5;
-const GAP: f32 = 10.0;
+pub(super) const GAP: f32 = 10.0;
 const MARGIN: f32 = 24.0;
 const LABEL_WIDTH: f32 = 170.0;
 
@@ -45,6 +45,7 @@ pub fn view<'a>(
     let content = match page.tab {
         Tab::General => general(page, settings, look),
         Tab::Look => look_tab(page, settings, look),
+        Tab::Island => island_settings::view(settings, look),
         Tab::Desktop => desktop(settings, look),
         Tab::Files => files(page, settings, look),
         Tab::Windows => windows(page, look),
@@ -73,16 +74,16 @@ fn solid(theme: &Theme) -> container::Style {
     container::background(theme.palette().background)
 }
 
-fn heading<'a>(title: &'a str) -> Element<'a, Event> {
+pub(super) fn heading<'a>(title: &'a str) -> Element<'a, Event> {
     text(title).size(TEXT + 3.0).into()
 }
 
-fn small<'a>(content: impl text::IntoFragment<'a>, look: &Look) -> Element<'a, Event> {
+pub(super) fn small<'a>(content: impl text::IntoFragment<'a>, look: &Look) -> Element<'a, Event> {
     let muted = look.color(look.palette().muted);
     text(content).size(SMALL).color(muted).into()
 }
 
-fn action<'a>(
+pub(super) fn action<'a>(
     label: impl text::IntoFragment<'a>,
     event: Event,
     look: &'a Look,
@@ -100,7 +101,7 @@ fn labelled<'a>(label: &'a str, control: impl Into<Element<'a, Event>>) -> Eleme
         .into()
 }
 
-fn switch<'a>(
+pub(super) fn switch<'a>(
     label: &'a str,
     is_on: bool,
     event: impl Fn(bool) -> Event + 'a,
@@ -180,17 +181,6 @@ fn desktop<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
         })
     });
     column![
-        heading("Island"),
-        switch(
-            "Show the island at the top of the desktop",
-            settings.island,
-            Event::Island
-        ),
-        small(
-            "It shows the time, music and timers, and the search opens from it. It leaves while a \
-             program is in front.",
-            look
-        ),
         heading("Widgets"),
         small(
             "They stay on the desktop, behind your programs. Drag them where you like, and \

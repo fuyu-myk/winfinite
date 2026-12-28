@@ -68,11 +68,7 @@ impl Tile {
     pub fn width(self) -> usize {
         match self {
             Tile::Clock | Tile::Day | Tile::Timer | Tile::Battery | Tile::Shelf => 1,
-            Tile::Music
-            | Tile::Reminders
-            | Tile::Apps
-            | Tile::Notifications
-            | Tile::Clipboard => 2,
+            Tile::Music | Tile::Reminders | Tile::Apps | Tile::Notifications | Tile::Clipboard => 2,
         }
     }
 }
@@ -92,7 +88,13 @@ impl Default for Overview {
     fn default() -> Self {
         Overview {
             is_most_used: false,
-            tiles: vec![Tile::Clock, Tile::Day, Tile::Music, Tile::Reminders, Tile::Apps],
+            tiles: vec![
+                Tile::Clock,
+                Tile::Day,
+                Tile::Music,
+                Tile::Reminders,
+                Tile::Apps,
+            ],
             opened: BTreeMap::new(),
         }
     }

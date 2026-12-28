@@ -1,4 +1,4 @@
-use super::{Contents, age, bold, card, muted, pill, quiet, scroll};
+use super::{Contents, Ground, age, bold, card, muted, pill, quiet, scroll};
 use crate::look::Look;
 use crate::view::panels::{scale, small, symbol};
 use iced::widget::{Space, button, column, container, row};
@@ -36,7 +36,7 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         .spacing(14.0 * scale(look))
         .align_x(Center);
     if let Some(action) = action {
-        content = content.push(pill(small(action, look), true, Event::Ask, look));
+        content = content.push(pill(small(action, look), Ground::Always, Event::Ask, look));
     }
     container(content).center(Fill).into()
 }
@@ -56,7 +56,12 @@ fn list<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         let note = small("Nothing new", look).color(muted(look));
         return column![title, container(note).center(Fill)].into();
     }
-    title = title.push(pill(small("Clear all", look), false, Event::Clear, look));
+    title = title.push(pill(
+        small("Clear all", look),
+        Ground::Always,
+        Event::Clear,
+        look,
+    ));
     let now = SystemTime::from(contents.facts.time);
     let mut content = column![].spacing(6.0 * scale);
     for (app, notices) in pages.notices_by_app() {

@@ -1,5 +1,5 @@
 use super::music::press;
-use super::{Contents, Event as PageEvent, bold, boxed, muted, pill, quiet, scroll};
+use super::{Contents, Event as PageEvent, Ground, bold, boxed, muted, pill, quiet, scroll};
 use crate::island::Tab;
 use crate::island::pages::Pages;
 use crate::island::tile::{COLUMNS, Tile};
@@ -237,7 +237,9 @@ fn apps<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
             .on_press(PageEvent::Overview(Event::Launch(index)))
             .into()
     });
-    container(row(icons).spacing(2.0 * scale)).center(Fill).into()
+    container(row(icons).spacing(2.0 * scale))
+        .center(Fill)
+        .into()
 }
 
 /// All tiles, with a mark on those that were chosen.
@@ -245,16 +247,20 @@ fn choice<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
     let scale = scale(look);
     let overview = &pages.overview;
     let mode = |name, is_most_used: bool| {
-        let is_chosen = overview.is_most_used == is_most_used;
-        let event = Event::MostUsed(is_most_used);
-        pill(small(name, look), is_chosen, event, look)
+        let ground = Ground::of(overview.is_most_used == is_most_used);
+        pill(
+            small(name, look),
+            ground,
+            Event::MostUsed(is_most_used),
+            look,
+        )
     };
     let title = row![
         bold("Show on this page", 1.15, look),
         Space::new().width(Fill),
         mode("My choice", false),
         mode("Most used", true),
-        pill(small("Done", look), false, Event::Arrange, look),
+        pill(small("Done", look), Ground::Always, Event::Arrange, look),
     ]
     .spacing(6.0 * scale)
     .align_y(Center);
@@ -281,7 +287,12 @@ fn choice<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
             ]
             .spacing(8.0 * scale)
             .align_y(Center);
-            pill(content, is_shown, Event::Toggle(tile), look)
+            let ground = if is_shown {
+                Ground::Chosen
+            } else {
+                Ground::Always
+            };
+            pill(content, ground, Event::Toggle(tile), look)
         });
     let tiles = row(tiles).spacing(8.0 * scale).wrap();
     column![title, scroll(tiles.vertical_spacing(8.0 * scale))]

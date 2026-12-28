@@ -89,7 +89,7 @@ fn every_tab_draws_and_changes_need_a_second_click() {
         }
         if tab == Tab::Desktop {
             // On the second switch, whose label can't be searched for.
-            ui.point_at(iced::Point::new(40.0, 250.0));
+            ui.point_at(iced::Point::new(40.0, 165.0));
             ui.simulate(iced_test::simulator::click());
             let seen: Vec<Event> = ui.into_messages().collect();
             assert!(matches!(seen[..], [Event::Widget(Kind::Calendar, true)]));

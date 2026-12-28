@@ -17,7 +17,7 @@ use crate::look::Look;
 use iced::font::Weight;
 use iced::widget::text::{IntoFragment, Wrapping};
 use iced::widget::{Text, button, container, scrollable, text};
-use iced::{Background, Center, Color, Element, Fill, Font, Size, border};
+use iced::{Background, Border, Center, Color, Element, Fill, Font, Size, border};
 
 /// Room for the pages between the tabs and the lower edge.
 pub const WIDTH: f32 = 560.0;
@@ -43,7 +43,7 @@ pub struct Contents<'a> {
 pub fn height(tab: Tab, pages: &Pages, has_battery: bool) -> f32 {
     match tab {
         Tab::Overview => overview::height(pages, has_battery),
-        Tab::Music if pages.music.lyrics.is_some() => 196.0,
+        Tab::Music if pages.music.lyrics.is_some() => 186.0,
         Tab::Music => 148.0,
         Tab::Timer => 128.0,
         Tab::Reminders => 230.0,
@@ -114,10 +114,29 @@ fn quiet<'a, E: Clone + 'a>(symbol: char, event: E, look: &'a Look) -> Element<'
         .into()
 }
 
+/// How a button with round ends looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    Always,
+    /// Only while the mouse is over it, for what can be chosen.
+    Hovered,
+    Chosen,
+}
+
+impl Ground {
+    fn of(is_chosen: bool) -> Ground {
+        if is_chosen {
+            Ground::Chosen
+        } else {
+            Ground::Hovered
+        }
+    }
+}
+
 /// A button with a text and round ends.
 fn pill<'a, E: Clone + 'a>(
     content: impl Into<Element<'a, E>>,
-    is_chosen: bool,
+    ground: Ground,
     event: E,
     look: &'a Look,
 ) -> Element<'a, E> {
@@ -128,16 +147,24 @@ fn pill<'a, E: Clone + 'a>(
         .style(move |_, status| {
             let palette = look.palette();
             let is_hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let mut style = look.chip(is_chosen, status);
-            style.text_color = look.color(palette.text);
-            if !look.is_high_contrast() {
-                style.border.width = 0.0;
+            let color = match ground {
+                Ground::Chosen if look.is_high_contrast() => Some(palette.selection),
+                Ground::Chosen => Some(palette.accent.with_opacity(0.32)),
+                _ if is_hovered => Some(palette.selection),
+                Ground::Always => Some(palette.chip),
+                Ground::Hovered => None,
+            };
+            let edge = look.is_high_contrast() && ground != Ground::Hovered;
+            button::Style {
+                background: color.map(|color| Background::Color(look.color(color))),
+                text_color: look.color(palette.text),
+                border: Border {
+                    color: look.color(palette.accent),
+                    width: f32::from(u8::from(edge)),
+                    radius: border::radius(height / 2.0),
+                },
+                ..button::Style::default()
             }
-            if is_hovered || is_chosen {
-                style.background = Some(Background::Color(look.color(palette.selection)));
-            }
-            style.border.radius = border::radius(height / 2.0);
-            style
         })
         .on_press(event)
         .into()

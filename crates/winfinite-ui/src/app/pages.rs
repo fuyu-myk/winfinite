@@ -3,13 +3,16 @@
 use super::board::News;
 use super::{App, ICON_SCALE, Message, unix_now};
 use crate::island::Tab;
+use crate::island::hover::Wish;
 use crate::item::Command;
 use crate::reminders::calendar::Calendar;
 use crate::view::pages::{Event, NoticeEvent, OverviewEvent, ReminderEvent};
 use crate::view::panels;
 use iced::Task;
+use jiff::Zoned;
 use jiff::civil::Weekday;
 use std::thread;
+use std::time::Instant;
 use winfinite_platform::preferences::Preferences;
 use winfinite_platform::shell::{self, Action};
 
@@ -21,7 +24,9 @@ impl App {
     /// What went wrong on the pages since the last call.
     pub(super) fn take_problems(&mut self) -> Vec<String> {
         let island = self.island.as_mut();
-        island.map_or(Vec::new(), |island| std::mem::take(&mut island.board.problems))
+        island.map_or(Vec::new(), |island| {
+            std::mem::take(&mut island.board.problems)
+        })
     }
 
     pub(super) fn on_news(&mut self, news: News) -> Task<Message> {
@@ -31,27 +36,53 @@ impl App {
         self.settle()
     }
 
-    /// Opens a page because someone chose it.
-    pub(super) fn open_page(&mut self, tab: Tab) -> Task<Message> {
+    /// Opens the page that someone chose, or the one that fits best now.
+    pub(super) fn open_page(&mut self, tab: Option<Tab>) -> Task<Message> {
+        let now = Instant::now();
+        self.change_rules(|rules| rules.open(tab, now));
         if let Some(island) = &mut self.island {
             let pages = &mut island.board.pages;
             pages.is_arranging = false;
-            if tab == Tab::Reminders {
-                pages.calendar = Calendar::new(jiff::Zoned::now().date());
+            pages.calendar = Calendar::new(Zoned::now().date());
+            if let Some(tab) = tab {
+                pages.overview.count(tab);
+                island.board.save_overview();
             }
-            pages.overview.count(tab);
-            island.board.save_overview();
         }
-        self.change_rules(|rules| rules.open(Some(tab), std::time::Instant::now()));
         self.request_page_icons();
         self.settle()
     }
 
+    /// The mouse came to the island or left it.
+    pub(super) fn on_hover(&mut self, is_inside: bool) -> Task<Message> {
+        let now = Instant::now();
+        let is_wanted = self.settings.pages.opens_on_hover;
+        if let Some(island) = self.island.as_mut().filter(|_| is_wanted) {
+            if is_inside {
+                island.hover.enter(now);
+            } else {
+                island.hover.leave(now);
+            }
+        }
+        self.settle()
+    }
+
+    /// What the mouse wants by resting on the island or by staying away.
+    pub(super) fn follow_hover(&mut self) -> Option<Task<Message>> {
+        let (island, live) = self.island.as_mut().zip(self.live.as_ref())?;
+        let is_kept = self.had_focus || live.seek.is_some();
+        let wish = island
+            .hover
+            .wish(Instant::now(), live.rules.face(), is_kept);
+        wish.map(|wish| match wish {
+            Wish::Open => self.open_page(None),
+            Wish::Close => self.close_island(),
+        })
+    }
+
     pub(super) fn list_favourites(&mut self) {
         if let Some(island) = &mut self.island {
-            island
-                .board
-                .set_apps(&self.apps, &self.usage, unix_now());
+            island.board.set_apps(&self.apps, &self.usage, unix_now());
             self.request_page_icons();
         }
     }
@@ -65,7 +96,7 @@ impl App {
 
     pub(super) fn on_page_of_island(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Open(tab) => return self.open_page(tab),
+            Event::Open(tab) => return self.open_page(Some(tab)),
             Event::Panel(event) => self.on_panel(event),
             Event::Overview(event) => return self.on_overview(event),
             Event::Reminders(event) => self.on_reminders(event),
