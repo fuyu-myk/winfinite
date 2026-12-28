@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, clipboard, sound, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, pages, widgets, clipboard, sound, smoothness, installer, everything]
 
 permissions:
   contents: read
@@ -130,6 +130,27 @@ jobs:
         if: always()
         with:
           name: pictures-island
+          path: pictures
+          retention-days: 7
+
+  pages:
+    if: inputs.job == 'all' || inputs.job == 'pages'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --bins
+      - name: Use the pages of the island
+        shell: pwsh
+        run: tests/system/pages.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-pages
           path: pictures
           retention-days: 7
 

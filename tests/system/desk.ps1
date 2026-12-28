@@ -174,6 +174,24 @@ public static class Desk {
         for (var next = GetWindow(other, 2); next != IntPtr.Zero; next = GetWindow(next, 2)) if (next == window) return true;
         return false;
     }
+    public static void Hold(int x, int y) {
+        SetCursorPos(x + 2, y);
+        System.Threading.Thread.Sleep(60);
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+    }
+    public static void Glide(int x, int y) {
+        Point from;
+        GetCursorPos(out from);
+        for (int step = 1; step <= 30; step++) {
+            System.Threading.Thread.Sleep(15);
+            SetCursorPos(from.X + (x - from.X) * step / 30, from.Y + (y - from.Y) * step / 30);
+        }
+    }
+    public static void Release() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point place);
     public static void Drag(int x, int y, int toX, int toY) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(80);

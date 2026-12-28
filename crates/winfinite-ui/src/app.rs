@@ -1,5 +1,6 @@
 mod board;
 mod island_window;
+mod launcher_window;
 mod live;
 mod pages;
 mod settings_window;
@@ -12,7 +13,7 @@ use self::live::Live;
 use self::pages::week_start;
 use self::settings_window::needs_live;
 use self::widget_windows::Widgets;
-use self::windows::{open_main_window, with_handle};
+use self::windows::open_main_window;
 use crate::icon_store::IconStore;
 use crate::item::{Command, Item, Ranking};
 use crate::keys::Press;
@@ -44,7 +45,7 @@ use winfinite_platform::media::Track;
 use winfinite_platform::preferences::{self, Preferences};
 use winfinite_platform::shell::{self, Action, ShellError};
 use winfinite_platform::spectrum::Bands;
-use winfinite_platform::window::{Handle, activate, apply_surface, place_under_cursor};
+use winfinite_platform::window::Handle;
 use winfinite_theme::{Library, resolve};
 
 /// Installed apps are listed again when the launcher opens after this long.
@@ -532,99 +533,6 @@ impl App {
             let near = near.skip(self.launcher.first()).take(self.rows() + 1);
             self.icons.request(near, size);
         }
-    }
-
-    fn follow_selection(&self) -> Task<Message> {
-        let row = self.look.resolved.theme.layout.row_height;
-        let offset = iced::widget::scrollable::AbsoluteOffset {
-            x: 0.0,
-            y: self.launcher.first() as f32 * row,
-        };
-        operation::scroll_to(launcher_view::RESULTS, offset)
-    }
-
-    /// Makes the window as tall as its content.
-    fn fit(&mut self) -> Task<Message> {
-        if self.island.is_some() {
-            return self.settle();
-        }
-        let size = launcher_view::size(&self.launcher, &self.look);
-        if size == self.window_size {
-            return Task::none();
-        }
-        self.window_size = size;
-        window::resize(self.window, size)
-    }
-
-    fn show(&mut self) -> Task<Message> {
-        self.is_visible = true;
-        self.searcher.wake();
-        self.launcher.reset();
-        self.list_apps();
-        self.watch.watch(Some(self.theme_file()));
-        if self.island.is_some() {
-            let opened = self.open_search();
-            return Task::batch([self.search(String::new()), opened]);
-        }
-        self.had_focus = false;
-        self.start_fade();
-        let search = self.search(String::new());
-        let tallest = launcher_view::tallest(&self.look);
-        let window = self.window;
-        let place = with_handle(window, move |handle| {
-            place_under_cursor(handle, tallest.width, tallest.height);
-        });
-        let activate = with_handle(window, |handle| {
-            activate(handle);
-        });
-        Task::batch([
-            search,
-            self.dress()
-                .chain(place)
-                .chain(window::set_mode(window, window::Mode::Windowed))
-                .chain(activate)
-                .chain(operation::focus(launcher_view::INPUT)),
-        ])
-    }
-
-    fn start_fade(&mut self) {
-        let duration = u64::from(self.look.resolved.theme.motion.milliseconds);
-        self.faded = (duration > 0).then(|| Look {
-            strength: 0.0,
-            ..self.look.clone()
-        });
-        self.fade = Animation::new(false)
-            .easing(Easing::EaseOut)
-            .duration(Duration::from_millis(duration))
-            .go(true, Instant::now());
-    }
-
-    fn hide(&mut self) -> Task<Message> {
-        self.is_visible = false;
-        self.faded = None;
-        self.searcher.rest();
-        if self.settings_window.is_none() {
-            self.watch.watch(None);
-        }
-        if self.island.is_some() {
-            return self.close_island();
-        }
-        self.launcher.reset();
-        let hide = window::set_mode(self.window, window::Mode::Hidden);
-        hide.chain(self.fit())
-    }
-
-    /// Applies the theme's window material.
-    fn dress(&mut self) -> Task<Message> {
-        if self.island.is_some() {
-            return Task::none();
-        }
-        let surface = self.look.resolved.theme.surface;
-        let radius = self.look.resolved.theme.shape.radius;
-        let is_dark = self.look.palette().is_dark;
-        with_handle(self.window, move |handle| {
-            apply_surface(handle, surface, is_dark, radius);
-        })
     }
 
     fn run(&mut self, command: Command) -> Task<Message> {
