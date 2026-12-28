@@ -2,7 +2,7 @@
 
 use crate::media::clean_to;
 use std::cmp::Reverse;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// Programs can send as many as they like.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -13,8 +13,6 @@ const MOST_LINES: usize = 5;
 const LONGEST_TITLE: usize = 200;
 #[cfg_attr(not(windows), allow(dead_code))]
 const LONGEST_TEXT: usize = 500;
-#[cfg_attr(not(windows), allow(dead_code))]
-const SECOND_CHANCES: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -47,15 +45,6 @@ fn arrange(mut notices: Vec<Notice>, own: Option<&str>) -> Vec<Notice> {
     notices
 }
 
-/// Whether a notification needn't be read again. A program that is just starting or updating can
-/// leave gaps at first, and some notifications really have no text.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn is_settled(notice: &Notice, now: SystemTime) -> bool {
-    let has_gaps = notice.title.is_empty() || notice.app_id.is_empty();
-    let age = now.duration_since(notice.arrived).unwrap_or_default();
-    !has_gaps || age > SECOND_CHANCES
-}
-
 /// The first line is the title. The others become one.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn title_and_text(lines: impl IntoIterator<Item = String>) -> (String, String) {
@@ -74,7 +63,7 @@ pub use system::Notifications;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{Access, MOST_LINES, Notice, arrange, is_settled, title_and_text};
+    use super::{Access, MOST_LINES, Notice, arrange, title_and_text};
     use crate::com::Com;
     use crate::media::{clean_to, wait};
     use std::collections::HashMap;
@@ -92,7 +81,7 @@ mod system {
     use windows::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, PWSTR, Result, w};
+    use windows::core::{PWSTR, Result, w};
 
     const PAUSE: Duration = Duration::from_secs(2);
     /// Windows removes notifications a moment after it was asked to.
@@ -120,6 +109,14 @@ mod system {
     }
 
     type Newest = Arc<Mutex<Option<SystemTime>>>;
+
+    /// Asking for the program takes longer than all the rest, so it is kept for the next look. The
+    /// texts aren't, because programs can change them.
+    struct Sent {
+        arrived: SystemTime,
+        app: String,
+        app_id: String,
+    }
 
     impl Notifications {
         /// Reports the newest first, now and after each change.
@@ -192,12 +189,12 @@ mod system {
             return report(Access::Missing, Vec::new());
         };
         let own = own_id();
-        let mut read = HashMap::new();
+        let mut senders = HashMap::new();
         let mut known = None;
         let mut failures = 0;
         let mut pause = PAUSE;
         loop {
-            let look = look(&mut read);
+            let look = look(&mut senders);
             failures = if look.is_ok() { 0 } else { failures + 1 };
             let now = match look {
                 Ok((access, notices)) => Some((access, arrange(notices, own.as_deref()))),
@@ -228,8 +225,7 @@ mod system {
         }
     }
 
-    /// Reading the texts takes far longer than the list, so `read` keeps them for the next look.
-    fn look(read: &mut HashMap<u32, Notice>) -> Result<(Access, Vec<Notice>)> {
+    fn look(senders: &mut HashMap<u32, Sent>) -> Result<(Access, Vec<Notice>)> {
         let listener = Listener::Current()?;
         let access = match listener.GetAccessStatus()? {
             Status::Allowed => Access::Allowed,
@@ -237,21 +233,44 @@ mod system {
             _ => Access::Unasked,
         };
         if access != Access::Allowed {
-            read.clear();
+            senders.clear();
             return Ok((access, Vec::new()));
         }
-        let now = SystemTime::now();
-        let mut before = mem::take(read);
+        let mut before = mem::take(senders);
+        let mut notices = Vec::new();
         for held in wait(listener.GetNotificationsAsync(NotificationKinds::Toast))? {
             let id = held.Id()?;
             let arrived = arrived(&held);
-            let notice = match before.remove(&id) {
-                Some(notice) if notice.arrived == arrived && is_settled(&notice, now) => notice,
-                _ => read_one(&held, id, arrived),
-            };
-            read.insert(id, notice);
+            let sent = before.remove(&id).filter(|sent| sent.arrived == arrived);
+            // Unknown for programs that were removed.
+            let sent = sent.or_else(|| sender_of(&held, arrived).ok());
+            // Some have only a picture.
+            let (title, text) = title_and_text(lines(&held).unwrap_or_default());
+            let (app, app_id) = sent.as_ref().map_or_else(Default::default, |sent| {
+                (sent.app.clone(), sent.app_id.clone())
+            });
+            notices.push(Notice {
+                id,
+                app,
+                app_id,
+                title,
+                text,
+                arrived,
+            });
+            senders.extend(sent.map(|sent| (id, sent)));
         }
-        Ok((access, read.values().cloned().collect()))
+        Ok((access, notices))
+    }
+
+    fn sender_of(held: &UserNotification, arrived: SystemTime) -> Result<Sent> {
+        let app = held.AppInfo()?;
+        let app_id = app.AppUserModelId()?;
+        let name = app.DisplayInfo()?.DisplayName()?;
+        Ok(Sent {
+            arrived,
+            app: clean_to(&name.to_string_lossy(), LONGEST_NAME),
+            app_id: clean_to(&app_id.to_string_lossy(), LONGEST_NAME),
+        })
     }
 
     fn remove(id: u32) -> Result<()> {
@@ -275,26 +294,6 @@ mod system {
         let time = held.CreationTime().ok();
         time.and_then(|time| SystemTime::try_from(time).ok())
             .unwrap_or(SystemTime::UNIX_EPOCH)
-    }
-
-    fn read_one(held: &UserNotification, id: u32, arrived: SystemTime) -> Notice {
-        // Some have only a picture.
-        let (title, text) = title_and_text(lines(held).unwrap_or_default());
-        // Unknown for programs that were removed.
-        let app = held.AppInfo().ok();
-        let app_id = app.as_ref().and_then(|app| app.AppUserModelId().ok());
-        let name = app.and_then(|app| app.DisplayInfo().ok()?.DisplayName().ok());
-        let short = |text: Option<HSTRING>| {
-            clean_to(&text.unwrap_or_default().to_string_lossy(), LONGEST_NAME)
-        };
-        Notice {
-            id,
-            app: short(name),
-            app_id: short(app_id),
-            title,
-            text,
-            arrived,
-        }
     }
 
     fn lines(held: &UserNotification) -> Result<Vec<String>> {
@@ -348,6 +347,7 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn notice(id: u32, app_id: &str, seconds: u64) -> Notice {
         Notice {
@@ -393,20 +393,6 @@ mod tests {
         );
         assert_eq!(texts(&["\u{202e}", "Anna"]), pair("Anna", ""));
         assert_eq!(texts(&[]), pair("", ""));
-    }
-
-    #[test]
-    fn gaps_are_read_again_for_a_while() {
-        let full = notice(1, "mail", 100);
-        let gap = Notice {
-            title: String::new(),
-            ..full.clone()
-        };
-        assert!(is_settled(&full, full.arrived));
-        assert!(!is_settled(&notice(1, "", 100), full.arrived));
-        assert!(!is_settled(&gap, full.arrived + SECOND_CHANCES));
-        assert!(is_settled(&gap, full.arrived + SECOND_CHANCES * 2));
-        assert!(!is_settled(&gap, SystemTime::UNIX_EPOCH));
     }
 
     #[test]
