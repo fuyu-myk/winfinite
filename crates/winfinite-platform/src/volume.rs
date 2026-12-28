@@ -9,6 +9,8 @@ const GATHER: Duration = Duration::from_millis(30);
 /// A slider that is dragged knows its own place. It only needs to hear where it ended.
 #[cfg_attr(not(windows), allow(dead_code))]
 const SETTLE: Duration = Duration::from_millis(150);
+#[cfg_attr(not(windows), allow(dead_code))]
+const TRY_AGAIN: Duration = Duration::from_secs(2);
 /// So that a flood of commands can't keep the thread from carrying them out.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MOST_AT_ONCE: usize = 256;
@@ -43,6 +45,7 @@ struct News {
     is_changed: bool,
     is_other_device: bool,
     commands: Vec<Command>,
+    is_over: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -71,27 +74,27 @@ impl News {
     }
 }
 
-/// Waits until something arrives or until it is time to report. Returns nothing at the end.
+/// Waits until something arrives or until the given time.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn gather(signals: &Receiver<Signal>, due: Option<Instant>) -> Option<News> {
-    let mut news = News::default();
-    let first = match due.map(|due| due.saturating_duration_since(Instant::now())) {
-        None => signals.recv().ok()?,
+fn gather(signals: &Receiver<Signal>, until: Option<Instant>) -> News {
+    let first = match until.map(|until| until.saturating_duration_since(Instant::now())) {
+        None => signals.recv().unwrap_or(Signal::End),
         Some(left) => match signals.recv_timeout(left) {
             Ok(signal) => signal,
-            Err(RecvTimeoutError::Timeout) => return Some(news),
-            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => return News::default(),
+            Err(RecvTimeoutError::Disconnected) => Signal::End,
         },
     };
+    let mut news = News::default();
     for signal in std::iter::once(first).chain(signals.try_iter().take(MOST_AT_ONCE)) {
         match signal {
             Signal::Changed => news.is_changed = true,
             Signal::Device => news.is_other_device = true,
             Signal::Do(command) => news.add(command),
-            Signal::End => return None,
+            Signal::End => news.is_over = true,
         }
     }
-    Some(news)
+    news
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -107,7 +110,7 @@ mod system {
     #[cfg(test)]
     mod fake;
 
-    use super::{Command, Level, Signal, gather, valid_share};
+    use super::{Command, Level, Signal, TRY_AGAIN, gather, valid_share};
     use crate::com::Com;
     use crate::speakers::Speakers;
     use std::io;
@@ -178,9 +181,13 @@ mod system {
         let mut known = level(&knob);
         report(known);
         let mut due = None;
-        while let Some(news) = gather(signals, due) {
-            if news.is_other_device {
+        loop {
+            // New speakers may need a moment, and Windows doesn't say when they are ready.
+            let again = knob.is_none().then(|| Instant::now() + TRY_AGAIN);
+            let news = gather(signals, due.or(again));
+            if news.is_other_device || knob.is_none() {
                 knob = open();
+                due = due.or_else(|| knob.is_some().then(Instant::now));
             }
             for command in &news.commands {
                 if knob
@@ -192,18 +199,23 @@ mod system {
                     knob.as_ref().and_then(|knob| knob.run(*command).ok());
                 }
             }
+            if news.is_over {
+                return Ok(());
+            }
             let now = Instant::now();
             due = news.due(due, now);
             if due.is_some_and(|due| due <= now) {
                 due = None;
                 let level = level(&knob);
+                if level.is_none() {
+                    knob = None;
+                }
                 if level != known {
                     known = level;
                     report(known);
                 }
             }
         }
-        Ok(())
     }
 
     /// The volume of one pair of speakers.
@@ -319,14 +331,25 @@ mod tests {
         for command in commands {
             sender.send(Signal::Do(command)).unwrap();
         }
-        let news = gather(&signals, None).unwrap();
+        let news = gather(&signals, None);
         let expected = [Command::Set(0.2), Command::ToggleMute, Command::Set(0.4)];
         assert_eq!(news.commands, expected);
-        sender.send(Signal::Changed).unwrap();
+    }
+
+    #[test]
+    fn the_last_commands_still_count_at_the_end() {
+        let (sender, signals) = channel();
+        sender.send(Signal::Do(Command::Set(0.5))).unwrap();
         sender.send(Signal::End).unwrap();
-        assert_eq!(gather(&signals, None), None);
+        let expected = News {
+            commands: vec![Command::Set(0.5)],
+            is_over: true,
+            ..News::default()
+        };
+        assert_eq!(gather(&signals, None), expected);
         drop(sender);
-        assert_eq!(gather(&signals, None), None);
+        assert!(gather(&signals, None).is_over);
+        assert!(gather(&signals, Some(Instant::now())).is_over);
     }
 
     #[test]
@@ -338,7 +361,7 @@ mod tests {
                     while sender.send(Signal::Do(Command::ToggleMute)).is_ok() {}
                 },
             );
-        assert!(gather(&signals, None).unwrap().commands.len() <= MOST_AT_ONCE + 1);
+        assert!(gather(&signals, None).commands.len() <= MOST_AT_ONCE + 1);
         drop(signals);
         flood.join().unwrap();
     }
@@ -379,7 +402,7 @@ mod tests {
     fn waiting_ends_when_it_is_time_to_report() {
         let (_sender, signals) = channel();
         let due = Instant::now() + Duration::from_millis(5);
-        assert_eq!(gather(&signals, Some(due)), Some(News::default()));
+        assert_eq!(gather(&signals, Some(due)), News::default());
         assert!(Instant::now() >= due);
     }
 }

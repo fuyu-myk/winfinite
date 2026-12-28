@@ -47,9 +47,9 @@ mod system {
         WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_DISABLE_FEATURE,
         WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_SECURE_PROTOCOLS,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
-        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-        WinHttpSetTimeouts,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
     };
     use windows::core::{Error, HSTRING, PCWSTR, w};
 
@@ -201,24 +201,25 @@ mod system {
         let mut page = Vec::new();
         let mut part = vec![0_u8; 16 << 10];
         loop {
-            let mut count = 0;
-            // SAFETY: the buffer is writable and has the given size.
-            unsafe {
-                WinHttpReadData(
-                    request.0,
-                    part.as_mut_ptr().cast(),
-                    part.len() as u32,
-                    &raw mut count,
-                )
+            if started.elapsed() > LONGEST {
+                return Err(io::ErrorKind::TimedOut.into());
             }
-            .map_err(failure)?;
+            let (mut ready, mut count) = (0, 0);
+            // SAFETY: the outputs are writable, and no more is read than the buffer can hold.
+            // Asking for more than is ready would wait until all of it is there.
+            unsafe {
+                WinHttpQueryDataAvailable(request.0, &raw mut ready).map_err(failure)?;
+                let size = ready.min(part.len() as u32);
+                if size > 0 {
+                    let buffer = part.as_mut_ptr().cast();
+                    WinHttpReadData(request.0, buffer, size, &raw mut count).map_err(failure)?;
+                }
+            }
             let new = part.get(..count as usize).unwrap_or_default();
             if new.is_empty() {
                 return Ok(page);
             } else if page.len() + new.len() > LARGEST {
                 return Err(io::ErrorKind::FileTooLarge.into());
-            } else if started.elapsed() > LONGEST {
-                return Err(io::ErrorKind::TimedOut.into());
             }
             page.extend_from_slice(new);
         }
