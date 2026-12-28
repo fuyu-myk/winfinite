@@ -7,8 +7,8 @@ use windows::Win32::UI::Accessibility::{
     HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent, WINEVENTPROC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_REORDER, FindWindowW, GetDesktopWindow, GetWindowThreadProcessId,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, FindWindowW, GetDesktopWindow,
+    GetWindowThreadProcessId, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windows::core::w;
 
@@ -68,10 +68,10 @@ fn remove(hook: HWINEVENTHOOK) {
     unsafe { UnhookWinEvent(hook) }.ok().ok();
 }
 
-/// The process to listen to, or zero for all. Programs reorder their windows all the time, and only
-/// Explorer is of interest there.
+/// The process to listen to, or zero for all. Programs reorder and show their windows all the time,
+/// and only Explorer is of interest there.
 fn sender_of(event: u32) -> Option<u32> {
-    if event != EVENT_OBJECT_REORDER {
+    if !matches!(event, EVENT_OBJECT_REORDER | EVENT_OBJECT_SHOW) {
         return Some(0);
     }
     let mut process = 0;

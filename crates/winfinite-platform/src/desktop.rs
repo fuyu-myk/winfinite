@@ -28,6 +28,8 @@ pub enum DesktopEvent {
     RemoveWidget,
     /// A menu left the keyboard to nobody.
     MenuClosed,
+    /// Someone is back at the computer.
+    Unlocked,
 }
 
 /// What a menu is about.
@@ -73,6 +75,9 @@ mod system {
         HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::RemoteDesktop::{
+        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+    };
     use windows::Win32::System::Threading::{
         CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
@@ -95,8 +100,8 @@ mod system {
         SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
         WM_DWMCOLORIZATIONCOLORCHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
-        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
-        WS_POPUP,
+        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+        WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_UNLOCK,
     };
     use windows::core::{PCWSTR, w};
     use winfinite_core::DISPLAY_NAME;
@@ -312,6 +317,8 @@ mod system {
                     Some(instance),
                     None,
                 )?;
+                // If it fails, alerts that nobody saw aren't repeated.
+                WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION).ok();
                 (window, RegisterWindowMessageW(w!("TaskbarCreated")))
             };
             let state = Rc::new(State {
@@ -355,6 +362,9 @@ mod system {
                     return false;
                 }
                 WM_TIMECHANGE => (self.events)(DesktopEvent::TimeChanged),
+                WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_UNLOCK => {
+                    (self.events)(DesktopEvent::Unlocked);
+                }
                 WM_SETTINGCHANGE if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize => {
                     (self.events)(DesktopEvent::WallpaperChanged);
                     return false;
@@ -370,8 +380,11 @@ mod system {
                     self.unregister();
                     self.hooks.clear();
                     self.remove_tray_icon();
-                    // SAFETY: ends the message loop of this thread.
-                    unsafe { PostQuitMessage(0) };
+                    // SAFETY: the window still exists. Then ends the message loop of this thread.
+                    unsafe {
+                        WTSUnRegisterSessionNotification(self.window).ok();
+                        PostQuitMessage(0);
+                    }
                 }
                 // Explorer restarted and lost all tray icons.
                 _ if message == self.taskbar_created => {

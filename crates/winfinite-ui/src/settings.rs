@@ -1,4 +1,5 @@
-use crate::widget;
+use crate::island::Tab;
+use crate::{dock, store, widget};
 use serde::{Deserialize, Serialize};
 use winfinite_core::DISPLAY_NAME;
 use winfinite_platform::hotkey::Hotkey;
@@ -24,8 +25,63 @@ pub struct Settings {
     /// What was last chosen here. The service keeps its own copy, which only administrators can
     /// change.
     pub service: ServiceChoice,
+    pub pages: Pages,
     #[serde(deserialize_with = "widget::read_choices")]
     pub widgets: widget::Choices,
+    #[serde(deserialize_with = "dock::options::read")]
+    pub dock: dock::options::Options,
+}
+
+/// What the open island offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pages {
+    #[serde(deserialize_with = "store::read_known")]
+    pub hidden: Vec<Tab>,
+    /// Opens the island without a click.
+    pub opens_on_hover: bool,
+    /// Remembers what is copied until the program ends, and pinned entries for longer.
+    pub keeps_clipboard: bool,
+    /// Reads the notifications that Windows holds.
+    pub shows_notifications: bool,
+    /// Asks lrclib.net for the lyrics of what plays.
+    pub finds_lyrics: bool,
+    /// A folder with `.lrc` files.
+    pub lyrics_folder: String,
+}
+
+/// One change to [`Pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageChoice {
+    Show(Tab, bool),
+    OpenOnHover(bool),
+    KeepClipboard(bool),
+    ShowNotifications(bool),
+    FindLyrics(bool),
+    LyricsFolder(String),
+}
+
+impl Pages {
+    pub fn shown(&self) -> Vec<Tab> {
+        let is_shown = |tab: &Tab| !self.hidden.contains(tab);
+        Tab::ALL.into_iter().filter(is_shown).collect()
+    }
+
+    pub fn choose(&mut self, choice: PageChoice) {
+        match choice {
+            PageChoice::Show(tab, is_shown) => {
+                self.hidden.retain(|hidden| *hidden != tab);
+                if !is_shown {
+                    self.hidden.push(tab);
+                }
+            }
+            PageChoice::OpenOnHover(wanted) => self.opens_on_hover = wanted,
+            PageChoice::KeepClipboard(wanted) => self.keeps_clipboard = wanted,
+            PageChoice::ShowNotifications(wanted) => self.shows_notifications = wanted,
+            PageChoice::FindLyrics(wanted) => self.finds_lyrics = wanted,
+            PageChoice::LyricsFolder(folder) => self.lyrics_folder = folder,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +173,9 @@ impl Default for Settings {
             paused_apps: Vec::new(),
             remember_opened: true,
             service: ServiceChoice::default(),
+            pages: Pages::default(),
             widgets: widget::Choices::new(),
+            dock: dock::options::Options::default(),
         }
     }
 }
@@ -135,7 +193,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store;
     use crate::widget::{Choice, Kind, Place};
 
     #[test]
@@ -153,6 +210,14 @@ mod tests {
             hotkey: "Ctrl+Space".parse().unwrap(),
             backend: Backend::Everything,
             paused_apps: vec!["Discord".to_owned()],
+            pages: Pages {
+                hidden: vec![Tab::Timer],
+                opens_on_hover: true,
+                keeps_clipboard: true,
+                shows_notifications: true,
+                finds_lyrics: true,
+                lyrics_folder: "D:\\Lyrics".to_owned(),
+            },
             widgets: Kind::ALL
                 .into_iter()
                 .zip([None, Some(place)].into_iter().cycle())
@@ -168,6 +233,20 @@ mod tests {
     }
 
     #[test]
+    fn pages_can_be_hidden_and_shown_again() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.shown(), Tab::ALL);
+        pages.choose(PageChoice::Show(Tab::Shelf, false));
+        pages.choose(PageChoice::Show(Tab::Shelf, false));
+        assert!(!pages.shown().contains(&Tab::Shelf));
+        pages.choose(PageChoice::Show(Tab::Shelf, true));
+        assert_eq!(pages, Pages::default());
+        let newer = "[pages]\nhidden = [\"music\", \"weather\"]";
+        let read: Settings = toml::from_str(newer).unwrap();
+        assert_eq!(read.pages.hidden, [Tab::Music]);
+    }
+
+    #[test]
     fn widgets_from_another_version_are_skipped() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.toml");
@@ -179,6 +258,18 @@ mod tests {
             settings.widgets.into_keys().collect::<Vec<_>>(),
             [Kind::Clock]
         );
+    }
+
+    #[test]
+    fn a_damaged_dock_costs_no_other_setting() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        for text in ["dock = 3", "[dock]\nicon = \"big\"\npins = 4\nedge = [1]"] {
+            std::fs::write(&path, format!("theme = \"slate\"\n{text}")).unwrap();
+            let (settings, error) = store::load::<Settings>(&path);
+            assert_eq!((settings.theme.as_str(), error), ("slate", None));
+            assert_eq!(settings.dock.icon, 30);
+        }
     }
 
     #[test]

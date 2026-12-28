@@ -18,7 +18,7 @@ pub const GAP: f32 = 16.0;
 const RADIUS: f32 = 28.0;
 const DAY: Size = Size::new(25.0, 20.0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// The mouse button went down where nothing else is.
     Held,

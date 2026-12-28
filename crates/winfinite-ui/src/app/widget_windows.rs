@@ -1,6 +1,7 @@
 //! The parts of the app that belong to the widgets.
 
 use super::live::Live;
+use super::pages::week_start;
 use super::windows::{announce, open_window};
 use super::{App, Message};
 use crate::island::{Front, Shown};
@@ -11,7 +12,6 @@ use crate::view::widgets::{self as widgets_view, Event};
 use crate::widget::layout::{Carried, carry_over, first_free, snap, untangle};
 use crate::widget::{Kind, Place, is_on};
 use iced::{Element, Size, Task, window};
-use jiff::civil::Weekday;
 use std::time::{Duration, Instant};
 use winfinite_platform::desktop::Subject;
 use winfinite_platform::pinned::{self, Frame, Room};
@@ -144,7 +144,7 @@ impl App {
             match (known, is_on(&self.settings.widgets, kind)) {
                 (None, true) => {
                     let size = widgets_view::size(kind, &live.look);
-                    let (id, opened) = open_window(size, window::Level::Normal);
+                    let (id, opened) = open_window(size, window::Level::Normal, false);
                     self.widgets.windows.push(WidgetWindow {
                         kind,
                         id,
@@ -324,8 +324,7 @@ impl App {
 
     pub(super) fn widget_view(&self, id: window::Id) -> Option<Element<'_, Message>> {
         let (widget, live) = self.widgets.find(id).zip(self.live.as_ref())?;
-        let start = Weekday::from_monday_zero_offset(self.preferences.week_start)
-            .unwrap_or(Weekday::Monday);
+        let start = week_start(&self.preferences);
         let view = widgets_view::view(widget.kind, live.facts(), start, &live.look);
         Some(view.map(move |event| Message::Widget(id, event)))
     }

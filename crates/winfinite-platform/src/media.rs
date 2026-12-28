@@ -21,6 +21,9 @@ const LONGEST_TEXT: usize = 200;
 pub struct Track {
     pub title: String,
     pub artist: String,
+    pub album: String,
+    /// The program that plays it, as in `shell:AppsFolder\<app>`.
+    pub app: Option<String>,
     pub is_playing: bool,
     pub length: Duration,
     /// Where it was when it was last reported.
@@ -126,18 +129,25 @@ fn known_length(length: Duration) -> Duration {
     }
 }
 
-/// Keeps a text on one line and in its own order.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn clean(text: &str) -> String {
+    clean_to(text, LONGEST_TEXT)
+}
+
+/// Keeps a text on one line and in its own order.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn clean_to(text: &str, longest: usize) -> String {
     let turns = |letter: char| matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     text.trim()
         .chars()
         .map(|letter| if letter.is_whitespace() { ' ' } else { letter })
         .filter(|letter| !letter.is_control() && !turns(*letter))
-        .take(LONGEST_TEXT)
+        .take(longest)
         .collect()
 }
 
+#[cfg(windows)]
+pub(crate) use system::wait;
 pub use system::{Media, play_alarm};
 
 #[cfg(windows)]
@@ -288,16 +298,22 @@ mod system {
         if matches!(status, Status::Closed | Status::Stopped) {
             return None;
         }
-        let (title, artist, cover) = if let Some(known) = known {
+        let (title, artist, album, cover) = if let Some(known) = known {
             (
                 known.title.clone(),
                 known.artist.clone(),
+                known.album.clone(),
                 known.cover.clone(),
             )
         } else {
             let piece = wait(session.TryGetMediaPropertiesAsync()).ok()?;
             let text = |text: Result<HSTRING>| clean(&text.unwrap_or_default().to_string_lossy());
-            (text(piece.Title()), text(piece.Artist()), cover(&piece))
+            (
+                text(piece.Title()),
+                text(piece.Artist()),
+                text(piece.AlbumTitle()),
+                cover(&piece),
+            )
         };
         if title.is_empty() {
             return None;
@@ -313,12 +329,20 @@ mod system {
         Some(Track {
             title,
             artist,
+            album,
+            app: app_of(session),
             is_playing,
             length,
             position: position.saturating_add(age.unwrap_or_default()).min(length),
             reported: Instant::now(),
             cover,
         })
+    }
+
+    /// Programs without an entry in the start menu give their file name.
+    fn app_of(session: &Session) -> Option<String> {
+        let app = clean(&session.SourceAppUserModelId().ok()?.to_string_lossy());
+        (!app.is_empty()).then_some(app)
     }
 
     fn age(units: i64) -> Option<Duration> {
@@ -329,7 +353,8 @@ mod system {
         SystemTime::now().duration_since(reported).ok()
     }
 
-    fn wait<T: RuntimeType + 'static>(operation: Result<IAsyncOperation<T>>) -> Result<T> {
+    /// Gives up after a while.
+    pub fn wait<T: RuntimeType + 'static>(operation: Result<IAsyncOperation<T>>) -> Result<T> {
         let operation = operation?;
         let (sender, done) = sync_channel(1);
         operation.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
@@ -415,6 +440,8 @@ mod tests {
         let mut track = Track {
             title: "A".to_owned(),
             artist: "B".to_owned(),
+            album: String::new(),
+            app: None,
             is_playing: true,
             length: Duration::from_secs(100),
             position: Duration::from_secs(90),
@@ -481,6 +508,8 @@ mod tests {
         let before = Track {
             title: "A".to_owned(),
             artist: "B".to_owned(),
+            album: String::new(),
+            app: None,
             is_playing: true,
             length: Duration::from_secs(100),
             position: Duration::from_secs(10),

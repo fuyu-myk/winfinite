@@ -1,6 +1,7 @@
 //! The state of the settings window. Anything that reaches outside it is returned as an [`Effect`].
 
-use crate::settings::{Backend, ServiceChoice, Settings};
+use crate::dock;
+use crate::settings::{Backend, PageChoice, ServiceChoice, Settings};
 use crate::widget::Kind;
 use std::path::{Path, PathBuf};
 use winfinite_platform::hotkey::Hotkey;
@@ -12,16 +13,20 @@ pub enum Tab {
     #[default]
     General,
     Look,
+    Island,
     Desktop,
+    Dock,
     Files,
     Windows,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 7] = [
         Tab::General,
         Tab::Look,
+        Tab::Island,
         Tab::Desktop,
+        Tab::Dock,
         Tab::Files,
         Tab::Windows,
     ];
@@ -30,7 +35,9 @@ impl Tab {
         match self {
             Tab::General => "General",
             Tab::Look => "Look",
-            Tab::Desktop => "Desktop",
+            Tab::Island => "Island",
+            Tab::Desktop => "Widgets",
+            Tab::Dock => "Dock",
             Tab::Files => "Files",
             Tab::Windows => "Windows",
         }
@@ -59,7 +66,10 @@ pub enum Event {
     LightTheme(ThemeChoice),
     MatchWindows(bool),
     Island(bool),
+    Page(PageChoice),
+    PickLyricsFolder,
     Widget(Kind, bool),
+    Dock(dock::page::Event),
     ThemeName(String),
     ThemeFont(String),
     Surface(Surface),
@@ -96,6 +106,7 @@ pub enum Effect {
     ConfigureService(Vec<String>),
     PickImport,
     PickExport,
+    PickLyricsFolder,
     Tweak(&'static str, bool),
     CleanUp,
 }
@@ -162,7 +173,11 @@ pub struct Page {
     pub tab: Tab,
     pub hotkey: String,
     pub paused_app: String,
+    /// What was typed, which may not be a colour yet.
+    pub dock_color: String,
     pub starts_with_windows: bool,
+    /// It is switched off in the startup list of Windows, which counts more.
+    pub is_start_blocked: bool,
     pub service: ServiceChoice,
     pub themes: Vec<ThemeChoice>,
     pub draft: Draft,
@@ -180,7 +195,9 @@ impl Page {
             tab: Tab::default(),
             hotkey: settings.hotkey.to_string(),
             paused_app: String::new(),
+            dock_color: settings.dock.color.map(String::from).unwrap_or_default(),
             starts_with_windows: false,
+            is_start_blocked: false,
             service: settings.service.clone(),
             themes: list(library),
             draft,
@@ -239,8 +256,20 @@ impl Page {
             }
             Event::StartWithWindows(wanted) => Effect::StartWithWindows(wanted),
             Event::Island(wanted) => changed(&mut settings.island, wanted),
+            Event::Page(choice) => {
+                settings.pages.choose(choice);
+                Effect::Changed
+            }
+            Event::PickLyricsFolder => Effect::PickLyricsFolder,
             Event::Widget(kind, wanted) => {
                 changed(&mut settings.widgets.entry(kind).or_default().is_on, wanted)
+            }
+            Event::Dock(event) => {
+                if dock::page::update(event, &mut settings.dock, &mut self.dock_color) {
+                    Effect::Changed
+                } else {
+                    Effect::None
+                }
             }
             Event::RememberOpened(wanted) => changed(&mut settings.remember_opened, wanted),
             Event::ClearHistory => Effect::ClearHistory,

@@ -20,21 +20,54 @@ Press **Alt+Space**, type, press Enter.
 
 ## Island
 
-A small pill at the top of the desktop shows the time, the battery, the music that is playing and a timer. Its accent colour comes from your wallpaper. It leaves while a program is in front. Alt+Space still opens the search then, and a timer that ends shows for a moment.
+A small pill at the top of the desktop shows the time, the battery, the music that is playing, a timer and reminders that are due. Its accent colour comes from your wallpaper. It leaves while a program is in front. Alt+Space still opens the search then, and timers and reminders show for a moment.
+
+A click opens its pages:
+
+![The pages for the clipboard, files, notifications and reminders](docs/images/island.png)
+
+| Page | What it does |
+|---|---|
+| Overview | Shows the tiles you choose, or those of the pages you open most. The pencil changes them |
+| Music | Cover, player, position, volume, and bars that follow the sound however loud it is. Lyrics if you switch them on |
+| Clipboard | Keeps what you copy. Search it, filter it by kind, pin it, or click it to copy it again. Off until you switch it on |
+| File shelf | Holds files until you need them elsewhere. It comes out when you drag files from Explorer or the desktop. Take one or all of them, as a copy or a move |
+| Notifications | Shows what other programs tell you, removes one or all, and opens the program behind one. Off until you switch it on |
+| Reminders | Type `call mum 6pm`, `rent on friday` or `tea in 5 min`. The calendar marks days with reminders. Click the month to jump to another |
+| Timer | Counts down |
 
 | Do this | To |
 |---|---|
-| Click the pill | Open the music or the timer |
+| Click the pill | Open what goes on, or the overview |
 | Click elsewhere, or Esc | Close it |
 | Click the small circle beside it | Switch to the second activity |
 | Pull the pill down, or Alt+Space | Search |
 | Right-click the pill | Hide the music or the timer |
 
-Turn it off under Settings, Desktop. The launcher then opens in a window of its own.
+Settings, Island chooses the pages, opens the island as soon as the mouse rests on it, and turns it off. The launcher then opens in a window of its own.
+
+## Dock
+
+A bar of your own in place of the Windows taskbar, with Start, search, your programs, the battery and the time. Switch it on under Settings, Dock. WinFinite then also starts when you sign in. You can change the size of the icons, the edge, the colours, what is shown and more.
+
+![The dock with Start, search, three programs and the time](docs/images/dock.png)
+
+The Windows taskbar comes back when you switch the dock off, quit or uninstall WinFinite, and also if WinFinite crashes.
+
+| Do this | To |
+|---|---|
+| Click a program | Start it, bring it to the front or minimise it |
+| Middle-click it | Open another window |
+| Right-click it | Pin it, close it, or open the settings |
+| Drag a pinned program | Change the order |
+| Click the arrow | Show the Windows taskbar for a moment, with the icons beside its clock |
+| Click the time | Open Windows' notifications and calendar |
+
+Programs show how many notifications they have while the island shows notifications.
 
 ## Widgets
 
-A clock, a calendar, music, a timer and the battery can stay on the desktop, behind your programs. Switch on the ones you want under Settings, Desktop. Win+D shows them.
+A clock, a calendar, music, a timer and the battery can stay on the desktop, behind your programs. Switch on the ones you want under Settings, Widgets. Win+D shows them.
 
 | Do this | To |
 |---|---|
@@ -128,9 +161,15 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 
 ## Privacy
 
-WinFinite never connects to the internet. The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+WinFinite connects to the internet for one thing, and only if you switch it on: the lyrics of the current song. It then sends the title, artist, album and length to [LRCLIB](https://lrclib.net), which also sees your internet address, as every website does. Nothing is sent about what plays in a browser, because that can be any video. Lyrics from your own `.lrc` files need no connection.
 
-The island and the widgets read the current song from Windows' own media controls and don't store it.
+The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+
+The island and the widgets read the current song from Windows' own media controls and don't store it. While the bars on the music page are visible, WinFinite listens to what the speakers play, never to a microphone, and keeps none of it.
+
+The clipboard history stays in memory and is gone when WinFinite quits. Only pinned entries are saved, encrypted for your Windows account. Copies that a password manager marks as private are left out. The file shelf stores where the files are, not what is in them.
+
+While notifications are switched on, WinFinite reads the program, title, text and time of those that Windows holds. They stay in memory and are never saved, logged or sent. Removing one in the island also removes it in Windows. This needs no special rights: Windows lets every program you run read them, unless you turn that off for all of them under Settings, Privacy & security, Notifications.
 
 ## Known limits
 
@@ -141,6 +180,10 @@ The island and the widgets read the current song from Windows' own media control
 - The island and the widgets take no colour from a wallpaper on a server, because reading it would mean connecting there.
 - Music comes from programs that report it to Windows. Others don't show up.
 - The calendar shows the month, not your appointments.
+- A reminder that came due while the computer was off or asleep shows when it is back.
+- The clipboard history doesn't include formatting. Two copies within a fifth of a second count as one.
+- Clicking a notification opens its program, not the message.
+- The dock is only on the main screen. It doesn't show when a program asks for attention, and it can't control windows of programs that run as administrator.
 - Widgets can be used by touch, but only moved with a mouse or touchpad.
 - With Everything as the source, full-width and half-width forms match only partly.
 

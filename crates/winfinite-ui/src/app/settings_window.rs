@@ -1,13 +1,15 @@
 //! The parts of the app that belong to the settings window.
 
+use super::board::Board;
 use super::island_window::IslandWindow;
 use super::live::Live;
+use super::pages::week_start;
 use super::windows::{open_main_window, with_handle};
 use super::{App, Message};
 use crate::island::Front;
 use crate::look::Look;
 use crate::page::{self, Page};
-use crate::settings::Settings;
+use crate::settings::{PageChoice, Settings};
 use crate::view::launcher as launcher_view;
 use crate::widget::{Kind, is_on};
 use crate::{cleanup, system};
@@ -60,6 +62,7 @@ impl App {
             ..window::Settings::default()
         });
         self.settings_window = Some(id);
+        self.show_problems();
         opened
             .discard()
             .chain(with_handle(id, set_app_icon))
@@ -70,6 +73,7 @@ impl App {
         self.page.tweaks = system::tweaks(&self.folder);
         self.page.starts_with_windows =
             winfinite_platform::startup::is_enabled().unwrap_or_default();
+        self.page.is_start_blocked = winfinite_platform::startup::is_blocked().unwrap_or_default();
     }
 
     /// Edits that weren't saved are dropped.
@@ -114,6 +118,9 @@ impl App {
                 return self.refit();
             }
             Effect::Hotkey(hotkey) => self.set_hotkey(hotkey),
+            Effect::StartWithWindows(false) if self.dock.is_some() => self
+                .page
+                .complain("The dock needs this. Switch it off first."),
             Effect::StartWithWindows(wanted) => {
                 match winfinite_platform::startup::set_enabled(wanted) {
                     Ok(()) => self.page.starts_with_windows = wanted,
@@ -128,20 +135,28 @@ impl App {
             Effect::ConfigureService(arguments) => self.configure_service(arguments),
             Effect::PickImport => return pick(false),
             Effect::PickExport => return pick(true),
+            Effect::PickLyricsFolder => return pick_lyrics_folder(),
             Effect::Tweak(id, wanted) => {
                 if let Err(e) = system::set_tweak(&self.folder, id, wanted) {
                     self.page.complain(format!("Nothing was changed: {e}."));
                 }
                 self.page.tweaks = system::tweaks(&self.folder);
             }
-            Effect::CleanUp => match cleanup::run() {
-                Ok(()) => return iced::exit(),
-                Err(e) => {
-                    self.read_system();
-                    self.page
-                        .complain(format!("Not everything was removed: {e}"));
+            Effect::CleanUp => {
+                let closed = self.stop_dock();
+                if let Some(island) = &mut self.island {
+                    island.board.finish_saving();
                 }
-            },
+                match cleanup::run() {
+                    Ok(()) => return iced::exit(),
+                    Err(e) => {
+                        self.read_system();
+                        self.page
+                            .complain(format!("Not everything was removed: {e}"));
+                        return closed;
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -160,6 +175,7 @@ impl App {
         if let Some(live) = &mut self.live {
             live.dress(&self.look);
         }
+        self.dress_dock();
         Task::batch([self.dress_widgets(), self.dress_island()])
     }
 
@@ -175,7 +191,12 @@ impl App {
         if has_island != self.island.is_some() {
             tasks.push(self.switch_island());
         }
+        if let Some(island) = &mut self.island {
+            island.board.follow(&self.settings);
+        }
         tasks.push(self.update_widgets());
+        tasks.push(self.update_dock());
+        self.count_notices();
         Task::batch(tasks)
     }
 
@@ -201,8 +222,22 @@ impl App {
 
     /// The launcher and the island need different windows.
     fn switch_island(&mut self) -> Task<Message> {
+        let start = |live| {
+            let (settings, mailbox) = (&self.settings, &self.mailbox);
+            let board = Board::start(
+                &self.folder,
+                settings,
+                week_start(&self.preferences),
+                mailbox,
+            );
+            let mut island = IslandWindow::new(live, board);
+            // What plays is only reported when it changes.
+            island.board.set_track(live.rules.track(), true);
+            island
+        };
         let live = self.live.as_ref().filter(|_| self.settings.island);
-        self.island = live.map(IslandWindow::new);
+        self.island = live.map(start);
+        self.list_favourites();
         self.is_visible = false;
         self.had_focus = false;
         let close = window::close(self.window);
@@ -254,6 +289,16 @@ impl App {
 /// Whether anything is shown that follows the time and what is going on.
 pub(super) fn needs_live(settings: &Settings) -> bool {
     settings.island || Kind::ALL.iter().any(|kind| is_on(&settings.widgets, *kind))
+}
+
+fn pick_lyrics_folder() -> Task<Message> {
+    Task::perform(rfd::AsyncFileDialog::new().pick_folder(), |folder| {
+        let folder = folder.map(|folder| folder.path().to_string_lossy().into_owned());
+        Message::Page(match folder {
+            Some(folder) => page::Event::Page(PageChoice::LyricsFolder(folder)),
+            None => page::Event::Ignored,
+        })
+    })
 }
 
 fn pick(is_export: bool) -> Task<Message> {

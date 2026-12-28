@@ -4,6 +4,7 @@ use super::{Mailbox, Message};
 use crate::island::pacer::{Pace, Pacer};
 use crate::island::{Front, Island, Shown};
 use crate::look::Look;
+use crate::reminders::Reminder;
 use crate::view::panels::{Event, Facts, TimerEvent, cover_image};
 use iced::widget::image;
 use jiff::Zoned;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use std::{io, thread};
 use winfinite_platform::media::{Media, MediaCommand, Track, play_alarm};
 use winfinite_platform::power::{self, Battery};
+use winfinite_platform::spectrum::{Bands, Listener};
 use winfinite_platform::wallpaper;
 use winfinite_platform::window::{Handle, activate};
 use winfinite_theme::accent_of;
@@ -34,6 +36,9 @@ pub(super) struct Live {
     pacer: Pacer,
     media: Media,
     cover: Option<image::Handle>,
+    listener: Option<Listener>,
+    pub(super) bands: Option<Bands>,
+    mailbox: Mailbox,
     accent: Option<winfinite_theme::Color>,
     wallpaper: Reading,
     started: Instant,
@@ -70,6 +75,9 @@ impl Live {
             pacer,
             media,
             cover: None,
+            listener: None,
+            bands: None,
+            mailbox: mailbox.clone(),
             accent: None,
             wallpaper: Reading::Idle,
             started: now,
@@ -120,17 +128,29 @@ impl Live {
         self.now = Instant::now();
         self.time = Zoned::now();
         if self.rules.advance(self.now) {
-            // Without another thread it stays silent, but it still shows.
-            thread::Builder::new().spawn(play_alarm).ok();
+            sound();
         }
     }
 
-    pub(super) fn set_cover(&mut self, track: Option<&Track>) {
+    pub(super) fn remind(&mut self, due: Vec<Reminder>) {
+        if due.is_empty() {
+            return;
+        }
+        for reminder in due {
+            self.rules.remind(reminder.text, self.now);
+        }
+        sound();
+    }
+
+    /// Returns whether it is another one.
+    pub(super) fn set_cover(&mut self, track: Option<&Track>) -> bool {
         let cover = track.and_then(|track| track.cover.as_ref());
         let known = self.rules.track().and_then(|track| track.cover.as_ref());
-        if cover != known {
+        let is_other = cover != known;
+        if is_other {
             self.cover = cover.map(cover_image);
         }
+        is_other
     }
 
     pub(super) fn on_panel(&mut self, event: Event) {
@@ -152,6 +172,26 @@ impl Live {
                     TimerEvent::Cancel => timer.cancel(),
                 });
             }
+            // The island's own page takes care of these.
+            Event::Volume(_) | Event::Mute => {}
+        }
+    }
+
+    /// Listens to the music only while someone sees it.
+    fn listen(&mut self, is_wanted: bool) {
+        if is_wanted == self.listener.is_some() {
+            return;
+        }
+        self.bands = None;
+        let mailbox = self.mailbox.clone();
+        let start = || Listener::start(move |bands| mailbox.send(Message::Bands(bands))).ok();
+        self.listener = is_wanted.then(start).flatten();
+    }
+
+    pub(super) fn hear(&mut self, bands: Bands) {
+        if self.listener.is_some() {
+            self.bands = Some(bands);
+            self.now = Instant::now();
         }
     }
 
@@ -159,19 +199,22 @@ impl Live {
         self.rules.front() == Front::Desktop
     }
 
-    /// Wakes the app up when something that is shown changes next.
-    pub(super) fn sleep(&self, shown: Shown, is_moving: bool) {
+    /// Wakes the app up when something that is shown changes next, or at `also`.
+    pub(super) fn sleep(&mut self, shown: Shown, is_moving: bool, also: Option<Instant>) {
+        let is_playing = self.rules.track().is_some_and(|track| track.is_playing);
+        let has_beat = shown.bars && is_playing && self.is_animated();
+        self.listen(has_beat);
         self.pacer.set(if is_moving {
             Pace::Screen
         } else {
             let past = self.time.second() as u64 * 1000 + self.time.millisecond() as u64;
             let minute = self.now + Duration::from_millis(60_000_u64.saturating_sub(past).max(1));
             let next = self.rules.next_change(self.now, minute, shown);
-            let is_playing = self.rules.track().is_some_and(|track| track.is_playing);
-            let has_beat = shown.bars && is_playing && self.is_animated();
-            let beat = has_beat.then(|| self.now + BEAT);
+            // What is heard already asks for new pictures.
+            let beat = (has_beat && self.bands.is_none()).then(|| self.now + BEAT);
             next.into_iter()
                 .chain(beat)
+                .chain(also)
                 .min()
                 .map_or(Pace::Never, Pace::At)
         });
@@ -196,9 +239,15 @@ impl Live {
             battery: self.battery,
             cover: self.cover.as_ref(),
             seek: self.seek,
+            bands: self.bands,
             beat: (self.now.duration_since(self.started).as_millis() % LAP) as f32 / 1000.0,
             now: self.now,
             time: &self.time,
         }
     }
+}
+
+fn sound() {
+    // Without another thread it stays silent, but it still shows.
+    thread::Builder::new().spawn(play_alarm).ok();
 }

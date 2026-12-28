@@ -52,7 +52,7 @@ fn kind(class: &str, program: &str) -> Kind {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{class_of, front, is_open_app, program_of};
+pub(crate) use system::{class_of, first_app, front, is_open_app, is_part_of_shell, program_of};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -112,6 +112,10 @@ mod system {
         kind(&class_of(window), &program_of(window).unwrap_or_default())
     }
 
+    pub fn is_part_of_shell(window: HWND) -> bool {
+        kind_of(window) == Kind::Shell
+    }
+
     pub fn class_of(window: HWND) -> String {
         let mut class = [0; 256];
         // SAFETY: the output is writable. A window that is gone has no class.
@@ -138,7 +142,12 @@ mod system {
     }
 
     fn is_any_app_open() -> bool {
-        let mut found = false;
+        first_app().is_some()
+    }
+
+    /// The program that is above all others.
+    pub fn first_app() -> Option<HWND> {
+        let mut found = None;
         // SAFETY: `visit` only uses the pointer to `found` while this call runs. It returns an
         // error when `visit` stops early, which is no failure.
         unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) }.ok();
@@ -149,7 +158,7 @@ mod system {
         let is_app = is_open_app(window);
         if is_app {
             // SAFETY: points to the variable of the caller, which waits for this.
-            unsafe { *(found.0 as *mut bool) = true };
+            unsafe { *(found.0 as *mut Option<HWND>) = Some(window) };
         }
         BOOL::from(!is_app)
     }

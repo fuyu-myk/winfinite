@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, pages, widgets, dock, clipboard, sound, notifications, smoothness, installer, everything]
 
 permissions:
   contents: read
@@ -133,6 +133,27 @@ jobs:
           path: pictures
           retention-days: 7
 
+  pages:
+    if: inputs.job == 'all' || inputs.job == 'pages'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --bins
+      - name: Use the pages of the island
+        shell: pwsh
+        run: tests/system/pages.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-pages
+          path: pictures
+          retention-days: 7
+
   widgets:
     if: inputs.job == 'all' || inputs.job == 'widgets'
     strategy:
@@ -156,6 +177,31 @@ jobs:
         if: always()
         with:
           name: pictures-widgets-${{ matrix.system }}
+          path: pictures
+          retention-days: 7
+
+  clipboard:
+    if: inputs.job == 'all' || inputs.job == 'clipboard'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --example shelf --example follow
+      - name: Copy and drag
+        shell: pwsh
+        run: tests/system/clipboard.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-clipboard-${{ matrix.system }}
           path: pictures
           retention-days: 7
 
@@ -186,6 +232,72 @@ jobs:
         if: always()
         with:
           name: island-${{ matrix.os }}-${{ matrix.renderer }}-${{ matrix.scale }}
+          path: pictures
+          retention-days: 7
+
+  sound:
+    if: inputs.job == 'all' || inputs.job == 'sound'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system
+      - name: Listen without speakers and read pages
+        # One after the other, because the processor time counts for the whole program.
+        run: cargo test --release --locked -p winfinite-platform --test live_sound -- --ignored --nocapture --test-threads 1
+      - name: Measure what the picture of the music costs
+        run: cargo test --release --locked -p winfinite-platform --lib spectrum -- --nocapture
+
+  notifications:
+    if: inputs.job == 'all' || inputs.job == 'notifications'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-platform --example notices
+      - name: Read notifications
+        shell: pwsh
+        run: tests/system/notifications.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-notifications-${{ matrix.os }}
+          path: pictures
+          retention-days: 7
+
+  dock:
+    if: inputs.job == 'all' || inputs.job == 'dock'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --bins --example player
+      - name: Use the dock
+        shell: pwsh
+        run: tests/system/dock.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-dock-${{ matrix.system }}
           path: pictures
           retention-days: 7
 

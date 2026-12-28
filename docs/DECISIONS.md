@@ -22,7 +22,10 @@
 | Windows toggles | Opt-in, with preview and undo |
 | Island | On by default, with a switch in the settings. Visible on the desktop, hidden while a program is in front. |
 | Widgets | Off until switched on, each on its own. Clock, calendar, music, timer and battery. |
-| Taskbar or status bar | Later goal. The theme lives in its own crate so it can be reused. |
+| Dock | Replaces the taskbar. Off by default, starts with Windows while it is on. |
+| Clipboard history | Off until switched on. In memory, only pinned entries are saved. |
+| Notifications | Off until switched on. Without a package or a certificate. |
+| Lyrics | From a folder. Online only if switched on, and never for what plays in a browser. |
 
 ## One pass over the file table
 
@@ -76,6 +79,69 @@ depend on when Windows gets to it.
 
 Nothing is loaded into Explorer or other programs. Windows reports which window is in front, and the
 music comes from its media controls.
+
+## The pages of the island
+
+What goes on decides which page a click opens: music, a timer, a reminder. Without any of them it is
+the overview. Opening by hovering is a switch, because the island sits where people pass by on their
+way to a title bar.
+
+Everything that listens, watches or asks runs only for pages that are shown, and the bars only while
+someone can see them and music plays.
+
+The bars compare each tone with the loudest one of the last seconds, so quiet and loud music look
+alike. Windows hands over the sound before its volume and mute are applied.
+It stays in memory for less than a fifth of a second.
+
+The clipboard history needs a click before it starts. It lives in memory. Pinned entries are
+encrypted with the key of the Windows account. Copies are skipped if they carry one of the marks that
+password managers and Windows itself use for private content. The marks are checked twice, because
+Windows removes a mark that was only promised when its program ends.
+
+The clipboard is read 200 ms after it changed. Reading it at once kept .NET programs from copying: 32
+of 40 tries failed, and none of 80 since then.
+
+The file shelf remembers paths. Whether a file was moved or copied is up to the program that takes
+it, so the shelf looks again afterwards. Files are dragged on a thread of their own, because Explorer
+answers only when it is done with them, including its questions. A helper passes on the release of the
+button and Escape, which are lost otherwise.
+
+The shelf notices drags by the window to which OLE gives the mouse. That is undocumented, but needs no
+mouse hook.
+
+Notifications are read without a package. Windows 11 25H2 and Windows Server 2025 allow that. A package
+brings no question to the person and no switch of its own, and asking for its change event crashes
+Windows' notification service on 25H2. So a certificate would only add risk. WinFinite looks every 2
+seconds, and less often when there are many:
+
+| Notifications | Processor (of one) |
+| --- | --- |
+| None | 0.1 % |
+| 50 | 2 % |
+
+Lyrics are the only reason for a connection. They are off at first, and the switch says what is sent
+and to whom. A file in the chosen folder always wins, so nothing is asked for it.
+
+LRCLIB asks programs for their name and a homepage. Only the name is sent.
+
+## The dock and the taskbar
+
+The dock sets Windows' own auto-hide and hides the taskbar's windows. Auto-hide alone would let it
+slide up, and hiding alone would keep its part of the screen. How it was is saved first. A second
+process waits for WinFinite to end in any way and puts it back. Explorer shows its taskbar again at
+times, and an event tells the dock, so nothing is polled. Nothing is loaded into Explorer.
+
+The icons beside the clock belong to Explorer, so the arrow shows the real taskbar for a moment.
+
+Processor time (of one processor) and private memory on GitHub's machines, without a graphics card:
+
+| Dock | Processor | Memory |
+| --- | --- | --- |
+| At rest | 0.0 % | 9 MB |
+| At rest, with icons that grow | 0.0 % | 12 MB |
+| The second process | not measured | 2 MB |
+
+While icons grow, each picture takes 1.5 to 1.7 ms of processor time.
 
 ## The widgets' windows
 

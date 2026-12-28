@@ -41,6 +41,8 @@ impl Stage {
             track: Some(Track {
                 title: "Slow Sunset over the Quiet Harbour at Night".to_owned(),
                 artist: "Evening Waves".to_owned(),
+                album: String::new(),
+                app: None,
                 is_playing: true,
                 length: Duration::from_secs(214),
                 position: Duration::from_secs(83),
@@ -72,6 +74,7 @@ impl Stage {
             battery: self.battery,
             cover: self.cover.as_ref(),
             seek: None,
+            bands: None,
             beat: 0.7,
             now: self.now,
             time: &self.time,

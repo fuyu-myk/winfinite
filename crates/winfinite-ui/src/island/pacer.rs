@@ -133,9 +133,12 @@ mod tests {
         pacer.set(Pace::Never);
         pacer.handled();
         // One more request can already be on its way.
-        requests.recv_timeout(QUIET).ok();
-        pacer.handled();
-        assert!(requests.recv_timeout(QUIET).is_err());
+        let late = (0..3).filter(|_| {
+            let has_come = requests.recv_timeout(QUIET).is_ok();
+            pacer.handled();
+            has_come
+        });
+        assert!(late.count() <= 1);
     }
 
     #[test]

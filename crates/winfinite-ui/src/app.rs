@@ -1,14 +1,20 @@
+mod board;
+mod dock_window;
 mod island_window;
+mod launcher_window;
 mod live;
+mod pages;
 mod settings_window;
 mod widget_windows;
 mod windows;
 
+use self::board::{Board, News};
 use self::island_window::{Drag, IslandWindow};
 use self::live::Live;
+use self::pages::week_start;
 use self::settings_window::needs_live;
 use self::widget_windows::Widgets;
-use self::windows::{open_main_window, with_handle};
+use self::windows::open_main_window;
 use crate::icon_store::IconStore;
 use crate::item::{Command, Item, Ranking};
 use crate::keys::Press;
@@ -38,8 +44,9 @@ use winfinite_platform::hotkey::Hotkey;
 use winfinite_platform::icons::Icon;
 use winfinite_platform::media::Track;
 use winfinite_platform::preferences::{self, Preferences};
-use winfinite_platform::shell::{self, ShellError};
-use winfinite_platform::window::{Handle, activate, apply_surface, place_under_cursor};
+use winfinite_platform::shell::{self, Action, ShellError};
+use winfinite_platform::spectrum::Bands;
+use winfinite_platform::window::Handle;
 use winfinite_theme::{Library, resolve};
 
 /// Installed apps are listed again when the launcher opens after this long.
@@ -60,6 +67,7 @@ pub enum Message {
     ThemeFileSaved,
     Island(island_view::Event),
     Widget(window::Id, widgets_view::Event),
+    Dock(dock_window::Event),
     /// The window of the island or a widget is open.
     Ready(window::Id, Handle),
     /// The island or a widget asked to be woken up now.
@@ -67,7 +75,12 @@ pub enum Message {
     /// The mouse moved to this height while it holds something, or let it go.
     Dragged(window::Id, Drag),
     Escape(window::Id),
+    /// The mouse came or left.
+    Hovered(window::Id, bool),
     Track(Option<Track>),
+    /// The tones that play now.
+    Bands(Bands),
+    News(News),
     Accent(Option<winfinite_theme::Color>),
     Opened(String),
     NotOpened(NotOpened),
@@ -112,6 +125,7 @@ pub struct App {
     /// Takes the place of the launcher's own window when it is on.
     island: Option<IslandWindow>,
     widgets: Widgets,
+    dock: Option<dock_window::Dock>,
     settings_window: Option<window::Id>,
     page: Page,
     sample: Launcher,
@@ -147,8 +161,11 @@ impl App {
         // The launcher still works without the threads that the island and the widgets need.
         let live = needs_live(&settings).then(|| Live::start(&look, &mailbox).ok());
         let live = live.flatten();
-        let island = live.as_ref().filter(|_| settings.island);
-        let island = island.map(IslandWindow::new);
+        let start = |live| {
+            let board = Board::start(&folder, &settings, week_start(&preferences), &mailbox);
+            IslandWindow::new(live, board)
+        };
+        let island = live.as_ref().filter(|_| settings.island).map(start);
         let (window, opened) = open_main_window(island.as_ref(), window_size, &mailbox);
         let page = Page::new(&settings, &library, page::Draft::new(&id, chosen));
         let mut app = App {
@@ -181,6 +198,7 @@ impl App {
             live,
             island,
             widgets: Widgets::default(),
+            dock: None,
             settings_window: None,
             page,
             apps: Vec::new(),
@@ -189,26 +207,24 @@ impl App {
             mailbox,
         };
         app.list_apps();
-        let problems = [
-            settings_error,
-            usage_error,
-            theme_error.map(|e| e.to_string()),
-            app.start_desktop(app.settings.hotkey).err(),
-        ];
+        let mut problems = app.take_problems();
+        let desktop_error = app.start_desktop(app.settings.hotkey).err();
+        let theme_error = theme_error.map(|e| e.to_string());
+        let errors = [settings_error, usage_error, theme_error, desktop_error];
+        problems.extend(errors.into_iter().flatten());
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
-        let widgets = app.update_widgets();
+        let widgets = Task::batch([app.update_widgets(), app.update_dock()]);
         (app, Task::batch([messages, opened.chain(first), widgets]))
     }
 
     /// Problems open the settings, where they can be fixed.
     fn first_window(
         &mut self,
-        problems: [Option<String>; 4],
+        problems: Vec<String>,
         is_first_run: bool,
         in_background: bool,
     ) -> Task<Message> {
-        let problems: Vec<String> = problems.into_iter().flatten().collect();
         if !problems.is_empty() {
             let task = self.open_settings();
             self.page.complain(problems.join("\n"));
@@ -249,6 +265,7 @@ impl App {
             }
             Message::Apps(Some(apps)) => {
                 self.apps = apps;
+                self.list_favourites();
                 self.refresh()
             }
             Message::Apps(None) => {
@@ -277,14 +294,23 @@ impl App {
             Message::NotOpened(failure) => self.report_failure(&failure),
             Message::Island(event) => self.on_island(event),
             Message::Widget(id, event) => self.on_widget(id, event),
+            Message::Dock(event) => self.on_dock(event),
             Message::Ready(id, handle) if id == self.window => self.island_ready(handle),
             Message::Ready(id, handle) => self.widget_ready(id, handle),
             Message::Paced => self.on_pace(),
             Message::Dragged(id, drag) if id == self.window => self.on_drag(drag),
             Message::Dragged(id, drag) => self.drag_widget(id, matches!(drag, Drag::At(_))),
             Message::Escape(id) if id == self.window => self.leave(),
-            Message::Escape(_) => Task::none(),
+            Message::Hovered(id, is_inside) if id == self.window => self.on_hover(is_inside),
+            Message::Escape(_) | Message::Hovered(..) => Task::none(),
             Message::Track(track) => self.on_track(track),
+            Message::Bands(bands) => {
+                if let Some(live) = &mut self.live {
+                    live.hear(bands);
+                }
+                Task::none()
+            }
+            Message::News(news) => self.on_news(news),
             Message::Accent(accent) => self.on_accent(accent),
             Message::ServiceConfigured(choice, result) => {
                 match result {
@@ -301,6 +327,7 @@ impl App {
     }
 
     fn on_desktop(&mut self, event: DesktopEvent) -> Task<Message> {
+        self.tell_dock(&event);
         match event {
             DesktopEvent::Show if self.is_visible && self.had_focus => self.leave(),
             DesktopEvent::Show => self.show(),
@@ -314,7 +341,14 @@ impl App {
             }
             DesktopEvent::WallpaperChanged => self.on_wallpaper(),
             DesktopEvent::PowerChanged => self.on_power(),
-            DesktopEvent::TimeChanged => self.settle(),
+            DesktopEvent::TimeChanged => {
+                jiff::tz::reset_system_time_zone_cache();
+                self.settle()
+            }
+            DesktopEvent::Unlocked => {
+                self.change_rules(|rules| rules.alert_again(Instant::now()));
+                self.settle()
+            }
             DesktopEvent::FrontChanged { window, is_app } => self.on_front(window, is_app),
             DesktopEvent::HideActivity => self.hide_activity(),
             DesktopEvent::RemoveWidget => self.remove_widget(),
@@ -326,6 +360,9 @@ impl App {
                     return self.dress_live();
                 }
                 self.preferences = now;
+                if let Some(island) = &mut self.island {
+                    island.board.pages.start = week_start(&self.preferences);
+                }
                 self.refresh_theme();
                 if self.is_visible || self.settings_window.is_some() {
                     self.watch.watch(Some(self.theme_file()));
@@ -453,6 +490,9 @@ impl App {
         match event {
             window::Event::Focused => self.had_focus = true,
             window::Event::Rescaled(_) => return self.on_rescaled(),
+            window::Event::FileHovered(_)
+            | window::Event::FileDropped(_)
+            | window::Event::FilesHoveredLeft => return self.on_files(event),
             window::Event::Unfocused if self.had_focus => {
                 self.had_focus = self.island.is_none();
                 return self.collapse();
@@ -511,99 +551,6 @@ impl App {
         }
     }
 
-    fn follow_selection(&self) -> Task<Message> {
-        let row = self.look.resolved.theme.layout.row_height;
-        let offset = iced::widget::scrollable::AbsoluteOffset {
-            x: 0.0,
-            y: self.launcher.first() as f32 * row,
-        };
-        operation::scroll_to(launcher_view::RESULTS, offset)
-    }
-
-    /// Makes the window as tall as its content.
-    fn fit(&mut self) -> Task<Message> {
-        if self.island.is_some() {
-            return self.settle();
-        }
-        let size = launcher_view::size(&self.launcher, &self.look);
-        if size == self.window_size {
-            return Task::none();
-        }
-        self.window_size = size;
-        window::resize(self.window, size)
-    }
-
-    fn show(&mut self) -> Task<Message> {
-        self.is_visible = true;
-        self.searcher.wake();
-        self.launcher.reset();
-        self.list_apps();
-        self.watch.watch(Some(self.theme_file()));
-        if self.island.is_some() {
-            let opened = self.open_search();
-            return Task::batch([self.search(String::new()), opened]);
-        }
-        self.had_focus = false;
-        self.start_fade();
-        let search = self.search(String::new());
-        let tallest = launcher_view::tallest(&self.look);
-        let window = self.window;
-        let place = with_handle(window, move |handle| {
-            place_under_cursor(handle, tallest.width, tallest.height);
-        });
-        let activate = with_handle(window, |handle| {
-            activate(handle);
-        });
-        Task::batch([
-            search,
-            self.dress()
-                .chain(place)
-                .chain(window::set_mode(window, window::Mode::Windowed))
-                .chain(activate)
-                .chain(operation::focus(launcher_view::INPUT)),
-        ])
-    }
-
-    fn start_fade(&mut self) {
-        let duration = u64::from(self.look.resolved.theme.motion.milliseconds);
-        self.faded = (duration > 0).then(|| Look {
-            strength: 0.0,
-            ..self.look.clone()
-        });
-        self.fade = Animation::new(false)
-            .easing(Easing::EaseOut)
-            .duration(Duration::from_millis(duration))
-            .go(true, Instant::now());
-    }
-
-    fn hide(&mut self) -> Task<Message> {
-        self.is_visible = false;
-        self.faded = None;
-        self.searcher.rest();
-        if self.settings_window.is_none() {
-            self.watch.watch(None);
-        }
-        if self.island.is_some() {
-            return self.close_island();
-        }
-        self.launcher.reset();
-        let hide = window::set_mode(self.window, window::Mode::Hidden);
-        hide.chain(self.fit())
-    }
-
-    /// Applies the theme's window material.
-    fn dress(&mut self) -> Task<Message> {
-        if self.island.is_some() {
-            return Task::none();
-        }
-        let surface = self.look.resolved.theme.surface;
-        let radius = self.look.resolved.theme.shape.radius;
-        let is_dark = self.look.palette().is_dark;
-        with_handle(self.window, move |handle| {
-            apply_surface(handle, surface, is_dark, radius);
-        })
-    }
-
     fn run(&mut self, command: Command) -> Task<Message> {
         let Some(item) = self.launcher.current().cloned() else {
             return Task::none();
@@ -620,6 +567,11 @@ impl App {
         let Some(action) = item.action(command) else {
             return Task::none();
         };
+        self.perform(item, action);
+        self.hide()
+    }
+
+    fn perform(&self, item: Item, action: Action) {
         let mailbox = self.mailbox.clone();
         thread::spawn(move || match shell::perform(&action) {
             Ok(()) => mailbox.send(Message::Opened(item.key())),
@@ -630,13 +582,13 @@ impl App {
                 error: error.to_string(),
             })),
         });
-        self.hide()
     }
 
     fn remember(&mut self, key: &str) {
         if self.settings.remember_opened {
             self.usage.record(key, unix_now());
             self.save_usage();
+            self.list_favourites();
         }
     }
 
@@ -696,8 +648,8 @@ impl App {
             return crate::view::settings::view(&self.page, &self.settings, &sample, &self.look)
                 .map(Message::Page);
         }
-        if let Some(widget) = self.widget_view(id) {
-            return widget;
+        if let Some(view) = self.widget_view(id).or_else(|| self.dock_view(id)) {
+            return view;
         }
         if let Some((island, live)) = self.island.as_ref().zip(self.live.as_ref()) {
             return self.island_view(island, live);
@@ -709,8 +661,8 @@ impl App {
     pub fn title(&self, id: window::Id) -> String {
         if self.settings_window == Some(id) {
             format!("{DISPLAY_NAME} settings")
-        } else if let Some(widget) = self.widget_title(id) {
-            format!("{DISPLAY_NAME} {widget}")
+        } else if let Some(title) = self.widget_title(id).or_else(|| self.dock_title(id)) {
+            format!("{DISPLAY_NAME} {title}")
         } else {
             DISPLAY_NAME.to_owned()
         }

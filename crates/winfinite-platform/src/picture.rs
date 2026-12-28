@@ -45,6 +45,9 @@ fn fit(width: u32, height: u32, side: u32, most: u64) -> Option<(u32, u32)> {
 }
 
 #[cfg(windows)]
+pub(crate) use system::{decoder, factory, scaled};
+
+#[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
     use super::{FORMATS, Icon, MAX_BYTES, MAX_PIXELS_IN_FILE, MAX_PIXELS_IN_MEMORY, Path, fit};
@@ -83,27 +86,34 @@ mod system {
             return None;
         }
         let factory = factory().ok()?;
-        // SAFETY: `bytes` outlives the stream and the decoder, which are gone when this returns.
-        let decoder = unsafe {
-            let stream = factory.CreateStream().ok()?;
-            stream.InitializeFromMemory(bytes).ok()?;
+        // SAFETY: `bytes` outlives the decoder, which is gone when this returns.
+        let decoder = unsafe { decoder(&factory, bytes) }.ok()?;
+        scaled(&factory, &decoder, side, MAX_PIXELS_IN_MEMORY)
+            .ok()
+            .flatten()
+    }
+
+    /// # Safety
+    /// The decoder reads from `bytes`, which have to outlive it.
+    pub unsafe fn decoder(factory: &IWICImagingFactory, bytes: &[u8]) -> Result<IWICBitmapDecoder> {
+        // SAFETY: the caller keeps `bytes`, and the decoder keeps the stream.
+        unsafe {
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
             factory.CreateDecoderFromStream(
                 &stream,
                 std::ptr::null(),
                 WICDecodeMetadataCacheOnDemand,
             )
-        };
-        scaled(&factory, &decoder.ok()?, side, MAX_PIXELS_IN_MEMORY)
-            .ok()
-            .flatten()
+        }
     }
 
-    fn factory() -> Result<IWICImagingFactory> {
+    pub fn factory() -> Result<IWICImagingFactory> {
         // SAFETY: COM is ready on this thread.
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
     }
 
-    fn scaled(
+    pub fn scaled(
         factory: &IWICImagingFactory,
         decoder: &IWICBitmapDecoder,
         side: u32,
