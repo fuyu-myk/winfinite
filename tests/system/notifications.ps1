@@ -41,7 +41,60 @@ Copy-Item target\release\examples\notices.exe "$Program\winfinite-ui.exe"
 & "$kit\x64\mt.exe" -nologo -manifest crates\winfinite-ui\winfinite-ui.manifest "-outputresource:$Program\winfinite-ui.exe;1"
 Copy-Item "$Program\winfinite-ui.exe" "$Program\other.exe"
 Copy-Item "$Program\winfinite-ui.exe" "$env:RUNNER_TEMP\outside.exe"
-Run 'winfinite-ui.exe' 'nothing'
+function Toast($Title, $Text, $Tag) {
+    $script = @"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+`$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>$Title</text><text>$Text</text></binding></visual></toast>')
+`$toast = New-Object Windows.UI.Notifications.ToastNotification `$xml
+`$toast.Tag = '$Tag'
+`$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
+"setting `$(`$notifier.Setting)"
+`$notifier.Show(`$toast)
+Start-Sleep 1
+[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe') | ForEach-Object { "held `$(`$_.Tag)" }
+"@
+    powershell -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))) 2>&1 | Out-String | Write-Host
+}
+Toast 'Anna' 'Lunch?' 'one'
+Save-Picture 'toast'
+
+
+function Set-Consent($Value) {
+    Set-ItemProperty $Store -Name Value -Value $Value
+    Start-Sleep 1
+    Write-Host "=== general $Value"
+}
+# As an ordinary program, without administrator rights.
+function Run-Limited($Arguments) {
+    Write-Host "--- limited $Arguments"
+    $log = "$env:PUBLIC\limited.txt"
+    Remove-Item $log -ErrorAction Ignore
+    "@`"$Program\winfinite-ui.exe`" $Arguments > $log 2>&1`r`n@echo done >> $log" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
+    runas /trustlevel:0x20000 "cmd /c $env:PUBLIC\limited.cmd" | Write-Host
+    Wait-Until 40 { (Get-Content $log -ErrorAction Ignore) -contains 'done ' } | Out-Null
+    Get-Content $log | Write-Host
+}
+Write-Host "UAC $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
+Show-Consent
+Write-Host '##### no package'
+Run-Limited 'mta read'
+Show-Consent
+foreach ($value in 'Deny', 'Prompt', 'Allow') {
+    Set-Consent $value
+    Run-Limited 'mta read'
+}
+Run-Limited 'mta ask'
+New-Item "$Store\NonPackaged" -Force | Out-Null
+foreach ($value in 'Deny', 'Allow') {
+    Set-ItemProperty "$Store\NonPackaged" -Name Value -Value $value
+    Write-Host "=== desktop programs $value"
+    Run-Limited 'mta read'
+}
+Remove-Item "$Store\NonPackaged"
+Set-Consent 'Allow'
+Write-Host '##### package'
 
 & "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.1 -Out target\old
 & "$PSScriptRoot\..\..\installer\package.ps1" -Version 0.0.2 -Out target\new
@@ -90,25 +143,6 @@ Write-Host "in the usual folder: $(Test-Path $env:LOCALAPPDATA\WinFinite\probe.t
 Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run | Out-String | Write-Host
 Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter 'WinFinite*' | Get-ChildItem -Recurse | Out-String | Write-Host
 
-function Toast($Title, $Text, $Tag) {
-    $script = @"
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-`$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>$Title</text><text>$Text</text></binding></visual></toast>')
-`$toast = New-Object Windows.UI.Notifications.ToastNotification `$xml
-`$toast.Tag = '$Tag'
-`$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
-"setting `$(`$notifier.Setting)"
-`$notifier.Show(`$toast)
-Start-Sleep 1
-[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe') | ForEach-Object { "held `$(`$_.Tag)" }
-"@
-    powershell -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))) 2>&1 | Out-String | Write-Host
-}
-Toast 'Anna' 'Lunch?' 'one'
-Save-Picture 'toast'
-
 Run 'winfinite-ui.exe' 'mta ask read'
 Show-Consent
 Run 'winfinite-ui.exe' 'sta ask read'
@@ -129,6 +163,7 @@ Show-Consent
 Trust target\again\WinFinite.cer
 Add target\again
 Add target\again '-ForceUpdateFromAnyVersion'
+Show-Consent
 Trust target\short\WinFinite.cer
 Add target\short
 Write-Host "expires in $(($ends - (Get-Date)).TotalSeconds)"

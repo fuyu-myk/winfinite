@@ -49,7 +49,7 @@ try {
     if (-not (Test-Path $file)) { throw 'The key is somewhere else than expected.' }
     & "$kit\x64\signtool.exe" sign /fd SHA256 /sha1 $signer.Thumbprint /s My $package
     if ($LASTEXITCODE) { throw 'The package could not be signed.' }
-    Export-Certificate $signer -FilePath $certificate | Out-Null
+    Export-Certificate -Cert $signer -FilePath $certificate | Out-Null
 } finally {
     Remove-Item $mine -DeleteKey
 }

@@ -37,6 +37,27 @@ fn main() {
         "app {code:?} {}",
         String::from_utf16_lossy(&text[..size.min(100) as usize])
     );
+    {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::*;
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token = HANDLE::default();
+        let mut label = [0u32; 32];
+        let mut length = 0;
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).unwrap();
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                Some(label.as_mut_ptr().cast()),
+                128,
+                &mut length,
+            )
+            .unwrap();
+            let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            println!("integrity {:#x}", *GetSidSubAuthority(sid, 0));
+        }
+    }
     if has("write") {
         let folder = winfinite_platform::folders::settings_folder().unwrap();
         std::fs::create_dir_all(&folder).unwrap();
@@ -133,7 +154,7 @@ fn main() {
         events("after asking");
     }
     if has("read") {
-        for _ in 0..3 {
+        for _ in 0..2 {
             let begun = Instant::now();
             match listener
                 .GetNotificationsAsync(NotificationKinds::Toast)
@@ -170,7 +191,7 @@ fn main() {
                     }
                 }
             }
-            pump(6);
+            pump(4);
         }
     }
 }
