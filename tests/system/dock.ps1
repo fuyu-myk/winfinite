@@ -412,7 +412,7 @@ Save-Picture 'larger'
 Remove-Item "$Folder\taskbar.toml"
 if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
 Check 'without the file, the switch brings the taskbar back too' (Wait-Until 10 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
-Check 'and the dock is gone' (-not (Test-Shown))
+Check 'and the dock is gone' (Wait-Until 3 { -not (Test-Shown) })
 if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
 Wait-Dock 'after the file was gone'
 
