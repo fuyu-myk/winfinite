@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, sound, installer, everything]
 
 permissions:
   contents: read
@@ -188,6 +188,22 @@ jobs:
           name: island-${{ matrix.os }}-${{ matrix.renderer }}-${{ matrix.scale }}
           path: pictures
           retention-days: 7
+
+  sound:
+    if: inputs.job == 'all' || inputs.job == 'sound'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system
+      - name: Listen without speakers and read pages
+        # One after the other, because the processor time counts for the whole program.
+        run: cargo test --release --locked -p winfinite-platform --test live_sound -- --ignored --nocapture --test-threads 1
+      - name: Measure what the picture of the music costs
+        run: cargo test --release --locked -p winfinite-platform --lib spectrum -- --nocapture
 
   everything:
     if: inputs.job == 'all' || inputs.job == 'everything'
