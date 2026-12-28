@@ -124,11 +124,18 @@ pub fn guard(folder: &Path, arguments: &[String]) -> io::Result<()> {
             .map(drop);
     }
     system::be_found()?;
-    let mut answer = io::stdout();
-    answer.write_all(&[READY])?;
-    answer.flush()?;
-    let known = listen(io::stdin().lock(), owner);
+    let known = serve(io::stdin().lock(), io::stdout(), owner);
     restore_patiently(folder, owner, known)
+}
+
+/// Tells that it is ready, and returns what it was told once the other side is gone.
+fn serve(input: impl Read, mut output: impl Write, owner: i64) -> Option<Before> {
+    // If this fails, the other side ended meanwhile and left the taskbar hidden.
+    output
+        .write_all(&[READY])
+        .and_then(|()| output.flush())
+        .ok();
+    listen(input, owner)
 }
 
 fn restore_patiently(folder: &Path, owner: i64, known: Option<Before>) -> io::Result<()> {
@@ -270,6 +277,30 @@ mod tests {
         // The first process can end in the middle of a message.
         sent.truncate(12);
         assert_eq!(listen(&sent[..], 5), Some(first));
+    }
+
+    #[test]
+    fn it_does_its_work_even_if_nobody_hears_that_it_is_ready() {
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let before = Before {
+            hides_itself: true,
+            bar: 7,
+            owner: 5,
+        };
+        let sent = to_message(before);
+        assert_eq!(serve(&sent[..], Gone, 5), Some(before));
+        let mut answer = Vec::new();
+        assert_eq!(serve(&sent[..], &mut answer, 5), Some(before));
+        assert_eq!(answer, [READY]);
     }
 
     #[test]
