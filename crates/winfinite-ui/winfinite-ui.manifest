@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- Belongs to installer\package\AppxManifest.xml. It does nothing on PCs without that package. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="WinFinite" version="1.0.0.0" />
+  <msix xmlns="urn:schemas-microsoft-com:msix.v1" publisher="CN=WinFinite package" packageName="WinFinite" applicationId="WinFinite" />
+</assembly>

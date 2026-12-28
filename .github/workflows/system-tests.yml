@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, notifications, installer, everything]
 
 permissions:
   contents: read
@@ -186,6 +186,31 @@ jobs:
         if: always()
         with:
           name: island-${{ matrix.os }}-${{ matrix.renderer }}-${{ matrix.scale }}
+          path: pictures
+          retention-days: 7
+
+  notifications:
+    if: inputs.job == 'all' || inputs.job == 'notifications'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-platform --example notices
+      - name: Read notifications
+        shell: pwsh
+        run: tests/system/notifications.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-notifications-${{ matrix.os }}
           path: pictures
           retention-days: 7
 
