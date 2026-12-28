@@ -66,16 +66,45 @@ function Set-Consent($Value) {
     Start-Sleep 1
     Write-Host "=== general $Value"
 }
-# As an ordinary program, without administrator rights.
+Add-Type @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+// Starts programs as if someone without administrator rights did. GitHub's account always has them.
+public static class Ordinary {
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool CreateRestrictedToken(IntPtr token, uint flags, uint a, IntPtr b, uint c, IntPtr d, uint e, IntPtr f, out IntPtr made);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref Label label, int size);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr token, string program, string command, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int Size; public string A, Desktop, Title; public int X, Y, W, H, CW, CH, Fill, Flags; public short Show, B; public IntPtr C, In, Out, Error; }
+    [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
+    static void Must(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    public static int Start(string command) {
+        IntPtr mine, token, sid;
+        Must(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out mine));
+        Must(CreateRestrictedToken(mine, 4, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out token));
+        Must(ConvertStringSidToSid("S-1-16-8192", out sid));
+        var label = new Label { Sid = sid, Attributes = 0x20 };
+        Must(SetTokenInformation(token, 25, ref label, Marshal.SizeOf(label) + 12));
+        var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)) };
+        Started started;
+        Must(CreateProcessAsUser(token, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x10, IntPtr.Zero, null, ref startup, out started));
+        CloseHandle(started.Process);
+        CloseHandle(started.Thread);
+        return started.Id;
+    }
+}
+'@
 function Run-Limited($Arguments, $Picture = '') {
     Write-Host "--- limited $Arguments"
     $log = "$env:PUBLIC\limited.txt"
     Remove-Item $log -ErrorAction Ignore
     "@`"$Program\winfinite-ui.exe`" $Arguments > $log 2>&1`r`n@echo done>> $log" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
-    $action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c $env:PUBLIC\limited.cmd"
-    $who = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask limited -Action $action -Principal $who -Force | Out-Null
-    Start-ScheduledTask limited
+    [Ordinary]::Start("cmd.exe /c $env:PUBLIC\limited.cmd") | Out-Null
     if ($Picture) { Start-Sleep 4; Save-Picture $Picture }
     Wait-Until 40 { (Get-Content $log -ErrorAction Ignore) -contains 'done' } | Out-Null
     Get-Content $log | Write-Host
@@ -132,7 +161,7 @@ Set-Consent 'Allow'
 Get-Service WpnUserService* | Out-String | Write-Host
 Write-Host '--- events'
 "@`"$Program\winfinite-ui.exe`" mta events read > $env:PUBLIC\events.txt 2>&1" | Set-Content "$env:PUBLIC\limited.cmd" -Encoding ascii
-Start-ScheduledTask limited
+[Ordinary]::Start("cmd.exe /c $env:PUBLIC\limited.cmd") | Out-Null
 Start-Sleep 3
 Toast 'Ben' 'Running late' 'two'
 Start-Sleep 8
