@@ -182,7 +182,8 @@ Stop-Shelf
 
 # The end of a drag must never get lost, however long the mouse rests before it.
 $wrong = @()
-foreach ($round in 1..20) {
+foreach ($round in 1..40) {
+    $env:PROBE_WAKE = if ($round % 2) { '1' } else { $null }
     $many = New-File "$root\from\many$round.txt"
     $how, $expected = @(('copy', 'Some\(Copy\)'), ('move', 'Some\(Move\)'), ('move', 'None'))[$round % 3]
     Start-Shelf $how $many
@@ -191,6 +192,7 @@ foreach ($round in 1..20) {
     if ($expected -eq 'None') { [Desk]::Press(@($Escape)) } else { [Hand]::Release() }
     $said = Wait-Result
     [Hand]::Release()
+    if ($said -match 'probe') { Write-Host "$round $how here $(Test-Path $many) there $(Test-Path "$root\to\many$round.txt") $said" }
     if ($said -notmatch "result Ok\($expected\)") { $wrong += "$round $how $said" }
     Stop-Shelf
 }

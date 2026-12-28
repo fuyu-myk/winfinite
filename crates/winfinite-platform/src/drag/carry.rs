@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
@@ -242,6 +243,8 @@ impl Drop for Press {
 /// never hears of Escape, which goes to the window with the focus. So this tells it, until the drag
 /// has let go of the mouse or `dragging` is dropped.
 fn pass_on(thread: u32, dragging: &Receiver<()>) {
+    let only_wake = std::env::var("PROBE_WAKE").is_ok();
+    let mut ticks = 0;
     while dragging.recv_timeout(PASS_ON_EVERY) == Err(RecvTimeoutError::Timeout) {
         let mut state = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -258,13 +261,42 @@ fn pass_on(thread: u32, dragging: &Receiver<()>) {
         let (message, detail) = if was_pressed(VK_ESCAPE) {
             (WM_KEYDOWN, usize::from(VK_ESCAPE.0))
         } else if !is_button_down() {
-            (WM_LBUTTONUP, keys_held())
+            ticks += 1;
+            println!(
+                "probe woke {ticks} {only_wake} {:?}",
+                place_in(state.hwndCapture)
+            );
+            if only_wake && ticks < 6 {
+                (WM_NULL, 0)
+            } else {
+                (WM_LBUTTONUP, keys_held())
+            }
         } else {
             continue;
         };
         // SAFETY: these messages carry no pointers. If the window is gone, so is the drag.
-        unsafe { PostMessageW(Some(state.hwndCapture), message, WPARAM(detail), LPARAM(0)) }.ok();
+        unsafe {
+            PostMessageW(
+                Some(state.hwndCapture),
+                message,
+                WPARAM(detail),
+                place_in(state.hwndCapture),
+            )
+        }
+        .ok();
     }
+}
+
+/// Where the mouse is, as mouse messages have it.
+fn place_in(window: HWND) -> LPARAM {
+    let mut place = POINT::default();
+    // SAFETY: the place is writable. If something fails, it stays as it is.
+    unsafe {
+        GetCursorPos(&raw mut place).ok();
+        ScreenToClient(window, &raw mut place).ok().ok();
+    }
+    // Both have 16 bits, also on screens to the left of the first.
+    LPARAM(((place.y as u16 as isize) << 16) | place.x as u16 as isize)
 }
 
 /// Also if the key is up again. Forgets it.
