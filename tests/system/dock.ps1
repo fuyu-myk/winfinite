@@ -29,6 +29,9 @@ public static class Tray {
     public static int Top() { Rect r; GetWindowRect(Main, out r); return r.Top; }
     static string Shown(string type) { var window = FindWindow(type, null); return window == IntPtr.Zero ? "none" : IsWindowVisible(window) ? "visible" : "hidden"; }
     public static string State() { return "auto-hide " + IsAutoHide() + ", main " + Shown("Shell_TrayWnd") + ", second " + Shown("Shell_SecondaryTrayWnd") + ", work " + Work(); }
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool Tell(uint action, uint a, IntPtr value, uint b);
+    // The switch for animations in the settings of Windows. Servers have it off.
+    public static void SetAnimated(bool on) { Tell(0x1043, 0, (IntPtr)(on ? 1 : 0), 3); }
     // The same as "Exit Explorer" in its own menu.
     public static void LeaveExplorer() { PostMessage(Main, 0x5B4, IntPtr.Zero, IntPtr.Zero); }
     public static void MiddleClick(int x, int y) {
@@ -70,15 +73,30 @@ function Start-WinFinite {
     $script:starts++
     $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru -RedirectStandardError "errors $starts.txt"
 }
-# Asks Explorer to end, and waits for that. Some versions of Windows start another one by themselves.
+# Asks Explorer to end, and waits for that. The one of Windows Server 2022 only goes when a new one
+# comes, as long as its taskbar is hidden.
 function Stop-Explorer {
     $old = @(Get-Process explorer -ErrorAction Ignore).Id
+    $isGone = { -not (Get-Process -Id $old -ErrorAction Ignore) }
     [Tray]::LeaveExplorer()
-    Wait-Until 45 { -not (Get-Process -Id $old -ErrorAction Ignore) }
+    if (Wait-Until 5 $isGone) { return $true }
+    Write-Host 'Explorer waits for a new one'
+    Start-Process explorer
+    Wait-Until 30 $isGone
 }
 function Start-Explorer {
     if (-not (Wait-Until 3 { [Tray]::Main -ne [IntPtr]::Zero })) { Start-Process explorer }
     Wait-Until 30 { [Tray]::Main -ne [IntPtr]::Zero }
+}
+# Until the same taskbar is there for a while.
+function Wait-Explorer {
+    foreach ($round in 1..5) {
+        Start-Explorer | Out-Null
+        $main = [Tray]::Main
+        Start-Sleep 4
+        if ($main -ne [IntPtr]::Zero -and [Tray]::Main -eq $main) { return $true }
+    }
+    $false
 }
 # Writes down what the taskbar does, whenever that changes.
 function Watch-Taskbar($Seconds) {
@@ -330,6 +348,16 @@ Save-Picture 'switched off'
 if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
 Wait-Dock 'switched on again'
 Save-Picture 'switched on'
+# Somewhere in the middle of the slider for the size of the icons.
+[Desk]::Click($place.Left + 330, $place.Top + 226)
+Check 'a larger size shows at once' (Wait-Until 3 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -gt 90 })
+$bar = Get-Bar
+Start-Sleep 1
+$height = $bar.Bottom - $bar.Top
+Write-Host "$height high now, icons of $([regex]::Match((Get-Settings), 'icon = (\d+)').Groups[1].Value)"
+Check 'it is saved' ((Get-Settings) -match 'icon = (4|5)\d') (Get-Settings)
+Check 'and windows make more room' ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $height - 16)") ([Tray]::Work())
+Save-Picture 'larger'
 
 Write-Host '--- killed'
 Stop-Process $ui
@@ -385,7 +413,7 @@ Stop-Explorer | Out-Null
 Stop-Process $ui
 Start-Sleep 3
 Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"
-Start-Explorer | Out-Null
+Check 'Explorer is here to stay' (Wait-Explorer)
 Check-Back 'Explorer came later' 60
 Save-Picture 'taskbar after Explorer'
 
@@ -402,22 +430,26 @@ foreach ($style in @(
     Quit-WinFinite | Out-Null
     Check-Back $style[0]
 }
-Write-Settings 'is_on = true', 'hides_itself = true'
-Start-WinFinite
-Wait-Dock 'hides itself'
-[Desk]::SetCursorPos(500, 200) | Out-Null
-Check 'it leaves the whole screen' ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height)") ([Tray]::Work())
-Check 'and slides away' (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
-Save-Picture 'slid away'
-[Desk]::SetCursorPos([int]($screen.Width / 2), ($screen.Height - 1)) | Out-Null
-Check 'the edge calls it' (Wait-Until 3 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -gt 60 })
-Start-Sleep 1
-Save-Picture 'called'
-[Desk]::SetCursorPos(500, 200) | Out-Null
-Check 'and it goes again' (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
-Measure-Work 'a dock out of sight' 1
-Quit-WinFinite | Out-Null
-Check-Back 'hides itself'
+foreach ($isAnimated in $false, $true) {
+    [Tray]::SetAnimated($isAnimated)
+    $name = if ($isAnimated) { 'hides itself with animation' } else { 'hides itself' }
+    Write-Settings 'is_on = true', 'hides_itself = true'
+    Start-WinFinite
+    Wait-Dock $name
+    [Desk]::SetCursorPos(500, 200) | Out-Null
+    Check "$name, it leaves the whole screen" ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height)") ([Tray]::Work())
+    Check "$name, it slides away" (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
+    Save-Picture "$name, slid away"
+    [Desk]::SetCursorPos([int]($screen.Width / 2), ($screen.Height - 1)) | Out-Null
+    Check "$name, the edge calls it" (Wait-Until 3 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -gt 60 })
+    Start-Sleep 1
+    Save-Picture "$name, called"
+    [Desk]::SetCursorPos(500, 200) | Out-Null
+    Check "$name, it goes again" (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
+    Measure-Work "$name, out of sight" 1
+    Quit-WinFinite | Out-Null
+    Check-Back $name
+}
 
 Write-Host '--- growing icons'
 Write-Settings 'is_on = true', "growth = 'lot'", 'icon = 48'
