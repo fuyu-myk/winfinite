@@ -14,6 +14,8 @@ pub mod keys;
 pub mod media;
 pub mod menu;
 pub mod notifications;
+#[cfg(any(windows, test))]
+mod peek;
 pub mod picture;
 pub mod pinned;
 pub mod power;

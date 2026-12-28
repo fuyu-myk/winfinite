@@ -73,16 +73,11 @@ function Start-WinFinite {
     $script:starts++
     $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru -RedirectStandardError "errors $starts.txt"
 }
-# Asks Explorer to end, and waits for that. The one of Windows Server 2022 only goes when a new one
-# comes, as long as its taskbar is hidden.
+# Asks Explorer to end, and waits for that.
 function Stop-Explorer {
     $old = @(Get-Process explorer -ErrorAction Ignore).Id
-    $isGone = { -not (Get-Process -Id $old -ErrorAction Ignore) }
     [Tray]::LeaveExplorer()
-    if (Wait-Until 5 $isGone) { return $true }
-    Write-Host 'Explorer waits for a new one'
-    Start-Process explorer
-    Wait-Until 30 $isGone
+    Wait-Until 30 { -not (Get-Process -Id $old -ErrorAction Ignore) }
 }
 function Start-Explorer {
     if (-not (Wait-Until 3 { [Tray]::Main -ne [IntPtr]::Zero })) { Start-Process explorer }
@@ -112,6 +107,7 @@ function Test-Shown { $dock = Get-Dock; $dock -ne [IntPtr]::Zero -and [Desk]::Is
 function Get-Guard {
     @(Get-CimInstance Win32_Process -Filter "Name = 'winfinite-ui.exe'" | Where-Object { $_.CommandLine -match '--guard-taskbar' })
 }
+function Test-Up { [Tray]::State() -match 'main visible' -and [Tray]::Top() -lt $screen.Height - 30 }
 function Test-Hidden { [Tray]::State() -match 'main hidden' -and [Tray]::IsAutoHide() }
 function Wait-Dock($Name) {
     Check "$Name, the dock shows" (Wait-Until 20 { Test-Shown }) ([Tray]::State())
@@ -299,10 +295,20 @@ Click-Arrow
 Check 'the arrow shows the taskbar' (Wait-Until 3 { [Tray]::State() -match 'main visible' }) ([Tray]::State())
 Check 'in place of the dock' (Wait-Until 2 { -not (Test-Shown) })
 Watch-Taskbar 2
-Check 'where everyone can see it' ([Tray]::Top() -lt $screen.Height - 30) ([Tray]::Top())
+Check 'where everyone can see it' (Test-Up) ([Tray]::Top())
 Save-Picture 'taskbar'
 [Desk]::Click(500, 200)
 Check 'which goes away after a click elsewhere' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
+foreach ($round in 1..6) {
+    Click-Arrow
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    Check "time $round, the taskbar comes up" (Wait-Until 3 { Test-Up }) ([Tray]::Top())
+    Write-Host ('after {0:N2} s' -f $watch.Elapsed.TotalSeconds)
+    Start-Sleep -Milliseconds (300 * $round)
+    Check 'and stays while it has the keyboard' (Test-Up) ([Tray]::Top())
+    [Desk]::Click(500, 200)
+    Check 'then the dock is back' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
+}
 Click-Arrow
 Wait-Until 3 { [Tray]::State() -match 'main visible' } | Out-Null
 [Desk]::SetCursorPos(500, 200) | Out-Null
@@ -395,21 +401,32 @@ Check-Back 'hidden before'
 $before = $usual
 Check 'the test puts it back' (Wait-Until 5 { [Tray]::State() -eq $before }) ([Tray]::State())
 
-Write-Host '--- Explorer restarts'
-Start-WinFinite
-Wait-Dock 'before it'
-$watch = [Diagnostics.Stopwatch]::StartNew()
+Write-Host '--- Explorer comes later'
+function Check-Follows($Name) {
+    Check "$Name, Explorer has a taskbar" (Start-Explorer)
+    Watch-Taskbar 6
+    Check "$Name, it is hidden" (Wait-Until 10 { Test-Hidden }) ([Tray]::State())
+    Start-Sleep 3
+    Check "$Name, it stays hidden" (Test-Hidden) ([Tray]::State())
+    Check "$Name, windows make room" (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
+    Check "$Name, the dock shows" (Test-Shown)
+}
 Check 'Explorer ends' (Stop-Explorer)
-Write-Host "after $([int]$watch.Elapsed.TotalSeconds) s"
-Check 'the dock stays' (Test-Shown)
-Check 'Explorer has a taskbar again' (Start-Explorer)
-Watch-Taskbar 8
-Check 'which is hidden' (Wait-Until 15 { Test-Hidden }) ([Tray]::State())
-Start-Sleep 3
-Check 'and stays hidden' (Test-Hidden) ([Tray]::State())
-Check 'windows make room again' (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
+Write-Host "its taskbar is $([Tray]::Main)"
+Start-WinFinite
+Check 'the dock shows without Explorer' (Wait-Until 20 { Test-Shown })
+Check-Follows 'later'
 Save-Picture 'after Explorer'
-Stop-Explorer | Out-Null
+
+Write-Host '--- Explorer restarts'
+if (Stop-Explorer) {
+    Check 'the dock stays' (Test-Shown)
+    Check-Follows 'again'
+    Stop-Explorer | Out-Null
+} else {
+    # The one of Windows Server 2022 stays until its taskbar is back.
+    Check 'only an old Explorer stays while its taskbar is hidden' (-not $is11)
+}
 Stop-Process $ui
 Start-Sleep 3
 Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"

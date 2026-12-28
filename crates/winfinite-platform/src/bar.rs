@@ -50,37 +50,17 @@ fn strip(screen: Frame, edge: Edge, thickness: i32) -> Frame {
     }
 }
 
-/// Decides when Windows' taskbar goes away again after it was asked for.
-#[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Peek {
-    quiet_looks: u32,
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-impl Peek {
-    const LOOKS_PER_SECOND: u32 = 2;
-    const SECONDS: u32 = 5;
-
-    /// `None` once it is over.
-    fn look(self, is_in_use: bool, has_mouse: bool) -> Option<Peek> {
-        let quiet_looks = if has_mouse { 0 } else { self.quiet_looks + 1 };
-        let is_over = !has_mouse && !is_in_use;
-        (!is_over && quiet_looks < Self::LOOKS_PER_SECOND * Self::SECONDS)
-            .then_some(Peek { quiet_looks })
-    }
-}
-
 pub use system::{Bar, put};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{BarEvent, Edge, Peek, strip};
+    use super::{BarEvent, Edge, strip};
     use crate::com::Com;
     use crate::front::{class_of, is_desktop, is_part_of_shell};
     use crate::hooks::Hooks;
     use crate::menu::{Item, choose};
+    use crate::peek::{MOST_TRIES, Peek, is_up, raise};
     use crate::pinned::{Frame, Room, to_frame};
     use crate::programs::{Window, open, root_owner};
     use crate::screen::{is_full, is_mouse_on_shell, is_on, main_screen, whole};
@@ -109,9 +89,8 @@ mod system {
         EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, HWND_TOPMOST, KillTimer, MSG,
         OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterShellHookWindow,
         RegisterWindowMessageW, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_APP,
-        WM_DESTROY, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
-        WS_POPUP,
+        SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP, WM_DESTROY,
+        WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -126,7 +105,6 @@ mod system {
     const PLACE_MS: u32 = 300;
     const PEEK: usize = 3;
     const PEEK_MS: u32 = 1000 / Peek::LOOKS_PER_SECOND;
-    /// The taskbar stays down if it gets the keyboard while it is still being shown.
     const RISE: usize = 4;
     const RISE_MS: u32 = 300;
     /// A new Explorer can start while the old one still has its taskbar.
@@ -255,6 +233,8 @@ mod system {
         front: Cell<Option<Handle>>,
         full_screen: Cell<Option<HWND>>,
         peek: Cell<Option<Peek>>,
+        /// How often the taskbar was asked to come up.
+        tries: Cell<u32>,
         /// The taskbar that was hidden.
         taskbar: Cell<Option<HWND>>,
         refusals: Cell<u32>,
@@ -329,6 +309,7 @@ mod system {
                 front: Cell::default(),
                 full_screen: Cell::default(),
                 peek: Cell::default(),
+                tries: Cell::default(),
                 taskbar: Cell::default(),
                 refusals: Cell::default(),
                 is_covered: Cell::default(),
@@ -632,19 +613,23 @@ mod system {
                 return;
             };
             self.peek.set(Some(Peek::default()));
+            self.tries.set(0);
             self.report_cover();
             // SAFETY: only asks Explorer's window.
             unsafe { ShowWindow(taskbar, SW_SHOWNA) }.ok().ok();
             self.later(RISE, RISE_MS);
         }
 
-        /// A taskbar that hides itself comes up when it gets the keyboard.
+        /// Waits a moment after every try, and stops as soon as the taskbar is up.
         fn raise_taskbar(&self) {
-            if let Some(taskbar) = main_taskbar() {
-                // SAFETY: only asks Windows, which may refuse it.
-                unsafe { SetForegroundWindow(taskbar) }.ok().ok();
-            }
-            self.later(PEEK, PEEK_MS);
+            let tries = self.tries.get();
+            let down = main_taskbar().filter(|taskbar| !is_up(*taskbar));
+            let Some(taskbar) = down.filter(|_| tries < MOST_TRIES) else {
+                return self.later(PEEK, PEEK_MS);
+            };
+            raise(taskbar, tries);
+            self.tries.set(tries + 1);
+            self.later(RISE, RISE_MS);
         }
 
         fn look_at_peek(&self) {
@@ -774,20 +759,5 @@ mod tests {
             };
             assert_eq!(strip(SCREEN, edge, 80), expected, "{edge:?}");
         }
-    }
-
-    #[test]
-    fn the_taskbar_goes_when_it_is_left_alone() {
-        let start = Peek::default();
-        assert_eq!(start.look(false, false), None);
-        assert_eq!(start.look(false, true), Some(start));
-        let mut peek = Some(start);
-        let looks = std::iter::from_fn(|| {
-            peek = peek?.look(true, false);
-            peek
-        });
-        assert_eq!(looks.count(), 9);
-        let used = Peek { quiet_looks: 9 }.look(true, true);
-        assert_eq!(used, Some(start));
     }
 }
