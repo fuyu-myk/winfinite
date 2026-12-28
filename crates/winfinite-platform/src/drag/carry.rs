@@ -57,9 +57,18 @@ pub fn drag_files(window: Handle, files: &[PathBuf], effect: Effect) -> io::Resu
     if std::env::var_os("PROBE_ASYNC").is_some() {
         // SAFETY: probe.
         unsafe {
-            data.cast::<IDataObjectAsyncCapability>()?
-                .SetAsyncMode(true)
-        }?;
+            let asks = data.cast::<IDataObjectAsyncCapability>()?;
+            asks.SetAsyncMode(true)?;
+            println!("probe async is now {:?}", asks.GetAsyncMode());
+        }
+    }
+    // SAFETY: probe.
+    let (own, theirs) = unsafe { (GetCurrentThreadId(), GetWindowThreadProcessId(window, None)) };
+    if own != theirs {
+        // SAFETY: probe.
+        println!("probe attach {:?}", unsafe {
+            AttachThreadInput(own, theirs, true)
+        });
     }
     let started = std::time::Instant::now();
     // SAFETY: the window belongs to this thread, where OLE is ready.
