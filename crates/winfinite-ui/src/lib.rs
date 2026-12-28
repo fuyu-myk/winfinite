@@ -3,6 +3,7 @@
 pub mod app;
 pub mod chips;
 pub mod cleanup;
+pub mod clipboard;
 pub mod field;
 pub mod icon_store;
 pub mod island;
@@ -13,6 +14,7 @@ pub mod look;
 pub mod page;
 pub mod searcher;
 pub mod settings;
+pub mod shelf;
 pub mod store;
 mod system;
 pub mod view;

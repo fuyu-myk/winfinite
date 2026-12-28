@@ -21,6 +21,7 @@ workspace = true
 [dependencies]
 iced.workspace = true
 jiff.workspace = true
+postcard.workspace = true
 rfd.workspace = true
 serde.workspace = true
 thiserror.workspace = true
