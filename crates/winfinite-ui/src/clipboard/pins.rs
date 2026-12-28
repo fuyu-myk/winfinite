@@ -3,8 +3,11 @@
 use super::history::{Entry, MOST_PINNED_BYTES, MOST_PINS};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::time::Duration;
+use std::{fs, io, thread};
 use winfinite_core::wtf8;
 use winfinite_platform::clipboard::{Copied, CopiedPicture};
 use winfinite_platform::icons::Icon;
@@ -34,28 +37,74 @@ enum Content {
     Files(Vec<Vec<u8>>),
 }
 
-/// A missing file counts as empty.
-pub fn load(path: &Path) -> (Vec<(Copied, Timestamp)>, Option<String>) {
-    match read(path) {
-        Ok(pins) => (pins, None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
-        Err(e) => {
-            let aside = path.with_extension("damaged");
-            let kept = match fs::rename(path, &aside) {
-                Ok(()) => format!("It was kept as {}.", aside.display()),
-                Err(e) => format!("It couldn't be set aside: {e}."),
-            };
-            let reason = format!("{} can't be read. {kept} {e}", path.display());
-            (Vec::new(), Some(reason))
-        }
+#[derive(Default)]
+pub struct Loaded {
+    pub pins: Vec<(Copied, Timestamp)>,
+    pub problem: Option<String>,
+    /// The file is still there, and saving would destroy what is in it.
+    pub is_unread: bool,
+}
+
+/// A missing file counts as empty. A damaged one is set aside.
+pub fn load(path: &Path) -> Loaded {
+    let reason = match read(path) {
+        Ok(file) => match open(&file) {
+            Ok(pins) => {
+                return Loaded {
+                    pins,
+                    ..Loaded::default()
+                };
+            }
+            Err(e) => e,
+        },
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound => return Loaded::default(),
+            io::ErrorKind::FileTooLarge => e,
+            _ => return unread(path, &e),
+        },
+    };
+    let aside = path.with_extension("damaged");
+    match fs::rename(path, &aside) {
+        Ok(()) => Loaded {
+            problem: Some(format!(
+                "{} can't be read. It was kept as {}. {reason}",
+                path.display(),
+                aside.display()
+            )),
+            ..Loaded::default()
+        },
+        Err(_) => unread(path, &reason),
     }
 }
 
-fn read(path: &Path) -> io::Result<Vec<(Copied, Timestamp)>> {
+fn unread(path: &Path, reason: &io::Error) -> Loaded {
+    Loaded {
+        problem: Some(format!(
+            "{} can't be read, so nothing is pinned for good until the next start. {reason}",
+            path.display()
+        )),
+        is_unread: true,
+        ..Loaded::default()
+    }
+}
+
+/// Backups and virus scanners may use the file for a moment.
+fn read(path: &Path) -> io::Result<Vec<u8>> {
     if fs::metadata(path)?.len() > LARGEST_FILE {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let file = fs::read(path)?;
+    for _ in 0..5 {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(Duration::from_millis(40));
+            }
+            result => return result,
+        }
+    }
+    fs::read(path)
+}
+
+fn open(file: &[u8]) -> io::Result<Vec<(Copied, Timestamp)>> {
     let sealed = file.strip_prefix(START).ok_or(io::ErrorKind::InvalidData)?;
     let mut plain = unseal(sealed)?;
     let pins = unpack(&plain);
@@ -65,21 +114,38 @@ fn read(path: &Path) -> io::Result<Vec<(Copied, Timestamp)>> {
 
 pub fn save<'a>(path: &Path, pins: impl Iterator<Item = &'a Entry>) -> io::Result<()> {
     let pins: Vec<Saved> = pins.map(to_saved).collect();
+    let temporary = path.with_extension("tmp");
     if pins.is_empty() {
-        return match fs::remove_file(path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return remove(&temporary).and(remove(path));
     }
     let mut plain = pack(&pins)?;
     let sealed = seal(&plain);
     wipe(&mut plain);
+    let sealed = sealed?;
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, [START, &sealed?].concat())?;
-    fs::rename(temporary, path)
+    let saved = write(&temporary, &sealed).and_then(|()| fs::rename(&temporary, path));
+    if saved.is_err() {
+        // The first error says more.
+        remove(&temporary).ok();
+    }
+    saved
+}
+
+/// Returns when it is on the disk, so that a power cut can't take the old and the new file.
+fn write(path: &Path, sealed: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(START)?;
+    file.write_all(sealed)?;
+    file.sync_all()
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn pack(pins: &[Saved]) -> io::Result<Vec<u8>> {
@@ -225,6 +291,52 @@ mod tests {
             let aside = folder.path().join("pins.damaged");
             assert_eq!(fs::read(aside).unwrap(), content);
         }
+    }
+
+    #[test]
+    fn a_huge_file_is_set_aside_unread() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pins.sealed");
+        let file = File::create(&path).unwrap();
+        file.set_len(LARGEST_FILE + 1).unwrap();
+        drop(file);
+        assert!(History::load(&path).1.unwrap().contains("damaged"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_stays_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pins.sealed");
+        fs::create_dir(&path).unwrap();
+        let (mut history, error) = History::load(&path);
+        assert!(history.is_empty() && error.is_some());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "good pins").unwrap();
+        history.add(text("new"), at(1));
+        assert!(history.save(&path).is_err());
+        assert!(history.pins().save(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"good pins");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn what_was_left_by_a_failed_save_goes_with_the_pins() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pins.sealed");
+        fs::write(path.with_extension("tmp"), "old pins").unwrap();
+        History::default().save(&path).unwrap();
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_save_leaves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pins.sealed");
+        fs::create_dir_all(path.join("inside")).unwrap();
+        assert!(some_pinned().save(&path).is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]

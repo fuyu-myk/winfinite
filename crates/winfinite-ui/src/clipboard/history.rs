@@ -53,6 +53,8 @@ pub struct History {
     /// The newest comes first.
     entries: Vec<Entry>,
     last_id: u64,
+    /// The file has pins that couldn't be read. They must not be overwritten.
+    is_unread: bool,
 }
 
 impl History {
@@ -115,15 +117,19 @@ impl History {
         self.entries.retain(|entry| entry.is_pinned);
     }
 
-    /// Reads what was pinned. If the file can't be read, it is set aside and the reason returned.
+    /// Reads what was pinned, or returns why that failed. A damaged file is set aside.
     pub fn load(path: &Path) -> (History, Option<String>) {
-        let (saved, error) = pins::load(path);
-        let mut history = History::default();
-        history.entries = saved
+        let loaded = pins::load(path);
+        let mut history = History {
+            is_unread: loaded.is_unread,
+            ..History::default()
+        };
+        history.entries = loaded
+            .pins
             .into_iter()
             .map(|(content, copied)| history.entry(content, copied, true))
             .collect();
-        (history, error)
+        (history, loaded.problem)
     }
 
     /// Only what is pinned, for saving it on another thread.
@@ -131,12 +137,16 @@ impl History {
         History {
             entries: self.pinned().cloned().collect(),
             last_id: self.last_id,
+            is_unread: self.is_unread,
         }
     }
 
     /// Saves what is pinned and nothing else, readable only for this Windows account. Takes seconds
     /// for many large pictures. Two at the same time would get in each other's way.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if self.is_unread {
+            return Err(io::Error::other("the old pins couldn't be read"));
+        }
         pins::save(path, self.pinned())
     }
 
