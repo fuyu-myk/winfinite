@@ -126,7 +126,16 @@ impl History {
         (history, error)
     }
 
-    /// Saves what is pinned and nothing else, readable only for this Windows account.
+    /// Only what is pinned, for saving it on another thread.
+    pub fn pins(&self) -> History {
+        History {
+            entries: self.pinned().cloned().collect(),
+            last_id: self.last_id,
+        }
+    }
+
+    /// Saves what is pinned and nothing else, readable only for this Windows account. Takes seconds
+    /// for many large pictures. Two at the same time would get in each other's way.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         pins::save(path, self.pinned())
     }
@@ -300,6 +309,7 @@ pub(super) mod tests {
         assert!(history.toggle_pin(ids[1]));
         history.remove(ids[0]);
         assert_eq!(texts(&history, None, ""), ["b", "a"]);
+        assert_eq!(texts(&history.pins(), None, ""), ["b"]);
         history.clear();
         assert_eq!(texts(&history, None, ""), ["b"]);
         history.remove(ids[1]);
