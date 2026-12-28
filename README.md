@@ -24,6 +24,8 @@ A small pill at the top of the desktop shows the time, the battery, the music th
 
 A click opens its pages:
 
+![The pages for the clipboard, files, notifications and reminders](docs/images/island.png)
+
 | Page | What it does |
 |---|---|
 | Overview | Shows the tiles you choose, or those of the pages you open most. The pencil changes them |
@@ -47,6 +49,8 @@ Settings, Island chooses the pages, opens the island as soon as the mouse rests 
 ## Dock
 
 A bar of your own in place of the Windows taskbar, with Start, search, your programs, the battery and the time. Switch it on under Settings, Dock. WinFinite then also starts when you sign in. You can change the size of the icons, the edge, the colours, what is shown and more.
+
+![The dock with Start, search, three programs and the time](docs/images/dock.png)
 
 The Windows taskbar comes back when you switch the dock off, quit or uninstall WinFinite, and also if WinFinite crashes.
 
