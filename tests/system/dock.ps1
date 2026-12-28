@@ -418,28 +418,33 @@ function Check-Follows($Name) {
     Check "$Name, windows make room" (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
     Check "$Name, the dock shows" (Test-Shown)
 }
-Check 'Explorer ends' (Stop-Explorer)
-Write-Host "its taskbar is $([Tray]::Main)"
-Start-WinFinite
-Check 'the dock shows without Explorer' (Wait-Until 20 { Test-Shown })
-Check-Follows 'later'
-Save-Picture 'after Explorer'
+if ($is11) {
+    Check 'Explorer ends' (Stop-Explorer)
+    Write-Host "its taskbar is $([Tray]::Main)"
+    Start-WinFinite
+    Check 'the dock shows without Explorer' (Wait-Until 20 { Test-Shown })
+    Check-Follows 'later'
+    Save-Picture 'after Explorer'
 
-Write-Host '--- Explorer restarts'
-if (Stop-Explorer) {
+    Write-Host '--- Explorer restarts'
+    Check 'Explorer ends again' (Stop-Explorer)
     Check 'the dock stays' (Test-Shown)
     Check-Follows 'again'
+    Click-Arrow
+    Check 'the arrow shows the new taskbar' (Wait-Until 3 { Test-Up }) ([Tray]::Top())
+    [Desk]::Click(500, 200)
+    Check 'and it goes again' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
     Stop-Explorer | Out-Null
+    Stop-Process $ui
+    Start-Sleep 3
+    Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"
+    Check 'Explorer is here to stay' (Wait-Explorer)
+    Check-Back 'Explorer came later' 60
+    Save-Picture 'taskbar after Explorer'
 } else {
-    # The one of Windows Server 2022 stays until its taskbar is back.
-    Check 'only an old Explorer stays while its taskbar is hidden' (-not $is11)
+    # It would take minutes, even without WinFinite.
+    Write-Host 'not tested, because Explorer of this system does not end when it is asked to'
 }
-Stop-Process $ui
-Start-Sleep 3
-Write-Host "killed while Explorer was away, its taskbar is $([Tray]::Main)"
-Check 'Explorer is here to stay' (Wait-Explorer)
-Check-Back 'Explorer came later' 60
-Save-Picture 'taskbar after Explorer'
 
 Write-Host '--- other styles'
 foreach ($style in @(
