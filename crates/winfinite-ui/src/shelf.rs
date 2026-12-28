@@ -135,6 +135,10 @@ impl Shelf {
         self.items.iter().map(|item| item.path.clone()).collect()
     }
 
+    pub fn is_full(&self) -> bool {
+        self.items.len() >= MOST
+    }
+
     /// Returns how many didn't fit any more. Doesn't look at the files, see [`look`].
     pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
         let mut left_out = 0;

@@ -79,7 +79,6 @@ fn place<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, 
 fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
     let facts = contents.facts;
     let accent = look.color(look.palette().accent);
-    let muted = muted(look);
     let time = facts.time;
     match tile {
         Tile::Clock => stacked(
@@ -97,30 +96,8 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
         Tile::Music => music(contents, look),
         Tile::Reminders => reminders(contents, look),
         Tile::Apps => apps(contents, look),
-        Tile::Notifications => {
-            let newest = contents.pages.notices.first();
-            let text = newest.map_or("Nothing new", |notice| notice.title.as_str());
-            let count = contents.pages.notices.len();
-            let title = titled(symbol::BELL, "Notifications", look)
-                .push(Space::new().width(Fill))
-                .push(small(count.to_string(), look).color(muted));
-            stacked(title, small_within(text, WHOLE, look), look)
-        }
-        Tile::Clipboard => {
-            let newest = contents.pages.clips.history().filter(None, "").next();
-            let content = newest.map(|entry| match &entry.content {
-                Copied::Text(text) => text.chars().take(80).collect(),
-                Copied::Picture(_) => "A picture".to_owned(),
-                Copied::Files(files) => format!("{} files", files.len()),
-            });
-            let content = content.unwrap_or_else(|| "Nothing copied yet".to_owned());
-            let title = titled(symbol::CLIPBOARD, "Clipboard", look);
-            stacked(
-                title,
-                small_within(&content.replace(['\n', '\r'], " "), WHOLE, look),
-                look,
-            )
-        }
+        Tile::Notifications => notifications(contents, look),
+        Tile::Clipboard => clipboard(contents, look),
         Tile::Shelf => stacked(
             titled(symbol::SHELF, "Shelf", look),
             bold(
@@ -131,6 +108,31 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
             look,
         ),
     }
+}
+
+fn notifications<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let newest = contents.pages.notices.first();
+    let text = newest.map_or("Nothing new", |notice| notice.title.as_str());
+    let count = contents.pages.notices.len();
+    let title = titled(symbol::BELL, "Notifications", look)
+        .push(Space::new().width(Fill))
+        .push(small(count.to_string(), look).color(muted(look)));
+    stacked(title, small_within(text, WHOLE, look), look)
+}
+
+fn clipboard<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
+    let clips = &contents.pages.clips;
+    let newest = clips.history().filter(None, "").next();
+    let content = match newest.map(|entry| &entry.content) {
+        _ if !clips.is_on => "Switched off".to_owned(),
+        Some(Copied::Text(text)) => text.chars().take(80).collect(),
+        Some(Copied::Picture(_)) => "A picture".to_owned(),
+        Some(Copied::Files(files)) => format!("{} files", files.len()),
+        None => "Nothing copied yet".to_owned(),
+    };
+    let content = content.replace(['\n', '\r'], " ");
+    let title = titled(symbol::CLIPBOARD, "Clipboard", look);
+    stacked(title, small_within(&content, WHOLE, look), look)
 }
 
 fn titled<'a>(symbol: char, name: &'a str, look: &'a Look) -> Row<'a, PageEvent> {
@@ -305,31 +307,27 @@ fn choice<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
     let tiles = Tile::ALL
         .into_iter()
         .filter(|tile| tile.tab().is_none_or(|tab: Tab| pages.tabs.contains(&tab)))
-        .map(|tile| {
-            let is_shown = overview.tiles.contains(&tile);
-            let mark = if is_shown { symbol::DONE } else { symbol::MORE };
-            let color = if is_shown {
-                look.palette().accent
-            } else {
-                look.palette().muted
-            };
-            let content = row![
-                glyph(mark, look)
-                    .size(look.resolved.theme.text.detail)
-                    .color(look.color(color)),
-                small(tile.name(), look),
-            ]
-            .spacing(8.0 * scale)
-            .align_y(Center);
-            let ground = if is_shown {
-                Ground::Chosen
-            } else {
-                Ground::Always
-            };
-            pill(content, ground, Event::Toggle(tile), look)
-        });
+        .map(|tile| chip(tile, overview.tiles.contains(&tile), look));
     let tiles = row(tiles).spacing(8.0 * scale).wrap();
     column![title, scroll(tiles.vertical_spacing(8.0 * scale))]
         .spacing(14.0 * scale)
         .into()
+}
+
+fn chip<'a>(tile: Tile, is_shown: bool, look: &'a Look) -> Element<'a, Event> {
+    let palette = look.palette();
+    let (mark, color, ground) = if is_shown {
+        (symbol::DONE, palette.accent, Ground::Chosen)
+    } else {
+        (symbol::MORE, palette.muted, Ground::Always)
+    };
+    let content = row![
+        glyph(mark, look)
+            .size(look.resolved.theme.text.detail)
+            .color(look.color(color)),
+        small(tile.name(), look),
+    ]
+    .spacing(8.0 * scale(look))
+    .align_y(Center);
+    pill(content, ground, Event::Toggle(tile), look)
 }

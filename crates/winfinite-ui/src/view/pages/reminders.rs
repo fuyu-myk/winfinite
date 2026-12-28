@@ -137,9 +137,7 @@ fn add<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         // Without it, the field would move to another place in the column and lose the keyboard.
         None => Space::new().into(),
     };
-    column![hint, field]
-        .spacing(4.0 * scale)
-        .into()
+    column![hint, field].spacing(4.0 * scale).into()
 }
 
 fn distance(today: Date, day: Date) -> String {

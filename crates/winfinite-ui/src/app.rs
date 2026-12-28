@@ -335,7 +335,14 @@ impl App {
             }
             DesktopEvent::WallpaperChanged => self.on_wallpaper(),
             DesktopEvent::PowerChanged => self.on_power(),
-            DesktopEvent::TimeChanged => self.settle(),
+            DesktopEvent::TimeChanged => {
+                jiff::tz::reset_system_time_zone_cache();
+                self.settle()
+            }
+            DesktopEvent::Unlocked => {
+                self.change_rules(|rules| rules.alert_again(Instant::now()));
+                self.settle()
+            }
             DesktopEvent::FrontChanged { window, is_app } => self.on_front(window, is_app),
             DesktopEvent::HideActivity => self.hide_activity(),
             DesktopEvent::RemoveWidget => self.remove_widget(),
@@ -347,6 +354,9 @@ impl App {
                     return self.dress_live();
                 }
                 self.preferences = now;
+                if let Some(island) = &mut self.island {
+                    island.board.pages.start = week_start(&self.preferences);
+                }
                 self.refresh_theme();
                 if self.is_visible || self.settings_window.is_some() {
                     self.watch.watch(Some(self.theme_file()));

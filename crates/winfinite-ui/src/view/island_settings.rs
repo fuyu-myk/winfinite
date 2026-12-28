@@ -4,23 +4,11 @@ use super::settings::{GAP, action, heading, small, switch};
 use crate::island::Tab;
 use crate::look::Look;
 use crate::page::Event;
-use crate::settings::{PageChoice, Settings};
+use crate::settings::{PageChoice, Pages, Settings};
 use iced::Element;
 use iced::widget::{column, row};
 
-pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
-    let pages = &settings.pages;
-    let shown = |tab: Tab| -> Element<'a, Event> {
-        let is_shown = !pages.hidden.contains(&tab);
-        switch(tab.name(), is_shown, move |wanted| {
-            Event::Page(PageChoice::Show(tab, wanted))
-        })
-    };
-    let halves = Tab::ALL.split_at(Tab::ALL.len().div_ceil(2));
-    let shown = [halves.0, halves.1].map(|tabs| {
-        let switches = tabs.iter().map(|tab| shown(*tab));
-        column(switches).spacing(GAP).width(220).into()
-    });
+fn lyrics<'a>(pages: &'a Pages, look: &'a Look) -> Element<'a, Event> {
     let choose = Event::PickLyricsFolder;
     let folder = if pages.lyrics_folder.is_empty() {
         row![action("Choose a folder with .lrc files", choose, look)]
@@ -48,6 +36,22 @@ pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Ev
     if !pages.lyrics_folder.is_empty() {
         lyrics = lyrics.push(small(pages.lyrics_folder.as_str(), look));
     }
+    lyrics.into()
+}
+
+pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Event> {
+    let pages = &settings.pages;
+    let shown = |tab: Tab| -> Element<'a, Event> {
+        let is_shown = !pages.hidden.contains(&tab);
+        switch(tab.name(), is_shown, move |wanted| {
+            Event::Page(PageChoice::Show(tab, wanted))
+        })
+    };
+    let halves = Tab::ALL.split_at(Tab::ALL.len().div_ceil(2));
+    let shown = [halves.0, halves.1].map(|tabs| {
+        let switches = tabs.iter().map(|tab| shown(*tab));
+        column(switches).spacing(GAP).width(220).into()
+    });
     column![
         heading("Island"),
         switch(
@@ -75,7 +79,7 @@ pub(super) fn view<'a>(settings: &'a Settings, look: &'a Look) -> Element<'a, Ev
              password managers mark as private is never remembered.",
             look
         ),
-        lyrics,
+        lyrics(pages, look),
     ]
     .spacing(GAP)
     .into()

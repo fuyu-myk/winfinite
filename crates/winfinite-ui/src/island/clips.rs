@@ -72,9 +72,12 @@ impl Clips {
         self.history.toggle_pin(id)
     }
 
-    pub fn remove(&mut self, id: u64) {
+    /// Returns whether it was pinned.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let was_pinned = self.history.get(id).is_some_and(|entry| entry.is_pinned);
         self.history.remove(id);
         self.refresh();
+        was_pinned
     }
 
     /// Keeps what is pinned.

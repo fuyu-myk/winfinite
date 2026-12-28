@@ -21,12 +21,17 @@ pub enum Problem {
     NoTime,
     #[error("That is in the past")]
     Past,
+    #[error("Too many reminders. Remove one first")]
+    Full,
 }
 
 /// What a few words say about the time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Day(Date),
+    Tonight,
+    /// So many days from now, at the present time unless there is another.
+    Later(DateTime),
     Time(Time),
     /// A bare hour, such as in "at 6", can mean the morning or the evening.
     Hour(i8),
@@ -37,7 +42,7 @@ enum Part {
 pub fn understand(text: &str, now: DateTime, chosen: Date) -> Result<Draft, Problem> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut rest: Vec<&str> = Vec::new();
-    let (mut day, mut clock, mut exact) = (None, None, None);
+    let (mut day, mut clock) = (None, None);
     let mut index = 0;
     while index < words.len() {
         let Some((part, length)) = part_at(&words[index..], now) else {
@@ -45,27 +50,27 @@ pub fn understand(text: &str, now: DateTime, chosen: Date) -> Result<Draft, Prob
             index += 1;
             continue;
         };
-        let is_new = match part {
-            Part::Day(_) => day.is_none(),
-            Part::Time(_) | Part::Hour(_) => clock.is_none(),
-            Part::Exactly(_) => exact.is_none(),
+        let is_exact = matches!(clock, Some(Part::Exactly(_)));
+        let place = match part {
+            Part::Day(_) | Part::Tonight | Part::Later(_) => &mut day,
+            Part::Time(_) | Part::Hour(_) | Part::Exactly(_) => &mut clock,
         };
-        if !is_new {
+        if is_exact || place.is_some() {
             rest.push(words[index]);
             index += 1;
             continue;
         }
-        match part {
-            Part::Day(date) => day = Some(date),
-            Part::Time(_) | Part::Hour(_) => clock = Some(part),
-            Part::Exactly(at) => exact = Some(at),
-        }
+        *place = Some(part);
         index += length;
     }
     let text: String = rest.join(" ").chars().take(LONGEST_TEXT).collect();
-    let at = match exact {
-        Some(at) => at,
-        None => combine(day, clock, now, chosen)?,
+    let at = match (day, clock) {
+        (_, Some(Part::Exactly(at))) | (Some(Part::Later(at)), None) => at,
+        (Some(Part::Tonight), Some(clock)) => tonight(clock, now)?,
+        (Some(Part::Tonight), None) => return Err(Problem::NoTime),
+        (Some(Part::Later(at)), _) => combine(Some(at.date()), clock, now, chosen)?,
+        (Some(Part::Day(date)), _) => combine(Some(date), clock, now, chosen)?,
+        _ => combine(None, clock, now, chosen)?,
     };
     if text.is_empty() {
         return Err(Problem::NoText);
@@ -98,6 +103,20 @@ fn combine(
         return at.checked_add(1.day()).map_err(|_| Problem::Past);
     }
     Ok(at)
+}
+
+/// The night lasts until the early morning.
+fn tonight(clock: Part, now: DateTime) -> Result<DateTime, Problem> {
+    let time = match clock {
+        Part::Hour(hour @ 5..12) => time(hour + 12, 0, 0, 0),
+        Part::Hour(12) => Time::midnight(),
+        Part::Hour(hour) => time(hour, 0, 0, 0),
+        Part::Time(time) => time,
+        _ => return Err(Problem::NoTime),
+    };
+    let is_next_day = time.hour() < 5 && now.hour() >= 5;
+    let date = now.date().checked_add(i32::from(is_next_day).days());
+    Ok(date.map_err(|_| Problem::Past)?.to_datetime(time))
 }
 
 /// 6 is six in the morning or in the evening, 18 is only one of them.
@@ -141,15 +160,20 @@ fn after(amount: &str, unit: &str, now: DateTime) -> Option<(Part, usize)> {
         None => (amount, unit, 3),
     };
     let amount: i32 = amount.parse().ok().filter(|amount| *amount <= 10_000)?;
-    let span = match unit {
-        "m" | "min" | "mins" | "minute" | "minutes" => amount.minutes(),
-        "h" | "hour" | "hours" => amount.hours(),
-        "d" | "day" | "days" => amount.days(),
-        "w" | "week" | "weeks" => amount.weeks(),
+    let (span, is_exact) = match unit {
+        "m" | "min" | "mins" | "minute" | "minutes" => (amount.minutes(), true),
+        "h" | "hour" | "hours" => (amount.hours(), true),
+        "d" | "day" | "days" => (amount.days(), false),
+        "w" | "week" | "weeks" => (amount.weeks(), false),
         _ => return None,
     };
     let at = now.checked_add(span).ok()?;
-    Some((Part::Exactly(at), length))
+    let part = if is_exact {
+        Part::Exactly(at)
+    } else {
+        Part::Later(at)
+    };
+    Some((part, length))
 }
 
 fn clock(first: &str, second: &str) -> Option<(Part, usize)> {
@@ -191,7 +215,8 @@ fn day(first: &str, second: &str, now: DateTime) -> Option<(Part, usize)> {
     let today = now.date();
     let later = |days: i32| today.checked_add(days.days()).ok();
     let date = match first {
-        "today" | "tonight" => Some(today),
+        "today" => Some(today),
+        "tonight" => return Some((Part::Tonight, 1)),
         "tomorrow" | "tmr" | "tmrw" => later(1),
         _ => weekday(first).and_then(|weekday| today.nth_weekday(1, weekday).ok()),
     };
@@ -309,6 +334,25 @@ mod tests {
         is("in 2 hours check the oven", "check the oven", "12-07 20:44");
         is("stretch in an hour", "stretch", "12-07 19:44");
         is("bins in 3 days", "bins", "12-10 18:44");
+        is("dentist in 3 days at 9am", "dentist", "12-10 09:00");
+        is("dentist at 9:15 in 2 weeks", "dentist", "12-21 09:15");
+        is("call in 2 hours at 9pm", "call at 9pm", "12-07 20:44");
+    }
+
+    #[test]
+    fn tonight_is_the_evening() {
+        let at = |text, hour| {
+            let now = TODAY.at(hour, 30, 0, 0);
+            let draft = understand(text, now, TODAY).unwrap();
+            draft.at.strftime("%m-%d %H:%M").to_string()
+        };
+        assert_eq!(at("call mum tonight at 8", 7), "12-07 20:00");
+        assert_eq!(at("call mum tonight 8pm", 7), "12-07 20:00");
+        assert_eq!(at("film tonight at 22", 7), "12-07 22:00");
+        assert_eq!(at("moon tonight at 2", 7), "12-08 02:00");
+        assert_eq!(at("moon tonight at midnight", 7), "12-08 00:00");
+        assert_eq!(at("moon tonight at 3", 1), "12-07 03:00");
+        assert_eq!(read("call mum tonight"), Err(Problem::NoTime));
     }
 
     #[test]

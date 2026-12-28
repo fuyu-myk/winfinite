@@ -170,7 +170,7 @@ fn copy_and_collect(stage: &mut Stage) {
     });
     pages.tray.shelf.update(items.collect());
     let thumbnail = panels::cover_image(&landscape);
-    pages.tray.set_thumbnail(files[0].clone(), thumbnail);
+    pages.tray.set_thumbnail(files[0].clone(), Some(thumbnail));
 }
 
 /// What clicks at these places on a page cause, counted from the middle of its upper edge.

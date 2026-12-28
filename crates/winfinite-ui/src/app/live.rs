@@ -4,6 +4,7 @@ use super::{Mailbox, Message};
 use crate::island::pacer::{Pace, Pacer};
 use crate::island::{Front, Island, Shown};
 use crate::look::Look;
+use crate::reminders::Reminder;
 use crate::view::panels::{Event, Facts, TimerEvent, cover_image};
 use iced::widget::image;
 use jiff::Zoned;
@@ -131,8 +132,13 @@ impl Live {
         }
     }
 
-    pub(super) fn remind(&mut self, text: String) {
-        self.rules.remind(text, self.now);
+    pub(super) fn remind(&mut self, due: Vec<Reminder>) {
+        if due.is_empty() {
+            return;
+        }
+        for reminder in due {
+            self.rules.remind(reminder.text, self.now);
+        }
         sound();
     }
 

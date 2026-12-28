@@ -62,6 +62,7 @@ impl App {
             ..window::Settings::default()
         });
         self.settings_window = Some(id);
+        self.show_problems();
         opened
             .discard()
             .chain(with_handle(id, set_app_icon))
@@ -215,7 +216,10 @@ impl App {
                 week_start(&self.preferences),
                 mailbox,
             );
-            IslandWindow::new(live, board)
+            let mut island = IslandWindow::new(live, board);
+            // What plays is only reported when it changes.
+            island.board.set_track(live.rules.track(), true);
+            island
         };
         let live = self.live.as_ref().filter(|_| self.settings.island);
         self.island = live.map(start);

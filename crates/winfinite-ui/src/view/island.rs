@@ -92,7 +92,7 @@ impl Pill {
                 let symbol = Piece::Symbol(symbol::TIMER);
                 vec![symbol, Piece::Number(left), Piece::Gap]
             }
-            Some(Activity::Reminder) => told(symbol::BELL, island.reminder(), look),
+            Some(Activity::Reminder) => told(symbol::BELL, island.reminder().as_deref(), look),
             Some(Activity::Notice) => told(symbol::BELL, island.notice(), look),
             None => Vec::new(),
         };

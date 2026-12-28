@@ -64,7 +64,12 @@ impl Pages {
     /// What the typed text means, once there is some.
     pub fn understood(&self, now: DateTime) -> Option<Result<Draft, Problem>> {
         let is_empty = self.draft.trim().is_empty();
-        (!is_empty).then(|| understand(&self.draft, now, self.calendar.chosen))
+        (!is_empty).then(|| {
+            if self.reminders.is_full() {
+                return Err(Problem::Full);
+            }
+            understand(&self.draft, now, self.calendar.chosen)
+        })
     }
 
     /// Notifications of the same program together, starting with the newest.

@@ -10,7 +10,8 @@ pub struct Tray {
     pub shelf: Shelf,
     /// What happens to files that are dragged from here.
     pub effect: Effect,
-    thumbnails: HashMap<PathBuf, Handle>,
+    /// Without a picture if none could be made.
+    thumbnails: HashMap<PathBuf, Option<Handle>>,
 }
 
 impl Default for Tray {
@@ -25,7 +26,7 @@ impl Default for Tray {
 
 impl Tray {
     pub fn thumbnail(&self, path: &Path) -> Option<&Handle> {
-        self.thumbnails.get(path)
+        self.thumbnails.get(path)?.as_ref()
     }
 
     /// Pictures that have no thumbnail yet. Those of files that left are dropped.
@@ -38,7 +39,7 @@ impl Tray {
         pictures.into_iter().filter(is_new).collect()
     }
 
-    pub fn set_thumbnail(&mut self, path: PathBuf, picture: Handle) {
+    pub fn set_thumbnail(&mut self, path: PathBuf, picture: Option<Handle>) {
         self.thumbnails.insert(path, picture);
     }
 }
@@ -55,11 +56,16 @@ mod tests {
         tray.shelf.add([picture.clone(), text]);
         assert_eq!(tray.without_thumbnail(), vec![picture.clone()]);
         let handle = Handle::from_rgba(1, 1, vec![0; 4]);
-        tray.set_thumbnail(picture.clone(), handle);
+        tray.set_thumbnail(picture.clone(), Some(handle));
         assert!(tray.without_thumbnail().is_empty());
         assert!(tray.thumbnail(&picture).is_some());
         tray.shelf.remove(&picture);
         tray.without_thumbnail();
         assert!(tray.thumbnail(&picture).is_none());
+        // Pictures that can't be read aren't tried again and again.
+        tray.shelf.add([picture.clone()]);
+        assert_eq!(tray.without_thumbnail(), vec![picture.clone()]);
+        tray.set_thumbnail(picture, None);
+        assert!(tray.without_thumbnail().is_empty());
     }
 }

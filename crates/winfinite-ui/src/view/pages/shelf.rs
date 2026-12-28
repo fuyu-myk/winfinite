@@ -38,8 +38,13 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         border: border::rounded(13.0 * scale),
         ..card(look)
     });
+    let count = if contents.pages.tray.shelf.is_full() {
+        format!("The shelf is full with {}", items.len())
+    } else {
+        format!("{} on the shelf", items.len())
+    };
     let bar = row![
-        bold(format!("{} on the shelf", items.len()), 1.05, look),
+        bold(count, 1.05, look),
         Space::new().width(Fill),
         choices,
         drag_all(look),

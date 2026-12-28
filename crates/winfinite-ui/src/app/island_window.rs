@@ -220,10 +220,7 @@ impl App {
 
     /// Brings the island and the widgets in line with what they should show now.
     pub(super) fn settle(&mut self) -> Task<Message> {
-        let problems = self.take_problems();
-        if !problems.is_empty() {
-            self.page.complain(problems.join("\n"));
-        }
+        self.show_problems();
         let Some(live) = &mut self.live else {
             return Task::none();
         };
@@ -232,9 +229,7 @@ impl App {
         let mut is_moving = false;
         let mut also = None;
         if let Some(island) = &mut self.island {
-            if let Some(reminder) = island.board.ring(&live.time) {
-                live.remind(reminder.text);
-            }
+            live.remind(island.board.ring(&live.time));
             let track = live.rules.track();
             island.board.sing(track, live.now);
             let line = island.board.next_line(track, live.now);
@@ -331,6 +326,9 @@ impl App {
 
     pub(super) fn on_track(&mut self, track: Option<Track>) -> Task<Message> {
         if let Some(live) = &mut self.live {
+            if track.is_none() {
+                live.seek = None;
+            }
             let is_other = live.set_cover(track.as_ref());
             if let Some(island) = &mut self.island {
                 island.board.set_track(track.as_ref(), is_other);

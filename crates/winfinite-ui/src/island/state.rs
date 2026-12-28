@@ -79,14 +79,16 @@ impl Shown {
     }
 }
 
-/// Whether the shelf was opened for files that someone drags.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Offer {
-    #[default]
-    None,
-    Open,
+/// The shelf, opened for files that someone drags.
+#[derive(Debug, Default)]
+struct Offer {
+    is_open: bool,
+    /// Files are dragged in any program.
+    is_dragged: bool,
+    /// Files are held over the island.
+    is_held: bool,
     /// Nothing is dragged any more, and it closes at this time.
-    Until(Instant),
+    end: Option<Instant>,
 }
 
 /// Decides what the island shows. Drawing and Windows are left to others.
@@ -97,8 +99,8 @@ pub struct Island {
     track: Option<Track>,
     paused: Option<Instant>,
     timer: Timer,
-    /// The last one that was due, until someone looks at it.
-    reminder: Option<String>,
+    /// Those that were due, until someone looks at them.
+    reminders: Vec<String>,
     notice: Option<(String, Instant)>,
     /// What may show above other programs, and since when.
     alert: Option<(Activity, Instant)>,
@@ -121,8 +123,13 @@ impl Island {
         &self.timer
     }
 
-    pub fn reminder(&self) -> Option<&str> {
-        self.reminder.as_deref()
+    /// The newest, and how many others there are.
+    pub fn reminder(&self) -> Option<String> {
+        let (newest, others) = self.reminders.split_last()?;
+        Some(match others.len() {
+            0 => newest.clone(),
+            count => format!("{newest} and {count} more"),
+        })
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -160,14 +167,14 @@ impl Island {
                 self.track.is_some() && self.paused.is_none_or(is_recent)
             }
             Activity::Timer => self.timer.is_active(),
-            Activity::Reminder => self.reminder.is_some(),
+            Activity::Reminder => !self.reminders.is_empty(),
             Activity::Notice => self.notice.is_some(),
         }
     }
 
     pub fn set_front(&mut self, front: Front) {
         self.front = front;
-        if front == Front::App && self.offer == Offer::None && matches!(self.face, Face::Open(_)) {
+        if front == Front::App && !self.offer.is_open && matches!(self.face, Face::Open(_)) {
             self.close();
         }
     }
@@ -181,6 +188,7 @@ impl Island {
             .find(|activity| activity.tab() == tab)
             .or(self.preferred);
         self.turn_to(tab);
+        self.keep();
     }
 
     fn turn_to(&mut self, tab: Tab) {
@@ -194,22 +202,40 @@ impl Island {
         self.face = Face::Open(tab);
     }
 
-    /// Brings the shelf out for files that are dragged in any program.
-    pub fn offer_shelf(&mut self) {
-        if self.offer == Offer::None && self.face != Face::Open(Tab::Shelf) {
-            self.turn_to(Tab::Shelf);
-            self.offer = Offer::Open;
-        }
+    /// Files are dragged in any program, or not any more.
+    pub fn drag(&mut self, is_dragged: bool, now: Instant) {
+        self.offer.is_dragged = is_dragged;
+        self.follow_drag(now);
     }
 
-    /// The files were let go, on the shelf or somewhere else.
-    pub fn end_offer(&mut self, is_taken: bool, now: Instant) {
-        let end = now + if is_taken { DROPPED } else { LATE };
-        self.offer = match self.offer {
-            Offer::None => Offer::None,
-            Offer::Open => Offer::Until(end),
-            Offer::Until(known) => Offer::Until(known.max(end)),
-        };
+    /// Files are held over the island, or left it.
+    pub fn hold(&mut self, is_held: bool, now: Instant) {
+        self.offer.is_held = is_held;
+        self.follow_drag(now);
+    }
+
+    /// Files were let go on the island.
+    pub fn take(&mut self, now: Instant) {
+        self.offer.is_held = false;
+        self.offer.end = Some(now + DROPPED);
+    }
+
+    /// Someone uses the page, so it stays.
+    pub fn keep(&mut self) {
+        self.offer.is_open = false;
+    }
+
+    fn follow_drag(&mut self, now: Instant) {
+        if !self.offer.is_dragged && !self.offer.is_held {
+            let end = now + LATE;
+            self.offer.end = Some(self.offer.end.map_or(end, |known| known.max(end)));
+            return;
+        }
+        self.offer.end = None;
+        if self.face != Face::Open(Tab::Shelf) {
+            self.turn_to(Tab::Shelf);
+            self.offer.is_open = true;
+        }
     }
 
     pub fn search(&mut self) {
@@ -225,14 +251,14 @@ impl Island {
 
     /// Looking at a finished timer or a reminder is enough to be done with it.
     fn finish(&mut self) {
-        self.offer = Offer::None;
+        self.offer.is_open = false;
         match self.face {
             Face::Open(Tab::Timer) if self.timer.is_done() => {
                 self.timer = self.timer.cancel();
                 self.end_alert(Activity::Timer);
             }
             Face::Open(Tab::Reminders) => {
-                self.reminder = None;
+                self.reminders.clear();
                 self.end_alert(Activity::Reminder);
             }
             _ => {}
@@ -246,8 +272,20 @@ impl Island {
     /// A reminder is due.
     pub fn remind(&mut self, text: String, now: Instant) {
         self.show_again(Activity::Reminder);
-        self.reminder = Some(text);
+        self.reminders.push(text);
         self.alert = Some((Activity::Reminder, now));
+    }
+
+    /// Shows what was missed while nobody could see it.
+    pub fn alert_again(&mut self, now: Instant) {
+        let missed = if !self.reminders.is_empty() {
+            Activity::Reminder
+        } else if self.timer.is_done() {
+            Activity::Timer
+        } else {
+            return;
+        };
+        self.alert = Some((missed, now));
     }
 
     /// Something new arrived in another program.
@@ -265,7 +303,7 @@ impl Island {
         }
         self.end_alert(activity);
         match activity {
-            Activity::Reminder => self.reminder = None,
+            Activity::Reminder => self.reminders.clear(),
             Activity::Notice => self.notice = None,
             Activity::Music | Activity::Timer => {}
         }
@@ -321,8 +359,11 @@ impl Island {
         {
             self.notice = None;
         }
-        if matches!(self.offer, Offer::Until(end) if end <= now) {
-            self.close();
+        if self.offer.end.is_some_and(|end| end <= now) {
+            self.offer.end = None;
+            if self.offer.is_open {
+                self.close();
+            }
         }
         has_ended
     }
@@ -343,15 +384,11 @@ impl Island {
 
     /// When something changes by itself next. `minute` is when the clock shows a new time.
     pub fn next_change(&self, now: Instant, minute: Instant, shown: Shown) -> Option<Instant> {
-        let dropped = match self.offer {
-            Offer::Until(end) => Some(end),
-            _ => None,
-        };
         let mut times = vec![
             self.timer.ends(),
             self.alert.map(|(_, since)| since + ALERT),
             self.notice.as_ref().map(|(_, since)| *since + NEWS),
-            dropped,
+            self.offer.end,
         ];
         if shown.clock {
             times.push(Some(minute));
@@ -520,7 +557,7 @@ mod tests {
         island.advance(after(now, 12));
         assert!(!island.is_visible());
         island.set_front(Front::Desktop);
-        assert_eq!(island.reminder(), Some("Call Mum"));
+        assert_eq!(island.reminder().as_deref(), Some("Call Mum"));
         island.open(None, after(now, 20));
         island.open(Some(Tab::Reminders), after(now, 20));
         island.open(Some(Tab::Music), after(now, 21));
@@ -555,31 +592,88 @@ mod tests {
         let now = Instant::now();
         let mut island = Island::default();
         island.set_front(Front::App);
-        island.offer_shelf();
+        island.drag(true, now);
         island.set_front(Front::App);
         assert_eq!(island.face(), Face::Open(Tab::Shelf));
-        island.end_offer(false, now);
+        island.drag(false, now);
         island.advance(now + LATE);
         assert!(!island.is_visible());
         // The files arrive before or after the end of the drag.
-        for order in [[true, false], [false, true]] {
-            island.offer_shelf();
-            for is_taken in order {
-                island.end_offer(is_taken, now);
+        for is_taken_first in [true, false] {
+            island.drag(true, now);
+            island.hold(true, now);
+            if is_taken_first {
+                island.take(now);
+                island.drag(false, now);
+            } else {
+                island.drag(false, now);
+                island.take(now);
             }
             island.advance(now + LATE);
             assert!(island.is_visible());
+            let wake = island.next_change(now, after(now, 40), Shown::default());
+            assert_eq!(wake, Some(now + DROPPED));
+            island.advance(now + DROPPED);
+            assert!(!island.is_visible());
         }
-        let wake = island.next_change(now, after(now, 40), Shown::default());
-        assert_eq!(wake, Some(after(now, 3)));
-        island.advance(after(now, 3));
-        assert!(!island.is_visible());
         // Whoever opened it keeps it open.
         island.set_front(Front::Desktop);
         island.open(Some(Tab::Shelf), now);
-        island.offer_shelf();
-        island.end_offer(false, now);
+        island.drag(true, now);
+        island.drag(false, now);
+        island.advance(after(now, 9));
         assert_eq!(island.face(), Face::Open(Tab::Shelf));
+    }
+
+    #[test]
+    fn the_shelf_stays_for_as_long_as_files_are_dragged() {
+        let now = Instant::now();
+        let is_open = |island: &Island| island.face() == Face::Open(Tab::Shelf);
+        // Over the island and away again, while the drag goes on.
+        let mut island = Island::default();
+        island.drag(true, now);
+        island.hold(true, now);
+        island.hold(false, now);
+        island.advance(after(now, 9));
+        assert!(is_open(&island));
+        // Without news about drags elsewhere: away and back at once.
+        let mut island = Island::default();
+        island.hold(true, now);
+        island.hold(false, now);
+        island.hold(true, now);
+        island.advance(after(now, 9));
+        assert!(is_open(&island));
+        // The next files come soon after the first.
+        island.take(now);
+        island.hold(true, after(now, 1));
+        island.advance(after(now, 9));
+        assert!(is_open(&island));
+        // Someone uses the page after the drop.
+        island.take(now);
+        island.keep();
+        island.advance(after(now, 9));
+        assert!(is_open(&island));
+    }
+
+    #[test]
+    fn several_reminders_are_told_together() {
+        let now = Instant::now();
+        let mut island = Island::default();
+        for text in ["Tea", "Post", "Call Mum"] {
+            island.remind(text.to_owned(), now);
+        }
+        assert_eq!(island.reminder().as_deref(), Some("Call Mum and 2 more"));
+        island.set_front(Front::App);
+        island.advance(after(now, 12));
+        assert!(!island.is_visible());
+        // Nobody was there, and now someone is.
+        island.alert_again(after(now, 90));
+        assert!(island.is_visible());
+        island.open(Some(Tab::Reminders), after(now, 91));
+        island.close();
+        assert_eq!(island.reminder(), None);
+        island.alert_again(after(now, 95));
+        assert!(!island.is_visible());
     }
 
     #[test]

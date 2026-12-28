@@ -11,11 +11,11 @@ use crate::reminders::Reminder;
 use crate::settings::Settings;
 use crate::view::panels::cover_image;
 use crate::{shelf, store};
-use jiff::civil::Weekday;
-use jiff::{Timestamp, Unit, Zoned};
+use jiff::civil::{Date, Weekday};
+use jiff::{Timestamp, Zoned};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{io, thread};
 use winfinite_core::usage::UsageHistory;
 use winfinite_platform::apps::App as InstalledApp;
@@ -47,7 +47,9 @@ pub enum News {
     /// What happened to files that were dragged from the shelf.
     Dragged(Vec<PathBuf>, Option<Effect>),
     Looked(Vec<shelf::Item>),
-    Thumbnail(PathBuf, Icon),
+    Thumbnail(PathBuf, Option<Icon>),
+    /// After the last thumbnail.
+    LookedAtAll,
     Lyrics(Asked, Option<Lyrics>),
 }
 
@@ -64,6 +66,10 @@ pub(super) struct Board {
     drags: Option<DragWatch>,
     look: Look,
     song: Song,
+    /// The day of the last reminder that was due, until someone looks at it.
+    pub(super) missed: Option<Date>,
+    /// The pill has told that there are problems.
+    pub(super) has_complained: bool,
 }
 
 /// The lyrics of what plays.
@@ -116,6 +122,8 @@ impl Board {
             drags: None,
             look: Look::Idle,
             song: Song::default(),
+            missed: None,
+            has_complained: false,
         };
         board.follow(settings);
         board.look_at_shelf();
@@ -181,18 +189,25 @@ impl Board {
         if is_on == self.pages.clips.is_on {
             return;
         }
-        self.pages.clips.is_on = is_on;
-        self.pages.clips.is_paused = false;
         let mut history = History::default();
         self.clipboard = None;
         if is_on {
             let mailbox = self.mailbox.clone();
             let report = move |copied| mailbox.send(Message::News(News::Copied(copied)));
-            self.clipboard = ClipboardWatch::start(report).ok();
+            match ClipboardWatch::start(report) {
+                Ok(watch) => self.clipboard = Some(watch),
+                Err(e) => {
+                    self.problems
+                        .push(format!("WinFinite can't see what you copy: {e}"));
+                    return;
+                }
+            }
             let (saved, error) = History::load(&self.folder.join(PINS));
             history = saved;
             self.problems.extend(error);
         }
+        self.pages.clips.is_on = is_on;
+        self.pages.clips.is_paused = false;
         self.pages.clips.set_history(history);
     }
 
@@ -201,20 +216,22 @@ impl Board {
             News::Level(level) => self.pages.music.level = level,
             News::Notices(access, notices) => self.receive(access, notices, live),
             News::Copied(copied) => {
-                if !self.pages.clips.is_paused {
+                // It may have been on its way when the history was switched off.
+                if self.pages.clips.is_on && !self.pages.clips.is_paused {
                     self.pages.clips.add(copied, Timestamp::now());
                 }
             }
-            News::Dragging(true) => live.rules.offer_shelf(),
-            News::Dragging(false) => live.rules.end_offer(false, Instant::now()),
+            News::Dragging(is_dragged) => live.rules.drag(is_dragged, Instant::now()),
             News::Dragged(files, effect) => {
                 self.pages.tray.shelf.after_drag(&files, effect);
                 self.shelf_changed();
             }
             News::Looked(items) => {
                 self.pages.tray.shelf.update(items);
+            }
+            News::LookedAtAll => {
                 if std::mem::replace(&mut self.look, Look::Idle) == Look::Outdated {
-                    self.shelf_changed();
+                    self.look_at_shelf();
                 }
             }
             News::Lyrics(asked, lyrics) => {
@@ -224,7 +241,7 @@ impl Board {
                 }
             }
             News::Thumbnail(path, picture) => {
-                let picture = cover_image(&picture);
+                let picture = picture.as_ref().map(cover_image);
                 self.pages.tray.set_thumbnail(path, picture);
             }
         }
@@ -245,15 +262,16 @@ impl Board {
         self.note(result);
     }
 
-    /// Call this after each change to the shelf. Many files can arrive one by one.
+    /// Call this after each change to the shelf.
     pub(super) fn shelf_changed(&mut self) {
-        if self.look != Look::Idle {
-            self.look = Look::Outdated;
-            return;
-        }
         let result = store::save(&self.folder.join(SHELF), &self.pages.tray.shelf);
         self.note(result);
-        self.look_at_shelf();
+        // Many files can arrive one by one.
+        if self.look == Look::Idle {
+            self.look_at_shelf();
+        } else {
+            self.look = Look::Outdated;
+        }
     }
 
     /// Files can be on slow drives, so this happens elsewhere.
@@ -267,10 +285,10 @@ impl Board {
         let started = thread::Builder::new().spawn(move || {
             mailbox.send(Message::News(News::Looked(shelf::look(paths))));
             for path in pictures {
-                if let Some(picture) = picture::from_file(&path, THUMBNAIL) {
-                    mailbox.send(Message::News(News::Thumbnail(path, picture)));
-                }
+                let picture = picture::from_file(&path, THUMBNAIL);
+                mailbox.send(Message::News(News::Thumbnail(path, picture)));
             }
+            mailbox.send(Message::News(News::LookedAtAll));
         });
         if started.is_ok() {
             self.look = Look::Busy;
@@ -374,25 +392,19 @@ impl Board {
         self.pages.apps.iter().chain(&self.pages.music.app)
     }
 
-    /// The reminder whose time has come, if there is one.
-    pub(super) fn ring(&mut self, now: &Zoned) -> Option<Reminder> {
-        let now = now.datetime();
-        if self.pages.reminders.next().is_none_or(|next| next > now) {
-            return None;
+    /// The reminders whose time has come.
+    pub(super) fn ring(&mut self, now: &Zoned) -> Vec<Reminder> {
+        let due = self.pages.reminders.ring(now.datetime());
+        if let Some(newest) = due.last() {
+            self.missed = Some(newest.at.date());
+            self.save_reminders();
         }
-        let due = self.pages.reminders.ring(now);
-        self.save_reminders();
         due
     }
 
     /// When something has to happen, whatever is shown.
     pub(super) fn next_change(&self, now: &Zoned, instant: Instant) -> Option<Instant> {
-        let next = self.pages.reminders.next()?;
-        // Summer time may start or end until then.
-        let next = next.to_zoned(now.time_zone().clone()).ok()?;
-        let left = now.until((Unit::Millisecond, &next)).ok()?;
-        let left = left.total(Unit::Millisecond).unwrap_or(0.0).max(1.0);
-        instant.checked_add(Duration::from_millis(left.ceil() as u64))
+        instant.checked_add(self.pages.reminders.wait(now)?)
     }
 
     pub(super) fn save_reminders(&mut self) {
@@ -407,8 +419,10 @@ impl Board {
 
     fn note(&mut self, result: io::Result<()>) {
         if let Err(e) = result {
-            self.problems
-                .push(format!("What the island shows can't be saved: {e}"));
+            let problem = format!("What the island shows can't be saved: {e}");
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
         }
     }
 }

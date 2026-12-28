@@ -3,7 +3,7 @@
 use super::board::News;
 use super::{App, ICON_SCALE, Message, unix_now};
 use crate::island::hover::Wish;
-use crate::island::{Island, Tab};
+use crate::island::{Face, Island, Tab};
 use crate::item::Command;
 use crate::reminders::calendar::Calendar;
 use crate::view::pages::{
@@ -59,6 +59,23 @@ impl App {
         })
     }
 
+    /// The settings are the place for them. The pill says so while they are closed.
+    pub(super) fn show_problems(&mut self) {
+        if self.settings_window.is_some() {
+            let problems = self.take_problems();
+            if !problems.is_empty() {
+                self.page.complain(problems.join("\n"));
+            }
+        } else if let Some((island, live)) = self.island.as_mut().zip(self.live.as_mut()) {
+            let has_any = !island.board.problems.is_empty();
+            if has_any && !island.board.has_complained {
+                let text = "Something can't be saved. Open the settings";
+                live.rules.tell(text.to_owned(), Instant::now());
+            }
+            island.board.has_complained = has_any;
+        }
+    }
+
     pub(super) fn on_news(&mut self, news: News) -> Task<Message> {
         if let Some((island, live)) = self.island.as_mut().zip(self.live.as_mut()) {
             island.board.on_news(news, live);
@@ -69,11 +86,29 @@ impl App {
     /// Opens the page that someone chose, or the one that fits best now.
     pub(super) fn open_page(&mut self, tab: Option<Tab>) -> Task<Message> {
         let now = Instant::now();
-        self.change_rules(|rules| rules.open(tab, now));
+        let shown = self.settings.pages.shown();
+        self.change_rules(|rules| {
+            rules.open(tab, now);
+            // What goes on may belong to a page that isn't wanted.
+            let is_shown = |tab: &Tab| rules.face() == Face::Open(*tab);
+            if !shown.iter().any(is_shown)
+                && let Some(first) = shown.first()
+            {
+                rules.open(Some(*first), now);
+            }
+        });
+        let has_reminders = self.live.as_ref().is_some_and(|live| {
+            live.rules.face() == Face::Open(Tab::Reminders) && live.rules.reminder().is_some()
+        });
         if let Some(island) = &mut self.island {
+            let today = Calendar::new(Zoned::now().date());
+            let missed = island.board.missed.filter(|_| has_reminders);
+            if has_reminders {
+                island.board.missed = None;
+            }
             let pages = &mut island.board.pages;
             pages.is_arranging = false;
-            pages.calendar = Calendar::new(Zoned::now().date());
+            pages.calendar = missed.map_or(today, |day| today.choose(day));
             pages.clips.choose(None);
             pages.clips.look_for(String::new());
             island.board.look_at_shelf();
@@ -129,6 +164,7 @@ impl App {
     }
 
     pub(super) fn on_page_of_island(&mut self, event: Event) -> Task<Message> {
+        self.change_rules(Island::keep);
         match event {
             Event::Open(tab) => return self.open_page(Some(tab)),
             Event::Panel(event) => self.on_panel(event),
@@ -166,8 +202,9 @@ impl App {
                 }
             }
             ClipboardEvent::Remove(id) => {
-                clips.remove(id);
-                board.save_pins();
+                if clips.remove(id) {
+                    board.save_pins();
+                }
             }
             ClipboardEvent::Clear => clips.clear(),
             ClipboardEvent::Turned(delta) => {
@@ -217,16 +254,14 @@ impl App {
             return Task::none();
         }
         match event {
-            window::Event::FileHovered(_) => self.change_rules(Island::offer_shelf),
-            window::Event::FilesHoveredLeft => {
-                self.change_rules(|rules| rules.end_offer(false, now));
-            }
+            window::Event::FileHovered(_) => self.change_rules(|rules| rules.hold(true, now)),
+            window::Event::FilesHoveredLeft => self.change_rules(|rules| rules.hold(false, now)),
             window::Event::FileDropped(path) => {
                 if let Some(island) = &mut self.island {
                     island.board.pages.tray.shelf.add([path.clone()]);
                     island.board.shelf_changed();
                 }
-                self.change_rules(|rules| rules.end_offer(true, now));
+                self.change_rules(|rules| rules.take(now));
             }
             _ => {}
         }
