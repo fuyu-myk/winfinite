@@ -49,7 +49,8 @@ struct News {
 impl News {
     /// Only the last of several places of a slider counts.
     fn add(&mut self, command: Command) {
-        if let (Some(Command::Set(share)), Command::Set(newer)) = (self.commands.last_mut(), command)
+        if let (Some(Command::Set(share)), Command::Set(newer)) =
+            (self.commands.last_mut(), command)
         {
             *share = newer;
         } else {
@@ -103,6 +104,9 @@ pub use system::Volume;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
+    #[cfg(test)]
+    mod fake;
+
     use super::{Command, Level, Signal, gather, valid_share};
     use crate::com::Com;
     use crate::speakers::Speakers;
@@ -179,7 +183,10 @@ mod system {
                 knob = open();
             }
             for command in &news.commands {
-                if knob.as_ref().is_some_and(|knob| knob.run(*command).is_err()) {
+                if knob
+                    .as_ref()
+                    .is_some_and(|knob| knob.run(*command).is_err())
+                {
                     // The speakers may have been set up anew.
                     knob = open();
                     knob.as_ref().and_then(|knob| knob.run(*command).ok());
@@ -325,9 +332,12 @@ mod tests {
     #[test]
     fn a_flood_of_commands_still_gets_an_answer() {
         let (sender, signals) = channel();
-        let flood = std::thread::spawn(move || {
-            while sender.send(Signal::Do(Command::ToggleMute)).is_ok() {}
-        });
+        let flood =
+            std::thread::spawn(
+                move || {
+                    while sender.send(Signal::Do(Command::ToggleMute)).is_ok() {}
+                },
+            );
         assert!(gather(&signals, None).unwrap().commands.len() <= MOST_AT_ONCE + 1);
         drop(signals);
         flood.join().unwrap();
