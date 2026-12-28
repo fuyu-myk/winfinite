@@ -4,7 +4,7 @@
 
 use std::io::ErrorKind;
 use std::net::ToSocketAddrs;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::FILETIME;
@@ -49,7 +49,8 @@ fn without_speakers_there_is_no_volume() {
     let used = processor_time() - before;
     println!("volume: {used:?} of processor time in {MOMENT:?}");
     assert!(used < Duration::from_millis(50));
-    assert!(reports.try_recv().is_err(), "nothing changed");
+    // It still waits for speakers.
+    assert_eq!(reports.try_recv(), Err(TryRecvError::Empty));
     drop(volume);
     let end = wait_for_end(&reports);
     println!("volume: ended after {end:?}");
@@ -67,7 +68,7 @@ fn without_speakers_there_are_no_tones() {
     let used = processor_time() - before;
     println!("spectrum: {used:?} of processor time in {MOMENT:?}");
     assert!(used < Duration::from_millis(50));
-    assert!(reports.try_recv().is_err(), "nothing plays");
+    assert_eq!(reports.try_recv(), Err(TryRecvError::Empty));
     drop(listener);
     let end = wait_for_end(&reports);
     println!("spectrum: ended after {end:?}");
