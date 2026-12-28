@@ -190,13 +190,11 @@ mod system {
                 due = due.or_else(|| knob.is_some().then(Instant::now));
             }
             for command in &news.commands {
-                if knob
-                    .as_ref()
-                    .is_some_and(|knob| knob.run(*command).is_err())
-                {
+                let run = |knob: &Option<Knob>| knob.as_ref().map(|knob| knob.run(*command));
+                if let Some(Err(_)) = run(&knob) {
                     // The speakers may have been set up anew.
                     knob = open();
-                    knob.as_ref().and_then(|knob| knob.run(*command).ok());
+                    run(&knob);
                 }
             }
             if news.is_over {
@@ -206,12 +204,10 @@ mod system {
             due = news.due(due, now);
             if due.is_some_and(|due| due <= now) {
                 due = None;
-                let level = level(&knob);
-                if level.is_none() {
-                    knob = None;
-                }
-                if level != known {
-                    known = level;
+                let before = std::mem::replace(&mut known, level(&knob));
+                // Speakers that don't answer are opened anew.
+                knob = knob.filter(|_| known.is_some());
+                if known != before {
                     report(known);
                 }
             }
