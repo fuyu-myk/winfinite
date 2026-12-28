@@ -23,6 +23,8 @@ pub struct Clips {
     previews: HashMap<u64, Handle>,
     /// Whether anything is remembered at all.
     pub is_on: bool,
+    /// The pins are being read. After that it is on.
+    pub is_starting: bool,
     pub is_paused: bool,
 }
 

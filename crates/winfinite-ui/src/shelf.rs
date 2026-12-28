@@ -139,20 +139,18 @@ impl Shelf {
         self.items.len() >= MOST
     }
 
-    /// Returns how many didn't fit any more. Doesn't look at the files, see [`look`].
-    pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
-        let mut left_out = 0;
+    /// Returns whether anything was new and fitted. Doesn't look at the files, see [`look`].
+    pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> bool {
+        let before = self.items.len();
         for path in paths.into_iter().filter(|path| path.is_absolute()) {
             if self.items.iter().any(|item| is_same(&item.path, &path)) {
                 continue;
             }
             if self.items.len() < MOST {
                 self.items.push(Item::new(path));
-            } else {
-                left_out += 1;
             }
         }
-        left_out
+        self.items.len() > before
     }
 
     /// Takes in what [`look`] found. What left the shelf in the meantime stays away.
@@ -197,7 +195,8 @@ mod tests {
 
     fn shelf(names: &[&str]) -> Shelf {
         let mut shelf = Shelf::default();
-        assert_eq!(shelf.add(names.iter().map(|name| path(name))), 0);
+        assert!(shelf.add(names.iter().map(|name| path(name))));
+        assert!(!shelf.add([path(names[0])]));
         shelf
     }
 
@@ -221,8 +220,9 @@ mod tests {
     fn a_full_shelf_tells_what_did_not_fit() {
         let mut shelf = Shelf::default();
         let many = |range: std::ops::Range<usize>| range.map(|number| path(&number.to_string()));
-        assert_eq!(shelf.add(many(0..MOST - 1)), 0);
-        assert_eq!(shelf.add(many(MOST - 2..MOST + 2)), 2);
+        assert!(shelf.add(many(0..MOST - 1)));
+        assert!(shelf.add(many(MOST - 2..MOST + 2)));
+        assert!(!shelf.add(many(MOST + 1..MOST + 2)));
         assert_eq!(shelf.items().len(), MOST);
         assert_eq!(names(&shelf)[MOST - 1], (MOST - 1).to_string());
     }

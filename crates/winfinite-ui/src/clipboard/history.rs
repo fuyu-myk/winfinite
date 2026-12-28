@@ -48,7 +48,7 @@ impl Entry {
 }
 
 /// Lives in memory. Only what is pinned is ever saved.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct History {
     /// The newest comes first.
     entries: Vec<Entry>,

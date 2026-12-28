@@ -32,6 +32,9 @@ pub enum Event {
 
 pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     let clips = &contents.pages.clips;
+    if clips.is_starting {
+        return note("Reading what you pinned", look);
+    }
     if !clips.is_on {
         return off(look);
     }
