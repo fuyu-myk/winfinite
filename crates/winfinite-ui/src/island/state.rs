@@ -564,7 +564,9 @@ mod tests {
         // The files arrive before or after the end of the drag.
         for order in [[true, false], [false, true]] {
             island.offer_shelf();
-            order.map(|is_taken| island.end_offer(is_taken, now));
+            for is_taken in order {
+                island.end_offer(is_taken, now);
+            }
             island.advance(now + LATE);
             assert!(island.is_visible());
         }

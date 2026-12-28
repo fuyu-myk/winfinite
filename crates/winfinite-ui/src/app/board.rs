@@ -6,6 +6,7 @@ use crate::clipboard::History;
 use crate::island::Tab;
 use crate::island::pages::Pages;
 use crate::item::Item;
+use crate::lyrics::{Asked, Finder, Lyrics, Sources};
 use crate::reminders::Reminder;
 use crate::settings::Settings;
 use crate::view::panels::cover_image;
@@ -13,9 +14,9 @@ use crate::{shelf, store};
 use jiff::civil::Weekday;
 use jiff::{Timestamp, Unit, Zoned};
 use std::collections::BTreeSet;
-use std::{io, thread};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::{io, thread};
 use winfinite_core::usage::UsageHistory;
 use winfinite_platform::apps::App as InstalledApp;
 use winfinite_platform::clipboard::{ClipboardWatch, Copied};
@@ -47,6 +48,7 @@ pub enum News {
     Dragged(Vec<PathBuf>, Option<Effect>),
     Looked(Vec<shelf::Item>),
     Thumbnail(PathBuf, Icon),
+    Lyrics(Asked, Option<Lyrics>),
 }
 
 pub(super) struct Board {
@@ -61,6 +63,16 @@ pub(super) struct Board {
     clipboard: Option<ClipboardWatch>,
     drags: Option<DragWatch>,
     look: Look,
+    song: Song,
+}
+
+/// The lyrics of what plays.
+#[derive(Default)]
+struct Song {
+    finder: Option<Finder>,
+    sources: Sources,
+    asked: Option<Asked>,
+    lyrics: Option<Lyrics>,
 }
 
 /// Only one thread looks at the files on the shelf at a time.
@@ -103,6 +115,7 @@ impl Board {
             clipboard: None,
             drags: None,
             look: Look::Idle,
+            song: Song::default(),
         };
         board.follow(settings);
         board.look_at_shelf();
@@ -134,7 +147,33 @@ impl Board {
             let start = || DragWatch::start(report).ok();
             self.drags = has(Tab::Shelf).then(start).flatten();
         }
-        self.follow_clipboard(has(Tab::Clipboard) && settings.pages.keeps_clipboard);
+        let (has_music, has_clipboard) = (has(Tab::Music), has(Tab::Clipboard));
+        self.follow_lyrics(settings, has_music);
+        self.follow_clipboard(has_clipboard && settings.pages.keeps_clipboard);
+    }
+
+    fn follow_lyrics(&mut self, settings: &Settings, is_wanted: bool) {
+        let folder = settings.pages.lyrics_folder.as_str();
+        let sources = Sources {
+            folder: (is_wanted && !folder.is_empty()).then(|| PathBuf::from(folder)),
+            is_online: is_wanted && settings.pages.finds_lyrics,
+        };
+        if sources == self.song.sources {
+            return;
+        }
+        let has_any = sources.is_online || sources.folder.is_some();
+        self.song.sources = sources;
+        self.song.lyrics = None;
+        let mailbox = self.mailbox.clone();
+        let report = move |asked, lyrics| mailbox.send(Message::News(News::Lyrics(asked, lyrics)));
+        self.song.finder = has_any.then(|| Finder::start(report).ok()).flatten();
+        self.ask_for_lyrics();
+    }
+
+    fn ask_for_lyrics(&self) {
+        if let Some((finder, asked)) = self.song.finder.as_ref().zip(self.song.asked.as_ref()) {
+            finder.find(asked.clone(), self.song.sources.clone());
+        }
     }
 
     /// Without the history, everything that isn't pinned is forgotten.
@@ -176,6 +215,12 @@ impl Board {
                 self.pages.tray.shelf.update(items);
                 if std::mem::replace(&mut self.look, Look::Idle) == Look::Outdated {
                     self.shelf_changed();
+                }
+            }
+            News::Lyrics(asked, lyrics) => {
+                // Something else may play by now.
+                if self.song.asked.as_ref() == Some(&asked) {
+                    self.song.lyrics = lyrics;
                 }
             }
             News::Thumbnail(path, picture) => {
@@ -266,8 +311,19 @@ impl Board {
         }
     }
 
-    /// Call this whenever another piece of music plays.
-    pub(super) fn set_track(&mut self, track: Option<&Track>) {
+    /// `has_new_cover` saves looking at the same picture again.
+    pub(super) fn set_track(&mut self, track: Option<&Track>, has_new_cover: bool) {
+        let asked = track.map(|track| Asked {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            length: track.length,
+        });
+        if asked != self.song.asked {
+            self.song.asked = asked;
+            self.song.lyrics = None;
+            self.ask_for_lyrics();
+        }
         let music = &mut self.pages.music;
         let app = track.and_then(|track| track.app.as_ref());
         music.app = app.map(|id| {
@@ -276,8 +332,31 @@ impl Board {
                 id: id.clone(),
             })
         });
-        let cover = track.and_then(|track| track.cover.as_ref());
-        music.accent = cover.and_then(|cover| accent_of(&cover.pixels));
+        if has_new_cover {
+            let cover = track.and_then(|track| track.cover.as_ref());
+            music.accent = cover.and_then(|cover| accent_of(&cover.pixels));
+        }
+    }
+
+    /// Chooses the lines that belong to this moment.
+    pub(super) fn sing(&mut self, track: Option<&Track>, now: Instant) {
+        let song = self.song.lyrics.as_ref().zip(track);
+        self.pages.music.lyrics = song.map(|(lyrics, track)| {
+            let line = lyrics.at(track.position(now));
+            let next = line.map_or(0, |line| line + 1);
+            [line, Some(next)].map(|line| {
+                let line = line.and_then(|line| lyrics.line(line));
+                line.unwrap_or_default().to_owned()
+            })
+        });
+    }
+
+    /// When the next line comes.
+    pub(super) fn next_line(&self, track: Option<&Track>, now: Instant) -> Option<Instant> {
+        let track = track.filter(|track| track.is_playing)?;
+        let position = track.position(now);
+        let next = self.song.lyrics.as_ref()?.next_change(position)?;
+        now.checked_add(next.saturating_sub(position))
     }
 
     pub(super) fn set_apps(&mut self, apps: &[InstalledApp], usage: &UsageHistory, now: i64) {

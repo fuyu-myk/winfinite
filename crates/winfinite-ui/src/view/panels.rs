@@ -225,9 +225,14 @@ pub(super) fn timer<'a>(facts: Facts<'a>, spacing: f32, look: &'a Look) -> Eleme
 
 /// Rounds the corners of a cover, which the software renderer can't do.
 pub fn cover_image(cover: &Icon) -> image::Handle {
+    round_image(cover, ROUNDING)
+}
+
+/// `rounding` is a part of the shorter side.
+pub fn round_image(cover: &Icon, rounding: f32) -> image::Handle {
     let mut pixels = cover.pixels.clone();
     let (width, height) = (cover.width as f32, cover.height as f32);
-    let radius = width.min(height) * ROUNDING;
+    let radius = width.min(height) * rounding;
     // How far a pixel reaches into the corner.
     let into = |place: f32, length: f32| (radius - place).max(place - (length - radius)).max(0.0);
     for (index, pixel) in (0..).zip(pixels.chunks_exact_mut(4)) {

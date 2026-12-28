@@ -6,16 +6,14 @@ use crate::island::timer::countdown;
 use crate::island::{Activity, Face, Island, Tab};
 use crate::launcher::Launcher;
 use crate::look::Look;
+use crate::view::fit::{measure, shorten};
 use crate::view::launcher;
 use crate::view::pages::{self, Contents};
 use crate::view::panels::{
     Facts, background, bars, bars_width, battery_symbol, cover, glyph, scale, small, symbol,
 };
-use iced::advanced::text::{Paragraph as _, Renderer as TextRenderer};
-use iced::alignment::Vertical;
-use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, mouse_area, row, stack, text};
-use iced::{Background, Border, Center, Element, Fill, Font, Size, border, mouse};
+use iced::widget::{Space, button, column, container, mouse_area, row, stack};
+use iced::{Background, Border, Center, Element, Fill, Size, border, mouse};
 use jiff::Zoned;
 use std::time::Instant;
 use winfinite_platform::power::Battery;
@@ -409,41 +407,6 @@ fn tab_symbol(tab: Tab) -> char {
         Tab::Notifications => symbol::BELL,
         Tab::Reminders => symbol::CALENDAR,
         Tab::Timer => symbol::TIMER,
-    }
-}
-
-fn measure(content: &str, size: f32, font: Font) -> f32 {
-    type Paragraph = <iced::Renderer as TextRenderer>::Paragraph;
-    let text = iced::advanced::Text {
-        content,
-        bounds: Size::INFINITE,
-        size: size.into(),
-        line_height: text::LineHeight::default(),
-        font,
-        align_x: text::Alignment::Default,
-        align_y: Vertical::Top,
-        shaping: text::Shaping::default(),
-        wrapping: Wrapping::None,
-    };
-    Paragraph::with_text(text).min_width().ceil() + 1.0
-}
-
-/// Drops the end of a text that is too wide.
-fn shorten(content: &str, width: f32, look: &Look) -> String {
-    let size = look.resolved.theme.text.detail;
-    let whole = measure(content, size, look.font);
-    if whole <= width {
-        return content.to_owned();
-    }
-    let count = content.chars().count();
-    let mut kept = (count as f32 * width / whole) as usize + 1;
-    loop {
-        let start: String = content.chars().take(kept).collect();
-        let short = format!("{}\u{2026}", start.trim_end());
-        if kept <= 1 || measure(&short, size, look.font) <= width {
-            return short;
-        }
-        kept -= 1;
     }
 }
 

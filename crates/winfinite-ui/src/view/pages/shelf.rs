@@ -1,4 +1,4 @@
-use super::{Contents, Ground, bold, card, muted, note, pill, scroll};
+use super::{Contents, Ground, bold, card, muted, note, pill, scroll, small_within};
 use crate::look::Look;
 use crate::shelf::{FileKind, Item};
 use crate::view::panels::{glyph, scale, small, symbol};
@@ -11,6 +11,7 @@ const COLUMNS: usize = 5;
 const GAP: f32 = 8.0;
 const TILE: f32 = 84.0;
 const PICTURE: f32 = 40.0;
+const NAME: f32 = 82.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -90,7 +91,6 @@ fn tile<'a>(item: &'a Item, contents: Contents<'a>, look: &'a Look) -> Element<'
             .width(side * 1.2)
             .height(side)
             .content_fit(ContentFit::Contain)
-            .border_radius(4.0 * scale)
             .opacity(look.strength * strength)
             .into(),
         None => badge(item.kind(), strength, look),
@@ -98,7 +98,7 @@ fn tile<'a>(item: &'a Item, contents: Contents<'a>, look: &'a Look) -> Element<'
     let name = if item.is_missing {
         small("Not there", look).color(muted(look))
     } else {
-        small(item.name(), look)
+        small_within(&item.name(), NAME, look)
     };
     let content = column![picture, container(name).center_x(Fill).clip(true)]
         .spacing(6.0 * scale)
@@ -106,7 +106,7 @@ fn tile<'a>(item: &'a Item, contents: Contents<'a>, look: &'a Look) -> Element<'
     let content = container(content)
         .width(Fill)
         .center_y(TILE * scale)
-        .padding([0.0, 8.0 * scale])
+        .padding([0.0, 6.0 * scale])
         .style(move |_| card(look));
     let content = mouse_area(content)
         .interaction(mouse::Interaction::Grab)

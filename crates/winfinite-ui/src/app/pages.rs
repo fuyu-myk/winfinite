@@ -2,8 +2,8 @@
 
 use super::board::News;
 use super::{App, ICON_SCALE, Message, unix_now};
-use crate::island::{Island, Tab};
 use crate::island::hover::Wish;
+use crate::island::{Island, Tab};
 use crate::item::Command;
 use crate::reminders::calendar::Calendar;
 use crate::view::pages::{

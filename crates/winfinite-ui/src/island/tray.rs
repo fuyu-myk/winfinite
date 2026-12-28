@@ -53,7 +53,7 @@ mod tests {
         let [picture, text] = ["a.png", "b.txt"].map(|name| folder.join(name));
         let mut tray = Tray::default();
         tray.shelf.add([picture.clone(), text]);
-        assert_eq!(tray.without_thumbnail(), [picture.clone()]);
+        assert_eq!(tray.without_thumbnail(), vec![picture.clone()]);
         let handle = Handle::from_rgba(1, 1, vec![0; 4]);
         tray.set_thumbnail(picture.clone(), handle);
         assert!(tray.without_thumbnail().is_empty());

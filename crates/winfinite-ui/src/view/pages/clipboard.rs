@@ -4,9 +4,7 @@ use crate::look::Look;
 use crate::view::panels::{glyph, scale, small, symbol};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Space, column, container, image, mouse_area, row, scrollable, text_input,
-};
+use iced::widget::{Space, column, container, image, mouse_area, row, scrollable, text_input};
 use iced::{Center, ContentFit, Element, Fill, border};
 use jiff::Timestamp;
 use winfinite_platform::clipboard::Copied;
@@ -38,7 +36,9 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         return off(look);
     }
     let now = contents.facts.time.timestamp();
-    let cards = clips.shown().map(|entry| card_of(entry, contents, now, look));
+    let cards = clips
+        .shown()
+        .map(|entry| card_of(entry, contents, now, look));
     let mut cards = cards.peekable();
     let cards = if cards.peek().is_none() {
         note(empty(contents), look)
@@ -101,9 +101,12 @@ fn bar<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
         .on_input(Event::Typed)
         .style(move |_, _| look.query());
     let height = 26.0 * scale;
-    let search = row![glyph(symbol::SEARCH, look).size(size).color(muted(look)), input]
-        .spacing(8.0 * scale)
-        .align_y(Center);
+    let search = row![
+        glyph(symbol::SEARCH, look).size(size).color(muted(look)),
+        input
+    ]
+    .spacing(8.0 * scale)
+    .align_y(Center);
     let search = container(search)
         .width(150.0 * scale)
         .center_y(height)
@@ -155,6 +158,7 @@ fn card_of<'a>(
         quiet(symbol::DELETE, Event::Remove(entry.id), look),
     ]
     .spacing(4.0 * scale)
+    .padding(iced::padding::left(8.0 * scale))
     .align_y(Center);
     let content = container(content(entry, contents, look))
         .width(Fill)
@@ -166,12 +170,7 @@ fn card_of<'a>(
     container(column![content, footer].spacing(2.0 * scale))
         .width(CARD * scale)
         .height(Fill)
-        .padding(iced::Padding {
-            top: 4.0 * scale,
-            right: 4.0 * scale,
-            bottom: 4.0 * scale,
-            left: 4.0 * scale,
-        })
+        .padding(4.0 * scale)
         .style(move |_| card(look))
         .into()
 }
@@ -199,8 +198,7 @@ fn content<'a>(entry: &'a Entry, contents: Contents<'a>, look: &'a Look) -> Elem
             Some(preview) => image(preview.clone())
                 .width(Fill)
                 .height(Fill)
-                .content_fit(ContentFit::Cover)
-                .border_radius(9.0 * scale)
+                .content_fit(ContentFit::Contain)
                 .opacity(look.strength)
                 .into(),
             None => Space::new().into(),

@@ -144,7 +144,7 @@ impl App {
             match (known, is_on(&self.settings.widgets, kind)) {
                 (None, true) => {
                     let size = widgets_view::size(kind, &live.look);
-                    let (id, opened) = open_window(size, window::Level::Normal);
+                    let (id, opened) = open_window(size, window::Level::Normal, false);
                     self.widgets.windows.push(WidgetWindow {
                         kind,
                         id,

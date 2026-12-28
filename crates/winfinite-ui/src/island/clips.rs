@@ -1,11 +1,16 @@
 use crate::clipboard::{Entry, History, Kind};
+use crate::view::panels::round_image;
 use iced::widget::image::Handle;
 use jiff::Timestamp;
 use std::collections::HashMap;
 use winfinite_platform::clipboard::Copied;
+use winfinite_platform::icons::Icon;
 
 /// More are only found by searching.
 const SHOWN: usize = 60;
+/// The width of the picture on a card for each unit of its height.
+const CARD_RATIO: f32 = 0.87;
+const ROUNDING: f32 = 0.07;
 
 /// What the clipboard page shows of the history.
 #[derive(Debug, Default)]
@@ -87,11 +92,28 @@ impl Clips {
             else {
                 continue;
             };
-            let preview = &picture.preview;
-            let new = || Handle::from_rgba(preview.width, preview.height, preview.pixels.clone());
+            let new = || round_image(&card_part(&picture.preview), ROUNDING);
             let handle = known.remove(id).unwrap_or_else(new);
             self.previews.insert(*id, handle);
         }
+    }
+}
+
+/// The middle of a picture, in the shape of a card.
+fn card_part(picture: &Icon) -> Icon {
+    let (width, height) = (picture.width as usize, picture.height as usize);
+    let new_width = width.min((height as f32 * CARD_RATIO) as usize).max(1);
+    let new_height = height.min((width as f32 / CARD_RATIO) as usize).max(1);
+    let (left, top) = ((width - new_width) / 2, (height - new_height) / 2);
+    let rows = picture.pixels.chunks_exact(width * 4);
+    let rows = rows.skip(top).take(new_height);
+    Icon {
+        width: new_width as u32,
+        height: new_height as u32,
+        pixels: rows
+            .flat_map(|row| &row[left * 4..][..new_width * 4])
+            .copied()
+            .collect(),
     }
 }
 
@@ -99,19 +121,16 @@ impl Clips {
 mod tests {
     use super::*;
     use winfinite_platform::clipboard::CopiedPicture;
-    use winfinite_platform::icons::Icon;
 
     fn text(content: &str) -> Copied {
         Copied::Text(content.to_owned())
     }
 
-    fn texts(clips: &Clips) -> Vec<&str> {
-        let text = |entry: &Entry| match &entry.content {
-            Copied::Text(text) => text.as_str(),
-            _ => "",
-        };
-        // The lifetimes of the closure are those of the entries.
-        clips.shown().map(|entry| text(entry)).collect()
+    fn last_text(clips: &Clips) -> Option<&str> {
+        match &clips.shown().last()?.content {
+            Copied::Text(text) => Some(text),
+            _ => None,
+        }
     }
 
     #[test]
@@ -163,6 +182,19 @@ mod tests {
     }
 
     #[test]
+    fn pictures_of_any_shape_become_cards() {
+        for (width, height) in [(1, 1), (1, 90), (200, 1), (160, 90), (90, 160), (87, 100)] {
+            let part = card_part(&Icon {
+                width,
+                height,
+                pixels: vec![7; (width * height * 4) as usize],
+            });
+            assert_eq!(part.pixels.len(), (part.width * part.height * 4) as usize);
+            assert!(part.width <= width && part.height <= height);
+        }
+    }
+
+    #[test]
     fn only_so_many_are_drawn() {
         let mut clips = Clips::default();
         for number in 0..SHOWN + 20 {
@@ -171,6 +203,6 @@ mod tests {
         assert_eq!(clips.shown().count(), SHOWN);
         clips.look_for("note 3".to_owned());
         assert!(clips.shown().count() > 10);
-        assert_eq!(texts(&clips).last(), Some(&"note 3"));
+        assert_eq!(last_text(&clips), Some("note 3"));
     }
 }

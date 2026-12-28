@@ -13,6 +13,7 @@ pub use overview::Event as OverviewEvent;
 pub use reminders::Event as ReminderEvent;
 pub use shelf::Event as ShelfEvent;
 
+use super::fit::{shorten, shorten_as};
 use super::panels::{self, Facts, glyph, scale, small};
 use crate::icon_store::IconStore;
 use crate::island::Tab;
@@ -71,16 +72,31 @@ pub fn view<'a>(tab: Tab, contents: Contents<'a>, look: &'a Look) -> Element<'a,
     }
 }
 
+fn bold_font(look: &Look) -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..look.font
+    }
+}
+
 /// `size` is relative to small text.
 fn bold<'a>(content: impl IntoFragment<'a>, size: f32, look: &Look) -> Text<'a> {
     text(content)
         .size(look.resolved.theme.text.detail * size)
-        .font(Font {
-            weight: Weight::Semibold,
-            ..look.font
-        })
+        .font(bold_font(look))
         .color(look.color(look.palette().text))
         .wrapping(Wrapping::None)
+}
+
+/// As [`bold`], shortened to a width for text of the normal size.
+fn bold_within<'a>(content: &str, size: f32, width: f32, look: &Look) -> Text<'a> {
+    let real_size = look.resolved.theme.text.detail * size;
+    let short = shorten_as(content, width * scale(look), real_size, bold_font(look));
+    bold(short, size, look)
+}
+
+fn small_within<'a>(content: &str, width: f32, look: &Look) -> Text<'a> {
+    small(shorten(content, width * scale(look), look), look)
 }
 
 fn muted(look: &Look) -> Color {

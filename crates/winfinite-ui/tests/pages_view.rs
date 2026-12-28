@@ -1,20 +1,26 @@
 mod stage;
 
 use self::stage::Stage;
+use jiff::SignedDuration;
 use jiff::civil::date;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 use winfinite_platform::apps::App;
+use winfinite_platform::clipboard::{Copied, CopiedPicture};
 use winfinite_platform::icons::Icon;
 use winfinite_platform::media::MediaCommand;
 use winfinite_platform::notifications::{Access, Notice};
 use winfinite_platform::volume::Level;
 use winfinite_theme::Environment;
 use winfinite_ui::island::Tab;
-use winfinite_ui::item::Item;
+use winfinite_ui::item::Item as AppItem;
 use winfinite_ui::reminders::calendar::Zoom;
 use winfinite_ui::reminders::when::Draft;
+use winfinite_ui::shelf::Item;
 use winfinite_ui::view::island::Event;
-use winfinite_ui::view::pages::{Event as Page, NoticeEvent, OverviewEvent, ReminderEvent};
+use winfinite_ui::view::pages::{
+    Event as Page, NoticeEvent, OverviewEvent, ReminderEvent, ShelfEvent,
+};
 use winfinite_ui::view::panels;
 
 fn picture(side: u32, color: impl Fn(u32, u32) -> [u8; 3]) -> Icon {
@@ -29,8 +35,8 @@ fn picture(side: u32, color: impl Fn(u32, u32) -> [u8; 3]) -> Icon {
     }
 }
 
-fn app(stage: &mut Stage, name: &str, color: [u8; 3]) -> Item {
-    let app = Item::App(App {
+fn app(stage: &mut Stage, name: &str, color: [u8; 3]) -> AppItem {
+    let app = AppItem::App(App {
         name: name.to_owned(),
         id: name.to_owned(),
     });
@@ -38,6 +44,10 @@ fn app(stage: &mut Stage, name: &str, color: [u8; 3]) -> Item {
     let icon = picture(48, |x, y| if (x + y) % 24 < 3 { [255; 3] } else { color });
     stage.icons.loaded(&app.key(), Some(icon));
     app
+}
+
+fn root() -> PathBuf {
+    std::env::temp_dir()
 }
 
 fn notice(id: u32, app: &str, title: &str, text: &str) -> Notice {
@@ -105,7 +115,62 @@ fn full() -> Stage {
             "Corner table, near the window",
         ),
     ];
+    copy_and_collect(&mut stage);
     stage
+}
+
+fn copy_and_collect(stage: &mut Stage) {
+    let pages = &mut stage.pages;
+    pages.clips.is_on = true;
+    let landscape = picture(200, |x, y| {
+        let is_hill = y as f32 > 120.0 + 20.0 * (x as f32 / 30.0).sin();
+        if is_hill {
+            [30, 80, 80]
+        } else {
+            [90, 150, (120 + y / 2) as u8]
+        }
+    });
+    let copied = [
+        Copied::Files(
+            ["Plan.pdf", "Notes.txt"]
+                .map(|name| root().join(name))
+                .to_vec(),
+        ),
+        Copied::Text("https://github.com/iced-rs/iced/releases".to_owned()),
+        Copied::Picture(CopiedPicture {
+            png: Vec::new().into(),
+            width: 200,
+            height: 200,
+            preview: landscape.clone(),
+        }),
+        Copied::Text("Bread, olive oil, tomatoes and two lemons for Friday".to_owned()),
+    ];
+    for (minutes, copied) in [50, 14, 6, 1].into_iter().zip(copied) {
+        let at = stage.time.timestamp() - SignedDuration::from_mins(minutes);
+        pages.clips.add(copied, at);
+    }
+    let link = pages.clips.shown().nth(2).unwrap().id;
+    assert!(pages.clips.toggle_pin(link));
+    let names = [
+        "Holiday photo.jpg",
+        "Report 2026.docx",
+        "Budget.xlsx",
+        "Song.mp3",
+        "Trip plan.pdf",
+        "Project",
+        "A very long name for a file.xyz",
+        "Backup.zip",
+    ];
+    let files = names.map(|name| root().join(name));
+    pages.tray.shelf.add(files.clone());
+    let items = files.iter().map(|path| Item {
+        path: path.clone(),
+        is_folder: path.ends_with("Project"),
+        is_missing: path.ends_with("Backup.zip"),
+    });
+    pages.tray.shelf.update(items.collect());
+    let thumbnail = panels::cover_image(&landscape);
+    pages.tray.set_thumbnail(files[0].clone(), thumbnail);
 }
 
 /// What clicks at these places on a page cause, counted from the middle of its upper edge.
@@ -217,4 +282,13 @@ fn tiles_lead_to_their_page() {
             Page::Overview(OverviewEvent::Arrange),
         ]
     );
+}
+
+#[test]
+fn files_can_be_dragged_from_the_shelf() {
+    let events = clicks(Tab::Shelf, [(-100.0, 150.0)]);
+    let [Page::Shelf(ShelfEvent::Drag(Some(file))), ..] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*file, root().join("Report 2026.docx"));
 }

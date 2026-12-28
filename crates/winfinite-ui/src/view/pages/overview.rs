@@ -1,5 +1,8 @@
 use super::music::press;
-use super::{Contents, Event as PageEvent, Ground, bold, boxed, muted, pill, quiet, scroll};
+use super::{
+    Contents, Event as PageEvent, Ground, bold, bold_within, boxed, muted, pill, quiet, scroll,
+    small_within,
+};
 use crate::island::Tab;
 use crate::island::pages::Pages;
 use crate::island::tile::{COLUMNS, Tile};
@@ -16,6 +19,9 @@ use winfinite_platform::media::MediaCommand;
 
 const GAP: f32 = 10.0;
 const CELL: f32 = 94.0;
+/// How wide texts can be beside something, and on their own.
+const NAMES: f32 = 146.0;
+const WHOLE: f32 = 226.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -98,7 +104,7 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
             let title = titled(symbol::BELL, "Notifications", look)
                 .push(Space::new().width(Fill))
                 .push(small(count.to_string(), look).color(muted));
-            stacked(title, small(text, look), look)
+            stacked(title, small_within(text, WHOLE, look), look)
         }
         Tile::Clipboard => {
             let newest = contents.pages.clips.history().filter(None, "").next();
@@ -109,11 +115,19 @@ fn fill<'a>(tile: Tile, contents: Contents<'a>, look: &'a Look) -> Element<'a, P
             });
             let content = content.unwrap_or_else(|| "Nothing copied yet".to_owned());
             let title = titled(symbol::CLIPBOARD, "Clipboard", look);
-            stacked(title, small(content.replace(['\n', '\r'], " "), look), look)
+            stacked(
+                title,
+                small_within(&content.replace(['\n', '\r'], " "), WHOLE, look),
+                look,
+            )
         }
         Tile::Shelf => stacked(
             titled(symbol::SHELF, "Shelf", look),
-            bold(contents.pages.tray.shelf.items().len().to_string(), 1.9, look),
+            bold(
+                contents.pages.tray.shelf.items().len().to_string(),
+                1.9,
+                look,
+            ),
             look,
         ),
     }
@@ -192,8 +206,8 @@ fn music<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEvent> {
         press(Player::Forward, 13.0, MediaCommand::Next, look),
     ];
     let names = column![
-        bold(track.title.as_str(), 1.05, look),
-        small(track.artist.as_str(), look).color(muted(look)),
+        bold_within(&track.title, 1.05, NAMES, look),
+        small_within(&track.artist, NAMES, look).color(muted(look)),
         Element::from(controls).map(PageEvent::Panel),
     ]
     .spacing(2.0 * scale);
@@ -216,7 +230,7 @@ fn reminders<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, PageEven
         } else {
             "%a %-d"
         };
-        let text = container(small(reminder.text.as_str(), look));
+        let text = container(small_within(&reminder.text, NAMES, look));
         row![
             glyph(symbol::BELL, look)
                 .size(look.resolved.theme.text.detail)

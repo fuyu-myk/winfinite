@@ -6,7 +6,7 @@ use super::windows::with_handle;
 use super::{App, Message};
 use crate::island::hover::Hover;
 use crate::island::motion::{Fade, Motion, Shape};
-use crate::island::{Activity, Face, Front, Island, Shown};
+use crate::island::{Activity, Face, Front, Island, Shown, Tab};
 use crate::launcher::Launcher;
 use crate::look::Look;
 use crate::view::island::{self as island_view, Event, GAP, Pill, Scene};
@@ -231,11 +231,15 @@ impl App {
             if let Some(reminder) = island.board.ring(&live.time) {
                 live.remind(reminder.text);
             }
+            let track = live.rules.track();
+            island.board.sing(track, live.now);
+            let line = island.board.next_line(track, live.now);
+            let line = line.filter(|_| live.rules.face() == Face::Open(Tab::Music));
             island.settle(live, &self.launcher);
             shown = shown.and(island.shown(live));
             is_moving = island.is_moving();
             let next = island.board.next_change(&live.time, live.now);
-            also = next.into_iter().chain(island.hover.due()).min();
+            also = next.into_iter().chain(line).chain(island.hover.due()).min();
         }
         live.sleep(shown, is_moving, also);
         Task::none()
@@ -324,8 +328,8 @@ impl App {
     pub(super) fn on_track(&mut self, track: Option<Track>) -> Task<Message> {
         if let Some(live) = &mut self.live {
             let is_other = live.set_cover(track.as_ref());
-            if let Some(island) = self.island.as_mut().filter(|_| is_other) {
-                island.board.set_track(track.as_ref());
+            if let Some(island) = &mut self.island {
+                island.board.set_track(track.as_ref(), is_other);
             }
         }
         self.change_rules(|rules| rules.set_track(track, Instant::now()));

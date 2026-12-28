@@ -1,4 +1,4 @@
-use super::{Contents, bold, muted, note, quiet};
+use super::{Contents, bold_within, muted, note, quiet, small_within};
 use crate::island::timer::clock;
 use crate::look::Look;
 use crate::view::drawn::{self, Player};
@@ -10,6 +10,10 @@ use winfinite_platform::volume::Level;
 
 const COVER: f32 = 84.0;
 const BADGE: f32 = 26.0;
+/// How wide the names can be.
+const NAMES: f32 = 256.0;
+const BYLINE: f32 = 1.1;
+const LINE: f32 = 510.0;
 
 pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     let facts = contents.facts;
@@ -28,9 +32,9 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     .width((COVER + 7.0) * scale)
     .height((COVER + 5.0) * scale);
     let names = column![
-        bold(track.title.as_str(), 1.4, look),
-        small(byline(track), look)
-            .size(look.resolved.theme.text.detail * 1.1)
+        bold_within(&track.title, 1.4, NAMES, look),
+        small_within(&byline(track), NAMES / BYLINE, look)
+            .size(look.resolved.theme.text.detail * BYLINE)
             .color(accent),
         Space::new().height(Fill),
         drawn::spectrum(facts.bands.unwrap_or_default(), accent, look),
@@ -50,8 +54,8 @@ pub fn view<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
     .spacing(6.0 * scale);
     if let Some([now, next]) = &known.lyrics {
         let lines = column![
-            bold(now.as_str(), 1.15, look),
-            small(next.as_str(), look).color(muted(look)),
+            bold_within(now, 1.15, LINE, look),
+            small_within(next, LINE, look).color(muted(look)),
         ]
         .spacing(3.0 * scale)
         .align_x(Center);

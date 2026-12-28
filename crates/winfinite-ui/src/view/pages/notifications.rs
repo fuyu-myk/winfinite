@@ -1,10 +1,15 @@
-use super::{Contents, Ground, age, bold, card, muted, pill, quiet, scroll};
+use super::{
+    Contents, Ground, age, bold, bold_within, card, muted, pill, quiet, scroll, small_within,
+};
 use crate::look::Look;
 use crate::view::panels::{scale, small, symbol};
 use iced::widget::{Space, button, column, container, row};
 use iced::{Background, Center, Element, Fill, border};
 use std::time::SystemTime;
 use winfinite_platform::notifications::{Access, Notice};
+
+/// How wide the texts can be.
+const TEXT: f32 = 410.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -76,9 +81,9 @@ fn list<'a>(contents: Contents<'a>, look: &'a Look) -> Element<'a, Event> {
 fn entry<'a>(notice: &'a Notice, now: SystemTime, look: &'a Look) -> Element<'a, Event> {
     let scale = scale(look);
     let passed = now.duration_since(notice.arrived).unwrap_or_default();
-    let mut texts = column![bold(notice.title.as_str(), 1.05, look)].spacing(3.0 * scale);
+    let mut texts = column![bold_within(&notice.title, 1.05, TEXT, look)].spacing(3.0 * scale);
     if !notice.text.is_empty() {
-        texts = texts.push(small(notice.text.as_str(), look).color(muted(look)));
+        texts = texts.push(small_within(&notice.text, TEXT, look).color(muted(look)));
     }
     let content = row![
         container(texts).width(Fill).clip(true),

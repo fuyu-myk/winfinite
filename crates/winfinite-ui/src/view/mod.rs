@@ -1,4 +1,5 @@
 pub mod drawn;
+mod fit;
 pub mod island;
 mod island_settings;
 pub mod launcher;

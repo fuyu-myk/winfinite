@@ -1,4 +1,4 @@
-use super::{Contents, bold, muted, quiet, scroll};
+use super::{Contents, bold, muted, quiet, scroll, small_within};
 use crate::look::Look;
 use crate::reminders::Reminder;
 use crate::reminders::calendar::Zoom;
@@ -7,6 +7,9 @@ use iced::widget::{Space, button, column, container, row, text_input};
 use iced::{Background, Center, Color, Element, Fill, FillPortion, Padding, border};
 use jiff::civil::{Date, Weekday};
 use std::collections::BTreeSet;
+
+/// How wide the text of a reminder can be.
+const TEXT: f32 = 122.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -79,7 +82,7 @@ fn entry<'a>(reminder: &'a Reminder, look: &'a Look) -> Element<'a, Event> {
             .size(look.resolved.theme.text.detail)
             .color(look.color(mark)),
         bold(time, 1.0, look).color(look.color(text)),
-        container(small(reminder.text.as_str(), look).color(look.color(text)))
+        container(small_within(&reminder.text, TEXT, look).color(look.color(text)))
             .width(Fill)
             .clip(true),
         quiet(symbol::STOP, Event::Remove(reminder.clone()), look),
