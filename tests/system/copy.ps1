@@ -126,7 +126,7 @@ Check 'what was copied before stays out' (@($first).Count -eq 1) "$first"
 
 Copy-Text 'plain text'
 $reports = Get-Reports
-Check 'text arrives once' (@($reports).Count -eq 1 -and $reports[0] -eq 'text 10 "plain text"') "$reports"
+Check 'text arrives once' ("$reports" -eq 'text 10 "plain text"') "$reports"
 # .NET copies in two steps, and gives up if something keeps it from the second one.
 $canvases = foreach ($number in 1..20) {
     $canvas = New-Object Drawing.Bitmap (1500 + $number), 1000
@@ -178,7 +178,7 @@ $canvas.FillRectangle([Drawing.Brushes]::Blue, 200, 100, 200, 100)
 $canvas.Dispose()
 [Windows.Forms.Clipboard]::SetImage($picture)
 $reports = Get-Reports
-$expected = 'picture 400x200 preview 160x80 from [10, 30, 200, 255] to [255, 0, 0, 255]'
+$expected = 'picture 400x200 preview 160x80 from [200, 30, 10, 255] to [0, 0, 255, 255]'
 Check 'a picture arrives with its colours' ("$reports" -eq $expected) "$reports"
 $stream = [IO.MemoryStream]::new()
 $picture.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
@@ -214,7 +214,7 @@ foreach ($format in 15, 8, 17, $png) {
 $reports = Get-Reports 700
 Check 'broken data is left out' (@($reports).Count -eq 0 -and -not $follow.HasExited) "$reports"
 
-[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes('held for a while'))
+[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes("held for a while`0"))
 [Board]::Hold(350)
 $reports = Get-Reports 900
 Check 'a busy clipboard only delays it' ("$reports" -eq 'text 16 "held for a while"') "$reports"
@@ -234,12 +234,11 @@ $reports = Get-Reports 1200
 Check 'and its text arrives in the end too' ("$reports" -eq 'text 11 "slow text 0"') "$reports"
 
 # The way back.
-[Windows.Forms.Clipboard]::SetImage($picture)
-Get-New | Out-Null
 Copy-Text 'something else'
+Get-New | Out-Null
 Send-Command 'text put back ü 🎉'
 $reports = Get-Reports 700
-Check 'what is put back is not reported' ("$reports" -eq 'text 14 "something else"') "$reports"
+Check 'what is put back is not reported' (@($reports).Count -eq 0) "$reports"
 Check 'and is on the clipboard' ([Windows.Forms.Clipboard]::GetText() -eq 'put back ü 🎉') ([Windows.Forms.Clipboard]::GetText())
 Send-Command "files $root\ünïcode.txt|$root\a folder"
 $reports = Get-Reports 700
