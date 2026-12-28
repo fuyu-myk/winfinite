@@ -220,6 +220,10 @@ impl App {
 
     /// Brings the island and the widgets in line with what they should show now.
     pub(super) fn settle(&mut self) -> Task<Message> {
+        let problems = self.take_problems();
+        if !problems.is_empty() {
+            self.page.complain(problems.join("\n"));
+        }
         let Some(live) = &mut self.live else {
             return Task::none();
         };

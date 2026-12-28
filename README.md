@@ -20,21 +20,32 @@ Press **Alt+Space**, type, press Enter.
 
 ## Island
 
-A small pill at the top of the desktop shows the time, the battery, the music that is playing and a timer. Its accent colour comes from your wallpaper. It leaves while a program is in front. Alt+Space still opens the search then, and a timer that ends shows for a moment.
+A small pill at the top of the desktop shows the time, the battery, the music that is playing, a timer and reminders that are due. Its accent colour comes from your wallpaper. It leaves while a program is in front. Alt+Space still opens the search then, and timers and reminders show for a moment.
+
+A click opens its pages:
+
+| Page | What it does |
+|---|---|
+| Overview | Shows the tiles you choose, or those of the pages you open most. The pencil changes them |
+| Music | Cover, player, position, volume, and bars that follow the sound however loud it is. Lyrics if you switch them on |
+| Clipboard | Keeps what you copy. Search it, filter it by kind, pin it, or click it to copy it again. Off until you switch it on |
+| File shelf | Holds files until you need them elsewhere. It comes out when you drag files. Take one or all of them, as a copy or a move |
+| Reminders | Type `call mum 6pm`, `rent on friday` or `tea in 5 min`. The calendar marks days with reminders. Click the month to jump to another |
+| Timer | Counts down |
 
 | Do this | To |
 |---|---|
-| Click the pill | Open the music or the timer |
+| Click the pill | Open what goes on, or the overview |
 | Click elsewhere, or Esc | Close it |
 | Click the small circle beside it | Switch to the second activity |
 | Pull the pill down, or Alt+Space | Search |
 | Right-click the pill | Hide the music or the timer |
 
-Turn it off under Settings, Desktop. The launcher then opens in a window of its own.
+Settings, Island chooses the pages, opens the island as soon as the mouse rests on it, and turns it off. The launcher then opens in a window of its own.
 
 ## Widgets
 
-A clock, a calendar, music, a timer and the battery can stay on the desktop, behind your programs. Switch on the ones you want under Settings, Desktop. Win+D shows them.
+A clock, a calendar, music, a timer and the battery can stay on the desktop, behind your programs. Switch on the ones you want under Settings, Widgets. Win+D shows them.
 
 | Do this | To |
 |---|---|
@@ -128,9 +139,13 @@ Reading the NTFS file table needs high privileges. A separate service does that,
 
 ## Privacy
 
-WinFinite never connects to the internet. The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+WinFinite connects to the internet for one thing, and only if you switch it on: the lyrics of the current song. It then sends the title, artist, album and length to [LRCLIB](https://lrclib.net), which also sees your internet address, as every website does. Lyrics from your own `.lrc` files need no connection.
 
-The island and the widgets read the current song from Windows' own media controls and don't store it.
+The index stays in `%ProgramData%\WinFinite`, where only administrators can read it. Settings and the list of things you opened stay in `%LOCALAPPDATA%\WinFinite`. You can turn the list off and clear it. The service log contains counts, times and errors, never searches or file names.
+
+The island and the widgets read the current song from Windows' own media controls and don't store it. While the bars on the music page are visible, WinFinite listens to what the speakers play, never to a microphone, and keeps none of it.
+
+The clipboard history stays in memory and is gone when WinFinite quits. Only pinned entries are saved, encrypted for your Windows account. Copies that a password manager marks as private are left out. The file shelf stores where the files are, not what is in them.
 
 ## Known limits
 
@@ -141,6 +156,8 @@ The island and the widgets read the current song from Windows' own media control
 - The island and the widgets take no colour from a wallpaper on a server, because reading it would mean connecting there.
 - Music comes from programs that report it to Windows. Others don't show up.
 - The calendar shows the month, not your appointments.
+- A reminder that came due while the computer was off or asleep shows when it is back.
+- The clipboard history doesn't include formatting.
 - Widgets can be used by touch, but only moved with a mouse or touchpad.
 - With Everything as the source, full-width and half-width forms match only partly.
 

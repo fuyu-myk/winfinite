@@ -77,6 +77,28 @@ depend on when Windows gets to it.
 Nothing is loaded into Explorer or other programs. Windows reports which window is in front, and the
 music comes from its media controls.
 
+## The pages of the island
+
+What goes on decides which page a click opens: music, a timer, a reminder. Without any of them it is
+the overview. Opening by hovering is a switch, because the island sits where people pass by on their
+way to a title bar.
+
+Everything that listens, watches or asks runs only for pages that are shown, and the bars only while
+someone can see them and music plays.
+
+The bars compare each tone with the loudest one of the last seconds, so quiet and loud music look
+alike. Windows hands over the sound before its volume and mute are applied.
+
+The clipboard history needs a click before it starts. It lives in memory. Pinned entries are
+encrypted with the key of the Windows account. Copies are skipped if they carry one of the marks that
+password managers and Windows itself use for private content.
+
+The file shelf remembers paths. Whether a file was moved or copied is up to the program that takes
+it, so the shelf looks again afterwards.
+
+Lyrics are the only reason for a connection. They are off at first, and the switch says what is sent
+and to whom.
+
 ## The widgets' windows
 
 Each widget is a small window of its own behind all programs. It never takes the keyboard.
