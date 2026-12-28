@@ -95,6 +95,9 @@ function Get-Button($Number) {
     @(($bar.Left + 36 + 54 * $Number), ($bar.Bottom - 36))
 }
 function Click-Button($Number) { $at = Get-Button $Number; [Desk]::Click($at[0], $at[1]); Start-Sleep -Milliseconds 500 }
+# How many programs there are, while the dock shows nothing after them. The console window of GitHub's
+# own agent is one of them, and nothing here may touch it.
+function Get-Count { [int](((Get-Width) - 18) / 54) - 2 }
 function Get-Width { $bar = Get-Bar; $bar.Right - $bar.Left }
 function Get-Notepads { @(Get-Process notepad -ErrorAction Ignore | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }) }
 function Test-Menu { [Desk]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
@@ -134,10 +137,12 @@ Check 'quits when asked' ((Quit-WinFinite) -eq 0)
 Check-Back 'quit'
 
 Write-Host '--- programs'
-Write-Settings 'is_on = true'
+Write-Settings 'is_on = true', "hidden = ['arrow', 'battery', 'clock']"
 Start-WinFinite
 Wait-Dock 'programs'
 $width = Get-Width
+$count = Get-Count
+Write-Host "$count programs, $width wide"
 Click-Button 3
 Check 'a click starts a program' (Wait-Until 10 { (Get-Notepads).Count -eq 1 })
 Start-Sleep 1
@@ -164,20 +169,22 @@ Send-Text '{DOWN}{DOWN}{ENTER}'
 Check 'or the second' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $second }) ([Desk]::InFront())
 
 $other = Start-Process $Characters -PassThru
-Check 'another program gets its own button' (Wait-Until 10 { (Get-Width) -eq $width + 54 }) "$(Get-Width) instead of $($width + 54)"
-$at = Get-Button 4
+Check 'another program gets its own button' (Wait-Until 10 { (Get-Count) -eq $count + 1 }) "$(Get-Count) instead of $($count + 1)"
+$at = Get-Button (2 + $count)
 [Desk]::RightClick($at[0], $at[1])
 Check 'a right click opens a menu' (Wait-Until 3 { Test-Menu })
 Save-Picture 'menu'
 Send-Text '{DOWN}{DOWN}{ENTER}'
 Check 'which pins it' (Wait-Until 3 { (Get-Pins).Count -eq 3 }) ((Get-Pins) -join ', ')
+if ((Get-Settings) -notmatch 'charmap') { throw 'This is the button of another program, which must stay open.' }
+# Pinned ones come first.
 $at = Get-Button 4
 [Desk]::RightClick($at[0], $at[1])
 Wait-Until 3 { Test-Menu } | Out-Null
 Send-Text '{DOWN}{DOWN}{DOWN}{ENTER}'
 Check 'and closes it' (Wait-Until 5 { $other.HasExited })
 Start-Sleep -Milliseconds 500
-Check 'its button stays' ((Get-Width) -eq $width + 54) (Get-Width)
+Check 'its button stays' ((Get-Count) -eq $count + 1) (Get-Count)
 $from, $to = (Get-Button 4), (Get-Button 2)
 [Desk]::Drag($from[0], $from[1], $to[0], $to[1])
 Start-Sleep -Milliseconds 500
@@ -227,6 +234,12 @@ Start-Sleep 1
 Check 'the taskbar stayed hidden' (Test-Hidden) ([Tray]::State())
 
 Write-Host '--- the parts of Windows'
+Get-Process notepad -ErrorAction Ignore | Stop-Process
+Quit-WinFinite | Out-Null
+Check-Back 'programs'
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'parts'
 Click-Button 0
 Start-Sleep 1
 Write-Host "Start: $([Desk]::InFront())"
@@ -239,7 +252,7 @@ Check 'the search opens' (Wait-Until 5 { [Desk]::GetForegroundWindow() -eq [Desk
 Save-Picture 'search'
 [Desk]::Press(@($Escape))
 Start-Sleep 1
-function Click-Arrow { $bar = Get-Bar; [Desk]::Click(($bar.Left + 15 + 5 * 54 + 28), ($bar.Bottom - 36)) }
+function Click-Arrow { $bar = Get-Bar; [Desk]::Click(($bar.Left + 15 + (2 + $count) * 54 + 28), ($bar.Bottom - 36)) }
 Click-Arrow
 Check 'the arrow shows the taskbar' (Wait-Until 3 { [Tray]::State() -match 'main visible' }) ([Tray]::State())
 Check 'in place of the dock' (Wait-Until 2 { -not (Test-Shown) })
@@ -261,7 +274,6 @@ if ($is11) {
     [Desk]::Press(@($Escape))
     Start-Sleep 1
 }
-Get-Process notepad -ErrorAction Ignore | Stop-Process
 Check 'is still running' (-not $ui.HasExited)
 
 Write-Host '--- the settings'
