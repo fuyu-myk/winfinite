@@ -25,6 +25,8 @@ public static class Tray {
     public static bool IsAutoHide() { var data = Make(); return ((int)SHAppBarMessage(4, ref data) & 1) != 0; }
     public static void SetAutoHide(bool on) { var data = Make(); data.Value = (IntPtr)(on ? 1 : 2); SHAppBarMessage(10, ref data); }
     public static string Work() { Rect r; SystemParametersInfo(48, 0, out r, 0); return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    public static int Top() { Rect r; GetWindowRect(Main, out r); return r.Top; }
     static string Shown(string type) { var window = FindWindow(type, null); return window == IntPtr.Zero ? "none" : IsWindowVisible(window) ? "visible" : "hidden"; }
     public static string State() { return "auto-hide " + IsAutoHide() + ", main " + Shown("Shell_TrayWnd") + ", second " + Shown("Shell_SecondaryTrayWnd") + ", work " + Work(); }
     // The same as "Exit Explorer" in its own menu.
@@ -59,11 +61,23 @@ function Write-Settings($Options, [switch] $NoPins) {
         }
     }
     $lines | Set-Content "$Folder\settings.toml"
+    # These settings don't know that it was the dock that switched this on.
+    Remove-ItemProperty $Run -Name WinFinite -ErrorAction Ignore
 }
 function Get-Settings { Get-Content "$Folder\settings.toml" -Raw }
 function Get-Pins { @([regex]::Matches((Get-Settings), "(?s)\[\[dock\.pins\]\].*?name = [`"'](.*?)[`"']") | ForEach-Object { $_.Groups[1].Value }) }
 function Start-WinFinite {
-    $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru
+    $script:starts++
+    $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru -RedirectStandardError "errors $starts.txt"
+}
+# Writes down what the taskbar does, whenever that changes.
+function Watch-Taskbar($Seconds) {
+    $watch, $last = [Diagnostics.Stopwatch]::StartNew(), ''
+    while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
+        $now = "$([Tray]::State()), top $([Tray]::Top()), dock $(Test-Shown), $([Desk]::InFront())"
+        if ($now -ne $last) { Write-Host ('    {0:N1} s: {1}' -f $watch.Elapsed.TotalSeconds, $now); $last = $now }
+        Start-Sleep -Milliseconds 40
+    }
 }
 function Get-Dock { [Desk]::Find($ui.Id, 'WinFinite Dock') }
 function Test-Shown { $dock = Get-Dock; $dock -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($dock) }
@@ -256,7 +270,8 @@ function Click-Arrow { $bar = Get-Bar; [Desk]::Click(($bar.Left + 15 + (2 + $cou
 Click-Arrow
 Check 'the arrow shows the taskbar' (Wait-Until 3 { [Tray]::State() -match 'main visible' }) ([Tray]::State())
 Check 'in place of the dock' (Wait-Until 2 { -not (Test-Shown) })
-Start-Sleep 1
+Watch-Taskbar 1.5
+Check 'where everyone can see it' ([Tray]::Top() -lt $screen.Height - 30) ([Tray]::Top())
 Save-Picture 'taskbar'
 [Desk]::Click(500, 200)
 Check 'which goes away after a click elsewhere' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
@@ -346,11 +361,12 @@ Write-Host '--- Explorer restarts'
 Start-WinFinite
 Wait-Dock 'before it'
 [Tray]::LeaveExplorer()
-Check 'Explorer ends' (Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero })
+Check 'Explorer ends' (Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero }) (Get-Process explorer -ErrorAction Ignore).StartTime
 Start-Sleep 2
 Check 'the dock stays' (Test-Shown)
 Start-Process explorer
 Check 'Explorer has a taskbar again' (Wait-Until 30 { [Tray]::Main -ne [IntPtr]::Zero })
+Watch-Taskbar 8
 Check 'which is hidden' (Wait-Until 15 { Test-Hidden }) ([Tray]::State())
 Start-Sleep 3
 Check 'and stays hidden' (Test-Hidden) ([Tray]::State())
@@ -426,4 +442,6 @@ $clean = Start-Process $Program -ArgumentList '--clean-up' -PassThru -Wait
 Check 'removes everything' ($clean.ExitCode -eq 0 -and -not (Test-Path $Folder)) $clean.ExitCode
 Check-Back 'removed'
 Check 'nothing starts with Windows' ($null -eq (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
+Get-ChildItem 'errors *.txt' | Where-Object Length | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_ | Write-Host }
+Check 'nothing went wrong unseen' (-not (Get-ChildItem 'errors *.txt' | Where-Object Length))
 if ($script:Failed) { throw "$($script:Failed) checks failed" }

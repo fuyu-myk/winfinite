@@ -55,6 +55,7 @@ struct Stage {
     hovered: Option<&'static str>,
     dragged: Option<(usize, Point)>,
     length: f32,
+    shown: f32,
 }
 
 impl Stage {
@@ -85,6 +86,7 @@ impl Stage {
             hovered: None,
             dragged: None,
             length: 960.0,
+            shown: 1.0,
         }
     }
 
@@ -106,7 +108,7 @@ impl Stage {
             point: self.spot(&rest, name),
             strength: 1.0,
         });
-        Layout::new(sizes, &slots, &self.texts, touch, 1.0)
+        Layout::new(sizes, &slots, &self.texts, touch, self.shown)
     }
 
     fn spot(&self, layout: &Layout, name: &str) -> Point {
@@ -256,6 +258,20 @@ fn every_style_is_drawn() {
     let mut stage = Stage::new(Options::default());
     stage.dragged = Some((3, Point::new(500.0, 70.0)));
     stage.show("dragged", &[], None);
+}
+
+#[test]
+fn it_is_drawn_on_its_way_out() {
+    for edge in Edge::CHOICES {
+        for step in 0..=20 {
+            let mut stage = Stage::new(Options {
+                edge: *edge,
+                ..Options::default()
+            });
+            stage.shown = step as f32 / 20.0;
+            stage.show(&format!("sliding {edge} {step}"), &[], None);
+        }
+    }
 }
 
 #[test]
