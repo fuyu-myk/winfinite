@@ -450,6 +450,19 @@ Check 'another one takes its place' (Wait-Until 10 $isNew) "$((Get-Guard).Proces
 Check 'the taskbar stays hidden meanwhile' (Test-Hidden) ([Tray]::State())
 Stop-Process $ui
 Check-Back 'killed after that' 20
+foreach ($round in 1..3) {
+    Start-WinFinite
+    Wait-Dock "round $round"
+    $old = (Get-Guard)[0].ProcessId
+    Stop-Process -Id $old
+    $end = (Get-Date).AddSeconds(10)
+    do {
+        $new = Get-Process winfinite-ui -ErrorAction Ignore | Where-Object { $_.Id -notin $ui.Id, $old }
+    } until ($new -or (Get-Date) -gt $end)
+    Stop-Process $ui
+    Check "round $round, another one starts" ($null -ne $new)
+    Check-Back "round $round, killed before the other one is ready" 20
+}
 Start-WinFinite
 Wait-Dock 'second process again'
 foreach ($round in 1..4) {
