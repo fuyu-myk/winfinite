@@ -4,9 +4,9 @@ use super::panels::{battery_symbol, symbol};
 use crate::dock::colors::Colors;
 use crate::dock::icons::Icons;
 use crate::dock::layout::{Layout, Slot, Spot, Texts, text_width};
-use crate::dock::options::{Edge, Mark, Options};
+use crate::dock::options::{Edge, Growth, Mark, Options};
 use crate::dock::programs::Button;
-use iced::advanced::image::{FilterMethod, Image, Renderer as _};
+use iced::advanced::image::{FilterMethod, Handle, Image, Renderer as _};
 use iced::advanced::layout::{Limits, Node};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{Alignment, LineHeight, Renderer as _, Shaping, Text, Wrapping};
@@ -16,7 +16,7 @@ use iced::alignment::Vertical;
 use iced::font::Weight;
 use iced::{Border, Color, Element, Event as Input, Font, Length, Pixels, Point, Rectangle};
 use iced::{Renderer, Size, Theme, border};
-use winfinite_platform::window::Handle;
+use winfinite_platform::window::Handle as Window;
 
 const SYMBOLS: Font = if cfg!(windows) {
     Font::with_name("Segoe Fluent Icons")
@@ -56,7 +56,7 @@ pub struct Scene<'a> {
     pub icons: &'a Icons,
     pub options: &'a Options,
     pub colors: Colors,
-    pub front: Option<Handle>,
+    pub front: Option<Window>,
     /// How many news every button has.
     pub badges: Vec<u32>,
     /// The spot under the mouse.
@@ -237,16 +237,19 @@ impl Scene<'_> {
     }
 
     fn draw_spot(&self, renderer: &mut Renderer, index: usize, spot: &Spot) {
-        let is_hovered = self.hovered == Some(index);
+        // Growing shows it already.
+        let is_hovered = self.hovered == Some(index) && self.options.growth == Growth::Off;
         let radius = 0.19 * spot.cell.width.min(spot.cell.height);
         let is_front = matches!(spot.slot, Slot::Program(button) if self.is_front(button));
-        if spot.slot != Slot::Divider && (is_hovered || is_front) {
+        let is_button = !matches!(spot.slot, Slot::Divider | Slot::Battery);
+        if is_button && (is_hovered || is_front) {
             let color = if is_front {
                 self.colors.selection
             } else {
                 self.colors.hover
             };
-            fill(renderer, self.square(spot), radius, color);
+            let square = self.square(spot).intersection(&self.layout.bar);
+            fill(renderer, square.unwrap_or_default(), radius, color);
         }
         let texts = self.texts;
         let icon = spot.icon.width;
@@ -360,7 +363,7 @@ impl Scene<'_> {
             return line.draw(renderer, area);
         };
         // At its own size every pixel stays as it is.
-        let is_resting = scale <= 1.001;
+        let is_resting = scale <= 1.001 && self.is_exact(&picture.rest, area);
         let (handle, filter, corner) = if is_resting {
             let snap = |value: f32| (value * self.scale).round() / self.scale;
             let corner = Point::new(snap(area.x), snap(area.y));
@@ -374,6 +377,12 @@ impl Scene<'_> {
             .snap(is_resting);
         let bounds = Rectangle::new(corner, area.size());
         renderer.draw_image(image, bounds, Rectangle::INFINITE);
+    }
+
+    /// The size was just changed otherwise, and the new pictures are on their way.
+    fn is_exact(&self, picture: &Handle, area: Rectangle) -> bool {
+        let side = (area.width * self.scale).round() as u32;
+        matches!(picture, Handle::Rgba { width, height, .. } if side == *width.max(height))
     }
 
     fn draw_battery(&self, renderer: &mut Renderer, cell: Rectangle) {

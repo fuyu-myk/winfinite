@@ -1,5 +1,6 @@
 //! What moves on the dock: icons that grow, a dock that hides itself, and a pin that is dragged.
 
+use super::layout::Touch;
 use iced::Point;
 use std::time::{Duration, Instant};
 
@@ -75,8 +76,10 @@ pub struct Hold {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
-    /// Where the mouse is while it is on the dock.
-    pub mouse: Option<Point>,
+    /// Where the mouse is while it is on the dock. It stays for a moment after the mouse left, so
+    /// that the icons shrink where they are.
+    mouse: Option<Point>,
+    last: Point,
     pub hold: Option<Hold>,
     /// A menu keeps the dock on the screen.
     pub has_menu: bool,
@@ -90,6 +93,7 @@ impl State {
     pub fn new(now: Instant) -> State {
         State {
             mouse: None,
+            last: Point::ORIGIN,
             hold: None,
             has_menu: false,
             hides_itself: false,
@@ -105,9 +109,24 @@ impl State {
         self.follow(now);
     }
 
+    /// Where the mouse is, while it is on the dock.
+    pub fn point(&self) -> Option<Point> {
+        self.mouse
+    }
+
+    /// Where icons grow, or still shrink, and how much.
+    pub fn touch(&self, now: Instant) -> Option<Touch> {
+        let strength = self.growth.at(now);
+        (strength > 0.0).then_some(Touch {
+            point: self.last,
+            strength,
+        })
+    }
+
     /// The mouse is here now, or it left.
     pub fn point_at(&mut self, mouse: Option<Point>, now: Instant) {
         self.mouse = mouse;
+        self.last = mouse.unwrap_or(self.last);
         if let (Some(hold), Some(mouse)) = (&mut self.hold, mouse) {
             hold.is_dragged |= hold.key.is_some() && hold.start.distance(mouse) > DRAG_START;
         }
@@ -146,11 +165,6 @@ impl State {
         }
     }
 
-    /// How far the icons have grown.
-    pub fn growth(&self, now: Instant) -> f32 {
-        self.growth.at(now)
-    }
-
     /// How much of the dock is on the screen.
     pub fn shown(&self, now: Instant) -> f32 {
         self.slide.at(now)
@@ -183,6 +197,10 @@ mod tests {
 
     const SPOT: Point = Point::new(100.0, 20.0);
 
+    fn strength(state: &State, now: Instant) -> f32 {
+        state.touch(now).map_or(0.0, |touch| touch.strength)
+    }
+
     fn after(now: Instant, milliseconds: u64) -> Instant {
         now + Duration::from_millis(milliseconds)
     }
@@ -194,16 +212,17 @@ mod tests {
         assert_eq!(state.next(now, true), Next::Never);
         state.point_at(Some(SPOT), now);
         assert_eq!(
-            (state.growth(now), state.next(now, false)),
+            (strength(&state, now), state.next(now, false)),
             (0.0, Next::Now)
         );
         let grown = after(now, 200);
-        assert_eq!(state.growth(grown), 1.0);
+        assert_eq!(strength(&state, grown), 1.0);
         assert_eq!(state.next(grown, false), Next::Never);
         assert_eq!(state.next(grown, true), Next::Now);
         state.point_at(None, grown);
-        let middle = state.growth(after(grown, 60));
-        assert!(middle > 0.0 && middle < 1.0);
+        let middle = state.touch(after(grown, 60)).unwrap();
+        assert!(middle.strength < 1.0 && middle.point == SPOT);
+        assert_eq!(state.touch(after(grown, 200)), None);
         assert_eq!(state.next(after(grown, 200), true), Next::Never);
     }
 
@@ -237,7 +256,7 @@ mod tests {
         state.set_up(false, false, now);
         state.point_at(Some(SPOT), now);
         assert_eq!(
-            (state.growth(now), state.next(now, false)),
+            (strength(&state, now), state.next(now, false)),
             (1.0, Next::Never)
         );
     }

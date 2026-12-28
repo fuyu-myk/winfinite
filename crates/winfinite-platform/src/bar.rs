@@ -100,7 +100,7 @@ impl Peek {
     }
 }
 
-pub use system::{Bar, open_notifications, open_start};
+pub use system::{Bar, clock, open_notifications, open_start, put};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -124,6 +124,9 @@ mod system {
     use std::thread;
     use std::time::Duration;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Globalization::{
+        DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+    };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
         MonitorFromPoint, MonitorFromWindow,
@@ -145,11 +148,11 @@ mod system {
         GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
         HWND_TOPMOST, KillTimer, MF_SEPARATOR, MF_STRING, MSG, OBJID_WINDOW, PostMessageW,
         PostQuitMessage, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW,
-        SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-        SetTimer, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_LEFTALIGN,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_VCENTERALIGN,
-        TrackPopupMenu, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER,
-        WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
+        SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_CENTERALIGN,
+        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
+        TPM_VCENTERALIGN, TrackPopupMenu, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+        WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -778,6 +781,34 @@ mod system {
         }
     }
 
+    /// Moves the window of the bar and gives it this size.
+    pub fn put(window: Handle, frame: Frame) {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        let (width, height) = (frame.width.max(1), frame.height.max(1));
+        // SAFETY: the window handle came from the UI toolkit. If the window can't be moved, it
+        // stays where it is.
+        unsafe { SetWindowPos(hwnd(window), None, frame.x, frame.y, width, height, flags) }.ok();
+    }
+
+    /// The time and the date as the user's region writes them.
+    pub fn clock() -> Option<(String, String)> {
+        let (mut time, mut date) = ([0; 80], [0; 80]);
+        let user = PCWSTR::null();
+        // SAFETY: the outputs are writable, and without a name Windows takes the user's region.
+        let (time_length, date_length) = unsafe {
+            (
+                GetTimeFormatEx(user, TIME_NOSECONDS, None, None, Some(&mut time)),
+                GetDateFormatEx(user, DATE_SHORTDATE, None, None, Some(&mut date), None),
+            )
+        };
+        // The lengths count the end of the text.
+        let text = |units: &[u16], length: i32| {
+            let length = usize::try_from(length).ok()?.checked_sub(1)?;
+            Some(String::from_utf16_lossy(&units[..length]))
+        };
+        Some((text(&time, time_length)?, text(&date, date_length)?))
+    }
+
     /// Opens the Start menu, or closes it.
     pub fn open_start() {
         press(&[VK_LWIN]);
@@ -810,7 +841,7 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::{BarEvent, Edge, Item};
+    use super::{BarEvent, Edge, Frame, Item};
     use crate::window::Handle;
     use std::io;
     use std::path::PathBuf;
@@ -830,6 +861,12 @@ mod system {
         pub fn ask(&self, _: Vec<Item>, _: Edge, _: (i32, i32)) {}
 
         pub fn peek(&self) {}
+    }
+
+    pub fn put(_: Handle, _: Frame) {}
+
+    pub fn clock() -> Option<(String, String)> {
+        None
     }
 
     pub fn open_start() {}

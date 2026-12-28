@@ -1,4 +1,4 @@
-use crate::widget;
+use crate::{dock, widget};
 use serde::{Deserialize, Serialize};
 use winfinite_core::DISPLAY_NAME;
 use winfinite_platform::hotkey::Hotkey;
@@ -26,6 +26,8 @@ pub struct Settings {
     pub service: ServiceChoice,
     #[serde(deserialize_with = "widget::read_choices")]
     pub widgets: widget::Choices,
+    #[serde(deserialize_with = "dock::options::read")]
+    pub dock: dock::options::Options,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +120,7 @@ impl Default for Settings {
             remember_opened: true,
             service: ServiceChoice::default(),
             widgets: widget::Choices::new(),
+            dock: dock::options::Options::default(),
         }
     }
 }
@@ -179,6 +182,18 @@ mod tests {
             settings.widgets.into_keys().collect::<Vec<_>>(),
             [Kind::Clock]
         );
+    }
+
+    #[test]
+    fn a_damaged_dock_costs_no_other_setting() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        for text in ["dock = 3", "[dock]\nicon = \"big\"\npins = 4\nedge = [1]"] {
+            std::fs::write(&path, format!("theme = \"slate\"\n{text}")).unwrap();
+            let (settings, error) = store::load::<Settings>(&path);
+            assert_eq!((settings.theme.as_str(), error), ("slate", None));
+            assert_eq!(settings.dock.icon, 30);
+        }
     }
 
     #[test]

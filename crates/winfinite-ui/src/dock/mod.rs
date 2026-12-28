@@ -4,5 +4,6 @@ pub mod colors;
 pub mod icons;
 pub mod layout;
 pub mod options;
+pub mod page;
 pub mod programs;
 pub mod state;

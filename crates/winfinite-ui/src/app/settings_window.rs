@@ -114,6 +114,9 @@ impl App {
                 return self.refit();
             }
             Effect::Hotkey(hotkey) => self.set_hotkey(hotkey),
+            Effect::StartWithWindows(false) if self.dock.is_some() => self
+                .page
+                .complain("The dock needs this. Switch it off first."),
             Effect::StartWithWindows(wanted) => {
                 match winfinite_platform::startup::set_enabled(wanted) {
                     Ok(()) => self.page.starts_with_windows = wanted,
@@ -134,14 +137,18 @@ impl App {
                 }
                 self.page.tweaks = system::tweaks(&self.folder);
             }
-            Effect::CleanUp => match cleanup::run() {
-                Ok(()) => return iced::exit(),
-                Err(e) => {
-                    self.read_system();
-                    self.page
-                        .complain(format!("Not everything was removed: {e}"));
+            Effect::CleanUp => {
+                let closed = self.stop_dock();
+                match cleanup::run() {
+                    Ok(()) => return iced::exit(),
+                    Err(e) => {
+                        self.read_system();
+                        self.page
+                            .complain(format!("Not everything was removed: {e}"));
+                        return closed;
+                    }
                 }
-            },
+            }
         }
         Task::none()
     }
@@ -160,6 +167,7 @@ impl App {
         if let Some(live) = &mut self.live {
             live.dress(&self.look);
         }
+        self.dress_dock();
         Task::batch([self.dress_widgets(), self.dress_island()])
     }
 
@@ -176,6 +184,7 @@ impl App {
             tasks.push(self.switch_island());
         }
         tasks.push(self.update_widgets());
+        tasks.push(self.update_dock());
         Task::batch(tasks)
     }
 

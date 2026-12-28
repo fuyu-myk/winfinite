@@ -1,3 +1,4 @@
+mod dock_window;
 mod island_window;
 mod live;
 mod settings_window;
@@ -60,6 +61,7 @@ pub enum Message {
     ThemeFileSaved,
     Island(island_view::Event),
     Widget(window::Id, widgets_view::Event),
+    Dock(dock_window::Event),
     /// The window of the island or a widget is open.
     Ready(window::Id, Handle),
     /// The island or a widget asked to be woken up now.
@@ -112,6 +114,7 @@ pub struct App {
     /// Takes the place of the launcher's own window when it is on.
     island: Option<IslandWindow>,
     widgets: Widgets,
+    dock: Option<dock_window::Dock>,
     settings_window: Option<window::Id>,
     page: Page,
     sample: Launcher,
@@ -181,6 +184,7 @@ impl App {
             live,
             island,
             widgets: Widgets::default(),
+            dock: None,
             settings_window: None,
             page,
             apps: Vec::new(),
@@ -197,7 +201,7 @@ impl App {
         ];
         let first = app.first_window(problems, is_first_run, in_background);
         let messages = Task::stream(messages);
-        let widgets = app.update_widgets();
+        let widgets = Task::batch([app.update_widgets(), app.update_dock()]);
         (app, Task::batch([messages, opened.chain(first), widgets]))
     }
 
@@ -277,6 +281,7 @@ impl App {
             Message::NotOpened(failure) => self.report_failure(&failure),
             Message::Island(event) => self.on_island(event),
             Message::Widget(id, event) => self.on_widget(id, event),
+            Message::Dock(event) => self.on_dock(event),
             Message::Ready(id, handle) if id == self.window => self.island_ready(handle),
             Message::Ready(id, handle) => self.widget_ready(id, handle),
             Message::Paced => self.on_pace(),
@@ -301,6 +306,7 @@ impl App {
     }
 
     fn on_desktop(&mut self, event: DesktopEvent) -> Task<Message> {
+        self.tell_dock(&event);
         match event {
             DesktopEvent::Show if self.is_visible && self.had_focus => self.leave(),
             DesktopEvent::Show => self.show(),
@@ -696,8 +702,8 @@ impl App {
             return crate::view::settings::view(&self.page, &self.settings, &sample, &self.look)
                 .map(Message::Page);
         }
-        if let Some(widget) = self.widget_view(id) {
-            return widget;
+        if let Some(view) = self.widget_view(id).or_else(|| self.dock_view(id)) {
+            return view;
         }
         if let Some((island, live)) = self.island.as_ref().zip(self.live.as_ref()) {
             return self.island_view(island, live);
@@ -709,8 +715,8 @@ impl App {
     pub fn title(&self, id: window::Id) -> String {
         if self.settings_window == Some(id) {
             format!("{DISPLAY_NAME} settings")
-        } else if let Some(widget) = self.widget_title(id) {
-            format!("{DISPLAY_NAME} {widget}")
+        } else if let Some(title) = self.widget_title(id).or_else(|| self.dock_title(id)) {
+            format!("{DISPLAY_NAME} {title}")
         } else {
             DISPLAY_NAME.to_owned()
         }
