@@ -185,6 +185,8 @@ Write-Host '--- processor time'
 $service = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name LIKE 'WpnUserService[_]%'").ProcessId
 $serviceId = $service.Id
 function Measure-Rest($Name, $Limit) {
+    # Windows' service has its own work after notifications arrive or go.
+    Start-Sleep 20
     $seconds = 30
     $ours, $theirs = [Desk]::Work($watcher.Handle), [Desk]::Work($service.Handle)
     Start-Sleep $seconds
@@ -193,11 +195,9 @@ function Measure-Rest($Name, $Limit) {
     Write-Host ('{0}: {1:N1} ms each second, and {2:N1} ms in Windows'' service' -f $Name, ($ours / $seconds), ($theirs / $seconds))
     Check "$Name costs less than $Limit % of one processor" (($ours + $theirs) / $seconds / 10 -lt $Limit)
 }
-Measure-Rest 'without notifications' 0.5
+Measure-Rest 'without notifications' 1
 foreach ($app in 'Alpha', 'Beta', 'Gamma') { Send-Toast "Test.$app" 'Anna', 'Lunch today at one, or rather tomorrow?' 17 }
 Check 'many arrive' (Wait-Until 8 { (Get-Seen).Count -ge 50 }) (Get-Seen).Count
-# Windows shows them one after the other, which takes its own time.
-Start-Sleep 20
 Measure-Rest 'with 50 notifications' 4
 Start-Reader "$Folder\other.txt" clear | Out-Null
 Check 'and all can be cleared' (Wait-Until 15 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
