@@ -27,7 +27,7 @@ pub struct Notice {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Access {
-    /// The installer didn't set it up.
+    /// This Windows doesn't let us.
     #[default]
     Missing,
     /// Windows hasn't asked the person yet.
@@ -38,8 +38,8 @@ pub enum Access {
 
 /// Newest first, without those of this program.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn arrange(mut notices: Vec<Notice>, own: &str) -> Vec<Notice> {
-    notices.retain(|notice| notice.app_id != own);
+fn arrange(mut notices: Vec<Notice>, own: Option<&str>) -> Vec<Notice> {
+    notices.retain(|notice| Some(notice.app_id.as_str()) != own);
     notices.sort_by_key(|notice| Reverse((notice.arrived, notice.id)));
     notices.truncate(MOST);
     notices
@@ -78,7 +78,9 @@ mod system {
     };
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId;
-    use windows::core::{PWSTR, Result};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{PWSTR, Result, w};
 
     const PAUSE: Duration = Duration::from_secs(2);
     /// Windows removes notifications a moment after it was asked to.
@@ -93,8 +95,9 @@ mod system {
     }
 
     /// Follows the notifications until it is dropped. That means asking Windows every 2 seconds, so
-    /// it should only live while someone can see them. Windows can also report changes, but on
-    /// Windows 11 25H2 its own notification service crashes when a program like this asks for that.
+    /// it should only live while someone can see them. Windows doesn't report changes to ordinary
+    /// programs, and on Windows 11 25H2 its own notification service crashes if one with a package
+    /// asks for that.
     pub struct Notifications(Sender<Signal>);
 
     impl Notifications {
@@ -103,25 +106,22 @@ mod system {
             report: impl Fn(Access, Vec<Notice>) + Send + 'static,
         ) -> io::Result<Notifications> {
             let (sender, signals) = channel();
-            let Some(own) = own_id() else {
-                report(Access::Missing, Vec::new());
-                return Ok(Notifications(sender));
-            };
             thread::Builder::new()
                 .name("notifications".to_owned())
                 .spawn(move || {
                     // Without this part of Windows there is nothing to read.
-                    if follow(&signals, &own, &report).is_err() {
+                    if follow(&signals, &report).is_err() {
                         report(Access::Missing, Vec::new());
                     }
                 })?;
             Ok(Notifications(sender))
         }
 
-        /// Lets Windows ask the person for access.
+        /// Lets Windows ask the person for access. It never asks for ordinary programs, so then its
+        /// settings open, where the person can allow it.
         pub fn ask(&self) {
             let sender = self.0.clone();
-            // Windows may wait for an answer for as long as the person does.
+            // An answer can take as long as the person likes.
             thread::Builder::new()
                 .name("notification access".to_owned())
                 .spawn(move || {
@@ -149,21 +149,23 @@ mod system {
 
     fn ask() -> Result<()> {
         let _com = Com::start_for_events()?;
-        Listener::Current()?.RequestAccessAsync()?.join().map(drop)
+        if Listener::Current()?.RequestAccessAsync()?.join()? != Status::Allowed {
+            let page = w!("ms-settings:privacy-notifications");
+            // SAFETY: the texts are constants.
+            unsafe { ShellExecuteW(None, None, page, None, None, SW_SHOWNORMAL) };
+        }
+        Ok(())
     }
 
-    fn follow(
-        signals: &Receiver<Signal>,
-        own: &str,
-        report: &dyn Fn(Access, Vec<Notice>),
-    ) -> Result<()> {
+    fn follow(signals: &Receiver<Signal>, report: &dyn Fn(Access, Vec<Notice>)) -> Result<()> {
         let _com = Com::start_for_events()?;
+        let own = own_id();
         let listener = Listener::Current()?;
         let mut known = None;
         let mut pause = PAUSE;
         loop {
             // Windows' notification service may be starting again.
-            if let Ok(now) = look(&listener, own)
+            if let Ok(now) = look(&listener, own.as_deref())
                 && known.as_ref() != Some(&now)
             {
                 report(now.0, now.1.clone());
@@ -187,7 +189,7 @@ mod system {
         }
     }
 
-    fn look(listener: &Listener, own: &str) -> Result<(Access, Vec<Notice>)> {
+    fn look(listener: &Listener, own: Option<&str>) -> Result<(Access, Vec<Notice>)> {
         let access = match listener.GetAccessStatus()? {
             Status::Allowed => Access::Allowed,
             Status::Denied => Access::Denied,
@@ -287,13 +289,16 @@ mod tests {
             notice(4, "chat", 30),
         ];
         let ids = |notices: Vec<Notice>| notices.iter().map(|notice| notice.id).collect::<Vec<_>>();
-        assert_eq!(ids(arrange(notices, "WinFinite_x!WinFinite")), [4, 3, 1]);
+        assert_eq!(
+            ids(arrange(notices, Some("WinFinite_x!WinFinite"))),
+            [4, 3, 1]
+        );
     }
 
     #[test]
     fn a_flood_leaves_only_the_newest() {
         let flood = (0..1000).map(|id| notice(id, "chat", id.into())).collect();
-        let kept = arrange(flood, "");
+        let kept = arrange(flood, None);
         assert_eq!(kept.len(), MOST);
         assert_eq!(kept[0].id, 999);
     }
