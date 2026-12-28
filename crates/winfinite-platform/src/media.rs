@@ -129,18 +129,25 @@ fn known_length(length: Duration) -> Duration {
     }
 }
 
-/// Keeps a text on one line and in its own order.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn clean(text: &str) -> String {
+    clean_to(text, LONGEST_TEXT)
+}
+
+/// Keeps a text on one line and in its own order.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn clean_to(text: &str, longest: usize) -> String {
     let turns = |letter: char| matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     text.trim()
         .chars()
         .map(|letter| if letter.is_whitespace() { ' ' } else { letter })
         .filter(|letter| !letter.is_control() && !turns(*letter))
-        .take(LONGEST_TEXT)
+        .take(longest)
         .collect()
 }
 
+#[cfg(windows)]
+pub(crate) use system::wait;
 pub use system::{Media, play_alarm};
 
 #[cfg(windows)]
@@ -346,7 +353,8 @@ mod system {
         SystemTime::now().duration_since(reported).ok()
     }
 
-    fn wait<T: RuntimeType + 'static>(operation: Result<IAsyncOperation<T>>) -> Result<T> {
+    /// Gives up after a while.
+    pub fn wait<T: RuntimeType + 'static>(operation: Result<IAsyncOperation<T>>) -> Result<T> {
         let operation = operation?;
         let (sender, done) = sync_channel(1);
         operation.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
