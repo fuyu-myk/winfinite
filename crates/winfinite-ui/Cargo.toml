@@ -23,6 +23,7 @@ iced.workspace = true
 jiff.workspace = true
 rfd.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 winfinite-core.workspace = true
@@ -38,4 +39,5 @@ winresource.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true
+proptest.workspace = true
 tempfile.workspace = true

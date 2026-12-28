@@ -10,6 +10,7 @@ pub mod item;
 pub mod keys;
 pub mod launcher;
 pub mod look;
+pub mod lyrics;
 pub mod page;
 pub mod searcher;
 pub mod settings;
