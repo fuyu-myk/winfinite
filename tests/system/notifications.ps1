@@ -70,10 +70,10 @@ function Use-Toasts($Script) {
     $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ProgressPreference = 'SilentlyContinue'; $start $Script"))
     powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $code
 }
-function Send-Toast($App, $Lines, $Count = 1) {
+function Send-Toast($App, $Lines, $Count = 1, $Tag = '') {
     $texts = -join ($Lines | ForEach-Object { "<text>$([Security.SecurityElement]::Escape($_))</text>" })
     $xml = "<toast><visual><binding template=`"ToastGeneric`">$texts</binding></visual></toast>" -replace "'", "''"
-    Use-Toasts "`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; `$xml.LoadXml('$xml'); `$to = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('$App'); foreach (`$turn in 1..$Count) { `$to.Show((New-Object Windows.UI.Notifications.ToastNotification `$xml)) }; Start-Sleep -Milliseconds 500"
+    Use-Toasts "`$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; `$xml.LoadXml('$xml'); `$to = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('$App'); foreach (`$turn in 1..$Count) { `$toast = New-Object Windows.UI.Notifications.ToastNotification `$xml; if ('$Tag') { `$toast.Tag = '$Tag' }; `$to.Show(`$toast) }; Start-Sleep -Milliseconds 500"
 }
 # How many Windows itself still holds.
 function Get-Held($App) { [int](Use-Toasts "@([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('$App')).Count") }
@@ -86,9 +86,13 @@ function Get-Seen {
     })
 }
 function Get-From($App) { @(Get-Seen | Where-Object AppId -eq $App) }
+function Close-Settings {
+    Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+    $null = Wait-Until 10 { $null -eq (Get-Process SystemSettings -ErrorAction Ignore) }
+}
 # Uses the switch in Windows' settings, like a person would.
 function Set-Access($Wanted, $Picture) {
-    Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+    Close-Settings
     Start-Process ms-settings:privacy-notifications
     $all = [Windows.Automation.Condition]::TrueCondition
     $kind = [Windows.Automation.TogglePattern]::Pattern
@@ -120,10 +124,10 @@ Set-Access 'Off' 'off'
 Check 'reading is denied when that is off' (Wait-Until 8 { (Get-Access) -eq 'Denied' }) (Get-Access)
 Set-Access 'On' 'on'
 Check 'and allowed when it is on' (Wait-Until 8 { (Get-Access) -eq 'Allowed' }) (Get-Access)
-Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+Close-Settings
 
 Write-Host '--- reading'
-foreach ($app in 'Alpha', 'Beta', 'Gamma') {
+foreach ($app in 'Alpha', 'Beta', 'Gamma', 'Delta') {
     New-Item "$Apps\Test.$app" -Force | Out-Null
     Set-ItemProperty "$Apps\Test.$app" -Name DisplayName -Value "$app Mail"
 }
@@ -141,6 +145,15 @@ Check 'a text cannot change its direction' ($second.Title -eq 'Bankgpj.exe') $se
 Check 'and is not longer than 500 letters' ($second.Text.Length -eq 500) $second.Text.Length
 Send-Toast $PowerShell 'Done', 'Copied 3 files'
 Check 'desktop programs are read too' (Wait-Until 6 { (Get-From $PowerShell).Count -eq 1 }) (Get-Content $Seen)
+Use-Toasts "`$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02'); `$lines = `$xml.GetElementsByTagName('text'); `$null = `$lines.Item(0).AppendChild(`$xml.CreateTextNode('Old')); `$null = `$lines.Item(1).AppendChild(`$xml.CreateTextNode('kind')); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Test.Gamma').Show((New-Object Windows.UI.Notifications.ToastNotification `$xml)); Start-Sleep -Milliseconds 500"
+Check 'and the older kind' (Wait-Until 6 { (Get-From 'Test.Gamma').Count -eq 1 }) (Get-Content $Seen)
+$old = Get-From 'Test.Gamma'
+Check 'with its texts' ($old.Title -eq 'Old' -and $old.Text -eq 'kind') $old
+Send-Toast 'Test.Delta' 'Copying', '10 files' -Tag 'copy'
+Check 'one with a tag arrives' (Wait-Until 6 { (Get-From 'Test.Delta').Text -eq '10 files' }) (Get-Content $Seen)
+Send-Toast 'Test.Delta' 'Copying', '20 files' -Tag 'copy'
+Check 'and can be replaced' (Wait-Until 6 { (Get-From 'Test.Delta').Text -eq '20 files' }) (Get-Content $Seen)
+Check 'so there is still one' ((Get-From 'Test.Delta').Count -eq 1) (Get-Content $Seen)
 
 Write-Host '--- removing'
 Start-Reader "$Folder\other.txt" remove $first.Id | Out-Null
@@ -174,6 +187,15 @@ Measure-Look 'without notifications' 1
 foreach ($app in 'Alpha', 'Beta', 'Gamma') { Send-Toast "Test.$app" 'Anna', 'Lunch today at one, or rather tomorrow?' 17 }
 Check 'many arrive' (Wait-Until 8 { (Get-Seen).Count -ge 50 }) (Get-Seen).Count
 Measure-Look 'with 50 notifications' 3
+# TEMPORARY
+foreach ($what in 'access', 'list', 'ids', 'texts') {
+    $theirs = [Desk]::Work($service.Handle)
+    target\release\examples\cost.exe $what
+    Write-Host ('  service {0:N1} ms for each' -f (([Desk]::Work($service.Handle) - $theirs) / 20))
+}
+Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Notifications" -Recurse -ErrorAction Ignore | Format-Table Length, LastWriteTime, Name | Out-String | Write-Host
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\*' -ErrorAction Ignore | Format-List | Out-String | Write-Host
+Get-Date
 Start-Reader "$Folder\other.txt" clear | Out-Null
 Check 'and all can be cleared' (Wait-Until 10 { (Get-Seen).Count -eq 0 }) (Get-Seen).Count
 $watcher.Refresh()
@@ -185,11 +207,12 @@ $watcher.WaitForExit()
 
 Write-Host '--- asking'
 Set-Access 'Off'
-Get-Process SystemSettings -ErrorAction Ignore | Stop-Process -Force
+Close-Settings
 Remove-Item "$Folder\other.txt" -ErrorAction Ignore
 Start-Reader "$Folder\other.txt" ask | Out-Null
 Check 'asking opens the settings of Windows' (Wait-Until 15 { $null -ne (Get-Process SystemSettings -ErrorAction Ignore) })
-Check 'because access is denied' ((Get-Content "$Folder\other.txt" -TotalCount 1) -eq 'Denied')
+$answer = Get-Content "$Folder\other.txt" -TotalCount 1 -ErrorAction Ignore
+Check 'because access is denied' ($answer -eq 'Denied') $answer
 Start-Sleep 3
 Save-Picture 'settings'
 if ($script:Failed) { throw "$($script:Failed) checks failed" }

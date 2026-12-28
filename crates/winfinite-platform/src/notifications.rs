@@ -66,10 +66,10 @@ mod system {
     use super::{Access, MOST_LINES, Notice, arrange, title_and_text};
     use crate::com::Com;
     use crate::media::{clean_to, wait};
-    use std::io;
+    use std::collections::HashMap;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-    use std::thread;
     use std::time::{Duration, SystemTime};
+    use std::{io, mem, thread};
     use windows::UI::Notifications::Management::{
         UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Status,
     };
@@ -161,15 +161,21 @@ mod system {
         let _com = Com::start_for_events()?;
         let own = own_id();
         let listener = Listener::Current()?;
+        let mut read = HashMap::new();
         let mut known = None;
         let mut pause = PAUSE;
         loop {
-            // Windows' notification service may be starting again.
-            if let Ok(now) = look(&listener, own.as_deref())
-                && known.as_ref() != Some(&now)
-            {
-                report(now.0, now.1.clone());
-                known = Some(now);
+            let now = match look(&listener, &mut read) {
+                Ok((access, notices)) => Some((access, arrange(notices, own.as_deref()))),
+                Err(_) if known.is_none() => Some((Access::Missing, Vec::new())),
+                // Windows' notification service may be starting again.
+                Err(_) => None,
+            };
+            if now.is_some() && now != known {
+                known = now;
+                if let Some((access, notices)) = &known {
+                    report(*access, notices.clone());
+                }
             }
             pause = match signals.recv_timeout(pause) {
                 Err(RecvTimeoutError::Timeout) | Ok(Signal::Look) => PAUSE,
@@ -190,18 +196,28 @@ mod system {
         }
     }
 
-    fn look(listener: &Listener, own: Option<&str>) -> Result<(Access, Vec<Notice>)> {
+    /// Reading the texts takes far longer than the list, so `read` keeps them for the next look.
+    fn look(listener: &Listener, read: &mut HashMap<u32, Notice>) -> Result<(Access, Vec<Notice>)> {
         let access = match listener.GetAccessStatus()? {
             Status::Allowed => Access::Allowed,
             Status::Denied => Access::Denied,
             _ => Access::Unasked,
         };
         if access != Access::Allowed {
+            read.clear();
             return Ok((access, Vec::new()));
         }
-        let held = wait(listener.GetNotificationsAsync(NotificationKinds::Toast))?;
-        let notices = held.into_iter().filter_map(|held| read(&held).ok());
-        Ok((access, arrange(notices.collect(), own)))
+        let mut before = mem::take(read);
+        for held in wait(listener.GetNotificationsAsync(NotificationKinds::Toast))? {
+            let id = held.Id()?;
+            let arrived = arrived(&held);
+            let notice = match before.remove(&id) {
+                Some(notice) if notice.arrived == arrived => notice,
+                _ => read_one(&held, id, arrived),
+            };
+            read.insert(id, notice);
+        }
+        Ok((access, read.values().cloned().collect()))
     }
 
     fn clear(listener: &Listener, newest: SystemTime) -> Result<()> {
@@ -219,17 +235,9 @@ mod system {
             .unwrap_or(SystemTime::UNIX_EPOCH)
     }
 
-    fn read(held: &UserNotification) -> Result<Notice> {
-        let binding = held
-            .Notification()?
-            .Visual()?
-            .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
-        let lines = binding.GetTextElements()?;
-        let lines = lines
-            .into_iter()
-            .take(MOST_LINES)
-            .filter_map(|line| Some(line.Text().ok()?.to_string_lossy()));
-        let (title, text) = title_and_text(lines);
+    fn read_one(held: &UserNotification, id: u32, arrived: SystemTime) -> Notice {
+        // Some have only a picture.
+        let (title, text) = title_and_text(lines(held).unwrap_or_default());
         // Unknown for programs that were removed.
         let app = held.AppInfo().ok();
         let app_id = app.as_ref().and_then(|app| app.AppUserModelId().ok());
@@ -237,14 +245,25 @@ mod system {
         let short = |text: Option<HSTRING>| {
             clean_to(&text.unwrap_or_default().to_string_lossy(), LONGEST_NAME)
         };
-        Ok(Notice {
-            id: held.Id()?,
+        Notice {
+            id,
             app: short(name),
             app_id: short(app_id),
             title,
             text,
-            arrived: arrived(held),
-        })
+            arrived,
+        }
+    }
+
+    fn lines(held: &UserNotification) -> Result<Vec<String>> {
+        let visual = held.Notification()?.Visual()?;
+        let binding = visual
+            .GetBinding(&KnownNotificationBindings::ToastGeneric()?)
+            .or_else(|_| visual.Bindings()?.GetAt(0))?;
+        let lines = binding.GetTextElements()?.into_iter().take(MOST_LINES);
+        Ok(lines
+            .filter_map(|line| Some(line.Text().ok()?.to_string_lossy()))
+            .collect())
     }
 
     /// Only programs with a package have one.
