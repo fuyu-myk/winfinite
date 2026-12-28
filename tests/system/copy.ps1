@@ -22,8 +22,7 @@ public static class Board {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint extended, string type, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProcW(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
-    [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
-    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll")] static extern bool PeekMessageW(out Message message, IntPtr window, uint from, uint to, uint remove);
     [DllImport("user32.dll")] static extern int GetMessageW(out Message message, IntPtr window, uint from, uint to);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref Message message);
 
@@ -59,19 +58,17 @@ public static class Board {
         }
         return longest;
     }
-    // Promises a mark, but is gone before anybody asks for it.
-    public static string PutAndLeave(string text, uint mark, int wait) {
+    // Copies a text, promises another format and ends without keeping the promise.
+    public static void PutAndEnd(string text, uint promised, int wait) {
         IntPtr window = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         Open(window);
         EmptyClipboard();
         SetClipboardData(13, Memory(System.Text.Encoding.Unicode.GetBytes(text + "\0")));
-        SetClipboardData(mark, IntPtr.Zero);
+        if (promised != 0) SetClipboardData(promised, IntPtr.Zero);
         CloseClipboard();
-        string before = GetClipboardSequenceNumber() + " " + IsClipboardFormatAvailable(mark);
-        Thread.Sleep(wait);
+        Message message;
+        for (int left = wait; left > 0; left -= 10) { PeekMessageW(out message, IntPtr.Zero, 0, 0, 1); Thread.Sleep(10); }
         DestroyWindow(window);
-        Thread.Sleep(50);
-        return before + ", then " + GetClipboardSequenceNumber() + " " + IsClipboardFormatAvailable(mark);
     }
     // Only gives the text when somebody asks, and takes its time. Before that it is busy.
     public static void PutSlowly(int wait, int busy) {
@@ -215,13 +212,22 @@ Copy-Data @{ UnicodeText = 'allowed'; CanIncludeInClipboardHistory = (New-Stream
 $reports = Get-Reports
 Check 'a copy that a history may keep arrives' ("$reports" -eq 'text 7 "allowed"') "$reports"
 
-foreach ($wait in 0, 600) {
-    $mark = [Windows.Forms.DataFormats]::GetFormat('ExcludeClipboardContentFromMonitorProcessing').Id
-    $told = [Board]::PutAndLeave("secret $wait", $mark, $wait)
+
+# Windows takes back what a program only promised once the program ends, also a private mark.
+function Get-Number($Format) { [Windows.Forms.DataFormats]::GetFormat($Format).Id }
+$marks = 'ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore', 'CanIncludeInClipboardHistory'
+foreach ($wait in 60, 600) {
+    foreach ($mark in $marks * 2) { [Board]::PutAndEnd("secret $wait", (Get-Number $mark), $wait); Start-Sleep -Milliseconds 350 }
     $reports = Get-Reports
-    Check 'a private copy stays private when its program ends' (@($reports).Count -eq 0) "$wait $told $reports"
-    Write-Host "probe $wait $told"
+    Check "a private copy stays private when its program ends after $wait ms" (@($reports).Count -eq 0) "$reports"
+    [Board]::PutAndEnd("last words $wait", (Get-Number 'Something else'), $wait)
+    $reports = Get-Reports
+    Check "other copies arrive once if it ends after $wait ms" ("$reports" -match "^text \d+ `"last words $wait`"$") "$reports"
 }
+[Board]::PutAndEnd('kept', 0, 600)
+[Board]::Put(13, [Text.Encoding]::Unicode.GetBytes("new`0"))
+$reports = Get-Reports
+Check 'and what comes after it is new' ("$reports" -eq 'text 4 "kept" text 3 "new"') "$reports"
 
 # Broken data.
 $png = [Windows.Forms.DataFormats]::GetFormat('PNG').Id
