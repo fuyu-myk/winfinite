@@ -180,6 +180,31 @@ $said = Wait-Result
 Check 'a missing file is an error' ($said -match 'result Err') $said
 Stop-Shelf
 
+$lost = 0
+foreach ($round in 1..16) {
+    $many = New-File "$root\from\many$round.txt"
+    $how = if ($round % 2) { 'move' } else { 'copy' }
+    Start-Shelf $how $many
+    $aim = if ($round % 4 -eq 0) { 300, 300 } else { $empty }
+    Move-FromShelf $aim[0] $aim[1] (($round % 5) * 150)
+    [Hand]::Release()
+    if (-not (Wait-Until 5 { (Get-Shelf) -match 'result' })) {
+        $lost++
+        Write-Host "round $round is lost"
+        Save-Picture "lost $round"
+        [Hand]::Glide(700, 340)
+        Start-Sleep 1
+        Write-Host "after moving: $((Get-Shelf) -match 'result')"
+        [Desk]::Click(500, 560)
+        Start-Sleep 1
+        Write-Host "after a click: $((Get-Shelf) -match 'result')"
+        Get-Content shelf.txt | ForEach-Object { Write-Host "    $_" }
+    }
+    Stop-Shelf
+}
+Check 'every drag ends' ($lost -eq 0) "$lost of 16 are lost"
+Get-Reports | Out-Null
+
 # Another drive, where Explorer copies unless it is told otherwise.
 $other = 'C:\drags'
 if ((Split-Path $root -Qualifier) -ne 'C:') {

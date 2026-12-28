@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SetCapture, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
@@ -28,10 +28,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
-    HWND_MESSAGE, PostMessageW, SM_SWAPBUTTON, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WindowFromPoint,
+    HWND_MESSAGE, KillTimer, PostMessageW, PostThreadMessageW, SM_SWAPBUTTON, SendMessageW,
+    SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+    WindowFromPoint,
 };
 use windows::core::{PCWSTR, Result, w};
+
+const ESCAPE_EVERY_MS: u32 = 30;
 
 /// Drags files out of a window with the mouse button that is down, and returns what the target did,
 /// or nothing if there was none. That can take long, because Explorer copies and asks its questions
@@ -53,8 +56,11 @@ pub fn drag_files(window: Handle, files: &[PathBuf], effect: Effect) -> io::Resu
         }
     };
     let press = Press::take_from(window)?;
+    let escape = Escape::follow();
+    probe_watch();
     // SAFETY: OLE is ready on this thread.
     let answered = unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT(allowed)) };
+    drop(escape);
     let is_at_home = is_mouse_at_home();
     drop(press);
     let outcome = Outcome {
@@ -219,6 +225,63 @@ impl Drop for Press {
             AttachThreadInput(self.own, self.other, false).ok().ok();
         }
     }
+}
+
+/// The keyboard belongs to another thread or program, so the drag wouldn't notice Escape.
+struct Escape(usize);
+
+impl Escape {
+    fn follow() -> Escape {
+        // SAFETY: the callback is a function, so it lives as long as the program.
+        Escape(unsafe { SetTimer(None, 0, ESCAPE_EVERY_MS, Some(look_for_escape)) })
+    }
+}
+
+impl Drop for Escape {
+    fn drop(&mut self) {
+        // SAFETY: the timer belongs to this thread.
+        unsafe { KillTimer(None, self.0) }.ok();
+    }
+}
+
+extern "system" fn look_for_escape(_: HWND, _: u32, _: usize, _: u32) {
+    // SAFETY: these messages carry no pointers.
+    unsafe {
+        if GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 {
+            let key = WPARAM(usize::from(VK_ESCAPE.0));
+            PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, key, LPARAM(0)).ok();
+        }
+    }
+}
+
+fn probe_watch() {
+    // SAFETY: probe.
+    let thread = unsafe { GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        while is_button_down() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for wait in [0, 20, 100, 400, 1000, 2000] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let mut info = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
+                cbSize: size_of::<windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: probe.
+            let result = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetGUIThreadInfo(thread, &raw mut info)
+            };
+            println!(
+                "probe up +{wait} {} capture {:?} {} focus {:?} {} active {:?}",
+                result.is_ok(),
+                info.hwndCapture,
+                crate::front::class_of(info.hwndCapture),
+                info.hwndFocus,
+                crate::front::class_of(info.hwndFocus),
+                info.hwndActive,
+            );
+        }
+    });
 }
 
 /// A window that nobody sees.
