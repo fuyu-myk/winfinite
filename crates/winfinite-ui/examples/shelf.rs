@@ -151,9 +151,9 @@ impl Shelf {
             .into()
     }
 
-    /// Keeps changing, so that a window that stands still can be told.
+    /// Everything, also what the button takes for itself.
     fn subscription(&self) -> Subscription<Message> {
-        event::listen().map(Message::Happened)
+        event::listen_with(|event, _, _| Some(Message::Happened(event)))
     }
 }
 

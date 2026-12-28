@@ -107,8 +107,8 @@ Show-New probe.txt probe
 [Desk]::MoveWindow($a, 0, 40, 500, 340, $true) | Out-Null
 
 Write-Host '--- explorer: a rubber band'
-[Hand]::Press(450, 340)
-[Hand]::Glide(300, 280)
+[Hand]::Press(420, 310)
+[Hand]::Glide(300, 240)
 Start-Sleep -Milliseconds 400
 [Hand]::Release()
 Show-New probe.txt probe
@@ -172,7 +172,7 @@ Start-Sleep 1
 $onDesk = New-File "$([Environment]::GetFolderPath('Desktop'))\zebra.txt"
 Start-Sleep 2
 Save-Picture 'desktop'
-$desk = [Desk]::FindWindow('Progman', $null)
+$desk = [Desk]::FindWindow('Progman', [NullString]::Value)
 $at = Get-Spot $desk 'zebra'
 Write-Host "zebra at $at"
 [Hand]::Press($at[0], $at[1])
