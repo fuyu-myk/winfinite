@@ -341,8 +341,8 @@ foreach ($round in 1..6) {
     Check 'then the dock is back' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
 }
 [Tray]::SetAnimated($false)
-$notepad = (Get-Notepads)[0].MainWindowHandle
-$at = [Desk]::Place($notepad)
+$inFront = (Get-Notepads)[0].MainWindowHandle
+$at = [Desk]::Place($inFront)
 [Desk]::Click(($at.Left + 200), ($at.Top + 15))
 Start-Sleep 1
 Click-Button 1
@@ -351,7 +351,7 @@ $at = Get-Button 0
 [Desk]::RightClick($at[0], $at[1])
 Check 'a menu closes the search' (Wait-Until 3 { Test-Menu }) ([Desk]::InFront())
 [Desk]::Press(@($Escape))
-Check 'and gives the keyboard to the program' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $notepad }) ([Desk]::InFront())
+Check 'and gives the keyboard to the program' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $inFront }) ([Desk]::InFront())
 Get-Notepads | Stop-Process
 Start-Sleep 1
 Click-Arrow
