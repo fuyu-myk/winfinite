@@ -1,6 +1,5 @@
 //! What a bar in place of Windows' taskbar needs, handled on a thread of its own.
 
-use crate::menu::Item;
 use crate::pinned::{Frame, Room};
 use crate::programs::Window;
 use crate::window::Handle;

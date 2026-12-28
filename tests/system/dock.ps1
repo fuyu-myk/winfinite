@@ -1,4 +1,4 @@
-# Looks at how Explorer treats a hidden taskbar and a bar of another program.
+# Uses the dock like a person would, ends it in every way, and compares the taskbar with before.
 param([string] $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -6,93 +6,100 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
     throw 'This script changes the machine. Run it only on disposable virtual machines.'
 }
 . "$PSScriptRoot\desk.ps1"
-New-Item -ItemType Directory $Pictures -Force | Out-Null
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 public static class Tray {
     [StructLayout(LayoutKind.Sequential)] public struct Data { public int Size; public IntPtr Window; public uint Message, Edge; public int Left, Top, Right, Bottom; public IntPtr Value; }
-    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint message, ref Data data);
     public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint message, ref Data data);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, out Rect rect, uint b);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     public static IntPtr Main { get { return FindWindow("Shell_TrayWnd", null); } }
-    static Data Make(IntPtr window) { return new Data { Size = Marshal.SizeOf(typeof(Data)), Window = window }; }
-    public static bool IsAutoHide() { var data = Make(Main); return ((int)SHAppBarMessage(4, ref data) & 1) != 0; }
-    public static void SetAutoHide(bool on) { var data = Make(Main); data.Value = (IntPtr)(on ? 1 : 0); SHAppBarMessage(10, ref data); }
-    public static void Remove(IntPtr window) { var data = Make(window); SHAppBarMessage(1, ref data); }
+    static Data Make() { return new Data { Size = Marshal.SizeOf(typeof(Data)), Window = Main }; }
+    public static bool IsAutoHide() { var data = Make(); return ((int)SHAppBarMessage(4, ref data) & 1) != 0; }
+    public static void SetAutoHide(bool on) { var data = Make(); data.Value = (IntPtr)(on ? 1 : 2); SHAppBarMessage(10, ref data); }
     public static string Work() { Rect r; SystemParametersInfo(48, 0, out r, 0); return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom; }
-    public static string State() {
-        Rect place; GetWindowRect(Main, out place);
-        return "auto-hide " + IsAutoHide() + ", visible " + IsWindowVisible(Main) + ", at " + place.Left + "," + place.Top + "," + place.Right + "," + place.Bottom + ", work " + Work();
+    static string Shown(string type) { var window = FindWindow(type, null); return window == IntPtr.Zero ? "none" : IsWindowVisible(window) ? "visible" : "hidden"; }
+    public static string State() { return "auto-hide " + IsAutoHide() + ", main " + Shown("Shell_TrayWnd") + ", second " + Shown("Shell_SecondaryTrayWnd") + ", work " + Work(); }
+    // The same as "Exit Explorer" in its own menu.
+    public static void LeaveExplorer() { PostMessage(Main, 0x5B4, IntPtr.Zero, IntPtr.Zero); }
+    public static void MiddleClick(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(0x20, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(40);
+        mouse_event(0x40, 0, 0, 0, UIntPtr.Zero);
     }
 }
 '@
-$child = @'
-param([string] $Log, [int] $Height)
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @"
-using System;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Windows.Forms;
-public class Bar : Form {
-    [StructLayout(LayoutKind.Sequential)] public struct Data { public int Size; public IntPtr Window; public uint Message, Edge; public int Left, Top, Right, Bottom; public IntPtr Value; }
-    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint message, ref Data data);
-    [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr window);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    delegate void Hook(IntPtr hook, uint what, IntPtr window, int item, int child, uint thread, uint time);
-    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, Hook hook, uint process, uint thread, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder text, int size);
-    StreamWriter log; uint shell; uint created; Hook kept;
-    void Say(string text) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + text); }
-    string Name(IntPtr window) { var text = new System.Text.StringBuilder(80); GetClassName(window, text, 80); return text.ToString(); }
-    public Bar(string file, int height) {
-        SetProcessDPIAware();
-        log = new StreamWriter(new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)); log.AutoFlush = true;
-        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false;
-        var handle = Handle;
-        shell = RegisterWindowMessage("SHELLHOOK"); created = RegisterWindowMessage("TaskbarCreated");
-        Say("shell hook " + RegisterShellHookWindow(handle) + ", window " + handle);
-        uint explorer; GetWindowThreadProcessId(FindWindow("Shell_TrayWnd", null), out explorer);
-        kept = (hook, what, window, item, part, thread, time) => { if (item == 0) { var name = Name(window); if (name.Contains("Tray") || what != 0x8002) Say("event " + what.ToString("x") + " " + name); } };
-        SetWinEventHook(0x8002, 0x8003, IntPtr.Zero, kept, explorer, 0, 0);
-        SetWinEventHook(3, 3, IntPtr.Zero, kept, 0, 0, 0);
-        if (height > 0) {
-            var screen = Screen.PrimaryScreen.Bounds;
-            var data = new Data { Size = Marshal.SizeOf(typeof(Data)), Window = handle, Message = 0x8001, Edge = 3, Left = 0, Right = screen.Width, Top = screen.Height - height, Bottom = screen.Height };
-            Say("new " + SHAppBarMessage(0, ref data));
-            SHAppBarMessage(2, ref data); Say("asked, got " + data.Top + " to " + data.Bottom);
-            data.Top = data.Bottom - height;
-            SHAppBarMessage(3, ref data); Say("set, got " + data.Top + " to " + data.Bottom);
+
+$Folder = "$env:LOCALAPPDATA\WinFinite"
+$Program = "$PWD\target\release\winfinite-ui.exe"
+$Run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$Notepad = "$env:SystemRoot\System32\notepad.exe"
+$Characters = "$env:SystemRoot\System32\charmap.exe"
+New-Item -ItemType Directory $Folder, $Pictures -Force | Out-Null
+$screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$is11 = [Environment]::OSVersion.Version.Build -ge 22000
+# The dock with its gaps at the usual size.
+$Reserved = 88
+
+function Write-Settings($Options, [switch] $NoPins) {
+    $lines = @('island = false', '[dock]') + $Options
+    if (-not $NoPins) {
+        foreach ($pin in @(@('File Explorer', "$env:SystemRoot\explorer.exe", 'Microsoft.Windows.Explorer'), @('Notepad', $Notepad, ''))) {
+            $lines += '[[dock.pins]]', "name = '$($pin[0])'", "path = '$($pin[1])'"
+            if ($pin[2]) { $lines += "id = '$($pin[2])'" }
         }
     }
-    protected override void SetVisibleCore(bool value) { base.SetVisibleCore(false); }
-    protected override void WndProc(ref Message m) {
-        if (m.Msg == 0x8001) Say("bar message " + m.WParam + " " + m.LParam);
-        if (m.Msg == 0x1a) Say("settings " + m.WParam);
-        if ((uint)m.Msg == shell) Say("shell " + m.WParam + " " + Name(m.LParam));
-        if ((uint)m.Msg == created) Say("taskbar created");
-        base.WndProc(ref m);
-    }
+    $lines | Set-Content "$Folder\settings.toml"
 }
-"@
-[System.Windows.Forms.Application]::Run((New-Object Bar $Log, $Height))
-'@
-Set-Content child.ps1 $child
-function Start-Bar($Log, $Height) {
-    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PWD\child.ps1", '-Log', "$PWD\$Log", '-Height', $Height -PassThru -WindowStyle Hidden
+function Get-Settings { Get-Content "$Folder\settings.toml" -Raw }
+function Get-Pins { @([regex]::Matches((Get-Settings), "(?s)\[\[dock\.pins\]\].*?name = [`"'](.*?)[`"']") | ForEach-Object { $_.Groups[1].Value }) }
+function Start-WinFinite {
+    $script:ui = Start-Process $Program -ArgumentList '--background' -PassThru
 }
-function Show-Log($Log) { Get-Content $Log | ForEach-Object { Write-Host "    $_" } }
-function Say($Name) { Write-Host "$Name`: $([Tray]::State()), $([Desk]::InFront())" }
+function Get-Dock { [Desk]::Find($ui.Id, 'WinFinite Dock') }
+function Test-Shown { $dock = Get-Dock; $dock -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($dock) }
+function Get-Guard {
+    @(Get-CimInstance Win32_Process -Filter "Name = 'winfinite-ui.exe'" | Where-Object { $_.CommandLine -match '--guard-taskbar' })
+}
+function Test-Hidden { [Tray]::State() -match 'main hidden' -and [Tray]::IsAutoHide() }
+function Wait-Dock($Name) {
+    Check "$Name, the dock shows" (Wait-Until 20 { Test-Shown }) ([Tray]::State())
+    Check "$Name, the taskbar is hidden" (Wait-Until 5 { Test-Hidden }) ([Tray]::State())
+    Start-Sleep 1
+}
+function Check-Back($Name, $Seconds = 10) {
+    $isBack = Wait-Until $Seconds { [Tray]::State() -eq $before }
+    Check "$Name, the taskbar is as before" $isBack "$([Tray]::State()) instead of $before"
+    Check "$Name, nothing is left to restore" (Wait-Until 3 { -not (Test-Path "$Folder\taskbar.toml") })
+    Check "$Name, no process is left" (Wait-Until 10 { $null -eq (Get-Process winfinite-ui -ErrorAction Ignore) })
+}
+function Quit-WinFinite { (Start-Process $Program -ArgumentList '--quit' -PassThru -Wait).ExitCode }
+# The dock while the mouse is elsewhere.
+function Get-Bar {
+    [Desk]::SetCursorPos(500, 200) | Out-Null
+    Wait-Until 3 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom -gt $c.Top -and $c.Bottom - $c.Top -lt 80 } | Out-Null
+    [Desk]::Covered((Get-Dock))
+}
+# The middle of a button. The first two are Start and the search.
+function Get-Button($Number) {
+    $bar = Get-Bar
+    @(($bar.Left + 36 + 54 * $Number), ($bar.Bottom - 36))
+}
+function Click-Button($Number) { $at = Get-Button $Number; [Desk]::Click($at[0], $at[1]); Start-Sleep -Milliseconds 500 }
+function Get-Width { $bar = Get-Bar; $bar.Right - $bar.Left }
+function Get-Notepads { @(Get-Process notepad -ErrorAction Ignore | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }) }
+function Test-Menu { [Desk]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
 
+# Windows Server greets with dialogs about its paging file, which are programs in front.
 foreach ($round in 1..10) {
     $titles = 'System Properties', 'Performance Options', 'Virtual Memory'
     $titles | ForEach-Object { [Desk]::FindWindow('#32770', $_) } | Where-Object { $_ -ne [IntPtr]::Zero } | ForEach-Object { [Desk]::Close($_) }
@@ -100,99 +107,311 @@ foreach ($round in 1..10) {
 }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep 1
-Write-Host "build $([Environment]::OSVersion.Version)"
-Say 'before'
-Save-Picture '01 before'
-$bar = Start-Bar 'one.txt' 76
-Start-Sleep 6
-Say 'a bar beside the taskbar'
-[Tray]::SetAutoHide($true)
-Start-Sleep 1
-Say 'auto-hide'
-[Desk]::ShowWindow([Tray]::Main, 0) | Out-Null
-Start-Sleep 2
-Say 'hidden'
-Save-Picture '02 hidden'
-$notepad = Start-Process notepad -PassThru
-Start-Sleep 3
-Say 'notepad'
-$notepad.Refresh()
-[Desk]::ShowWindow($notepad.MainWindowHandle, 3) | Out-Null
-Start-Sleep 1
-$place = [Desk]::Place($notepad.MainWindowHandle)
-Write-Host "maximised to $($place.Left),$($place.Top),$($place.Right),$($place.Bottom)"
-Save-Picture '03 maximised'
+$before = [Tray]::State()
+Write-Host "build $([Environment]::OSVersion.Version), before: $before"
 
-Write-Host '--- Start'
-[Desk]::Press(@(0x5B))
+Write-Host '--- the first start'
+Write-Settings 'is_on = true' -NoPins
+Start-WinFinite
+Wait-Dock 'first start'
+Save-Picture 'first start'
+Write-Host "$([Tray]::State()), $([Desk]::InFront())"
+Check 'how it was is saved' (Test-Path "$Folder\taskbar.toml")
+Check 'one second process waits' ((Get-Guard).Count -eq 1) (Get-Guard).Count
+Check 'windows make room' ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)") ([Tray]::Work())
+Check 'the dock leaves the keyboard alone' ([Desk]::GetForegroundWindow() -ne (Get-Dock)) ([Desk]::InFront())
+Check 'and is not listed among the open windows' ([Desk]::IsToolWindow((Get-Dock)))
+Check 'WinFinite starts with Windows' ($null -ne (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
+Check 'the pins of the taskbar are taken over' (Wait-Until 5 { (Get-Pins).Count -gt 0 })
+Write-Host "pins: $((Get-Pins) -join ', ')"
 Start-Sleep 2
-Say 'Start'
-Save-Picture '04 start'
-[Desk]::Press(@(0x5B))
-Start-Sleep 1
-Say 'Start again'
-Write-Host '--- notifications'
-[Desk]::Press(@(0x5B, 0x4E))
-Start-Sleep 2
-Say 'Win+N'
-Save-Picture '05 notifications'
-[Desk]::Press(@($Escape))
-Start-Sleep 1
-Say 'after Escape'
-Write-Host '--- showing the taskbar for a moment'
+Measure-Work 'the dock at rest' 1
+$guard = Get-Process -Id (Get-Guard)[0].ProcessId
+Write-Host ('the second process: private memory {0:N1} MB' -f ($guard.PrivateMemorySize64 / 1MB))
 [Desk]::ShowWindow([Tray]::Main, 8) | Out-Null
-Start-Sleep -Milliseconds 300
-Say 'shown'
-Write-Host "to the front: $([Tray]::SetForegroundWindow([Tray]::Main))"
+Check 'the taskbar is hidden again when Explorer shows it' (Wait-Until 3 { Test-Hidden }) ([Tray]::State())
+Check 'quits when asked' ((Quit-WinFinite) -eq 0)
+Check-Back 'quit'
+
+Write-Host '--- programs'
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'programs'
+$width = Get-Width
+Click-Button 3
+Check 'a click starts a program' (Wait-Until 10 { (Get-Notepads).Count -eq 1 })
 Start-Sleep 1
-Say 'after 1 s'
-Save-Picture '06 taskbar'
-Start-Sleep 3
-Say 'after 4 s'
-Save-Picture '07 taskbar later'
-[Desk]::Click(500, 300)
-Start-Sleep 2
-Say 'after a click elsewhere'
-Save-Picture '08 clicked elsewhere'
-[Desk]::ShowWindow([Tray]::Main, 0) | Out-Null
-Write-Host '--- full screen'
-$full = @'
+$first = (Get-Notepads)[0].MainWindowHandle
+Check 'which comes to the front' ([Desk]::GetForegroundWindow() -eq $first) ([Desk]::InFront())
+Save-Picture 'running'
+Click-Button 3
+Check 'the next click minimises it' (Wait-Until 3 { [Tray]::IsIconic($first) })
+Click-Button 3
+Check 'and one more brings it back' (Wait-Until 3 { -not [Tray]::IsIconic($first) -and [Desk]::GetForegroundWindow() -eq $first }) ([Desk]::InFront())
+$at = Get-Button 3
+[Tray]::MiddleClick($at[0], $at[1])
+Check 'a middle click opens another window' (Wait-Until 10 { (Get-Notepads).Count -eq 2 })
+Start-Sleep 1
+Check 'both share a button' ((Get-Width) -eq $width) "$(Get-Width) instead of $width"
+$second = (Get-Notepads | Where-Object { $_.MainWindowHandle -ne $first })[0].MainWindowHandle
+Click-Button 3
+Check 'a click asks which one' (Wait-Until 3 { Test-Menu })
+Save-Picture 'windows of a program'
+Send-Text '{DOWN}{ENTER}'
+Check 'and brings the first to the front' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $first }) ([Desk]::InFront())
+Click-Button 3
+Send-Text '{DOWN}{DOWN}{ENTER}'
+Check 'or the second' (Wait-Until 3 { [Desk]::GetForegroundWindow() -eq $second }) ([Desk]::InFront())
+
+$other = Start-Process $Characters -PassThru
+Check 'another program gets its own button' (Wait-Until 10 { (Get-Width) -eq $width + 54 }) "$(Get-Width) instead of $($width + 54)"
+$at = Get-Button 4
+[Desk]::RightClick($at[0], $at[1])
+Check 'a right click opens a menu' (Wait-Until 3 { Test-Menu })
+Save-Picture 'menu'
+Send-Text '{DOWN}{DOWN}{ENTER}'
+Check 'which pins it' (Wait-Until 3 { (Get-Pins).Count -eq 3 }) ((Get-Pins) -join ', ')
+$at = Get-Button 4
+[Desk]::RightClick($at[0], $at[1])
+Wait-Until 3 { Test-Menu } | Out-Null
+Send-Text '{DOWN}{DOWN}{DOWN}{ENTER}'
+Check 'and closes it' (Wait-Until 5 { $other.HasExited })
+Start-Sleep -Milliseconds 500
+Check 'its button stays' ((Get-Width) -eq $width + 54) (Get-Width)
+$from, $to = (Get-Button 4), (Get-Button 2)
+[Desk]::Drag($from[0], $from[1], $to[0], $to[1])
+Start-Sleep -Milliseconds 500
+$pins = Get-Pins
+Check 'dragging changes the order' ($pins.Count -eq 3 -and $pins[1] -eq 'File Explorer' -and $pins[2] -eq 'Notepad') ($pins -join ', ')
+Check 'and starts nothing' (-not (Get-Process charmap -ErrorAction Ignore))
+Save-Picture 'sorted'
+
+Write-Host '--- windows'
+[Desk]::ShowWindow($second, 3) | Out-Null
+Start-Sleep 1
+$place = [Desk]::Place($second)
+$bar = Get-Bar
+Check 'a maximised window ends above the dock' ($place.Bottom -le $bar.Top -and $place.Bottom -gt $bar.Top - 20) "$($place.Bottom), the dock starts at $($bar.Top)"
+Save-Picture 'maximised'
+function Test-Seen { $bar = Get-Bar; [Desk]::At(($bar.Left + 60), ($bar.Bottom - 8)) -eq (Get-Dock) }
+[Desk]::Press(@(0x5B, 0x44))
+Start-Sleep 1
+Check 'Win+D leaves the dock' (Test-Seen) ([Desk]::InFront())
+Save-Picture 'desktop shown'
+[Desk]::Press(@(0x5B, 0x44))
+Start-Sleep 1
+Check 'so does the next one' (Test-Seen) ([Desk]::InFront())
+@'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
 [Dpi]::SetProcessDPIAware() | Out-Null
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Full'
-$form.Size = New-Object Drawing.Size 500, 300
-$timer = New-Object Windows.Forms.Timer
-$timer.Interval = 3000
-$timer.Add_Tick({ if ($form.FormBorderStyle -eq 'None') { $form.FormBorderStyle = 'Sizable'; $form.SetBounds(50, 50, 500, 300) } else { $form.FormBorderStyle = 'None'; $form.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds } })
-$timer.Start()
+$form.StartPosition = 'Manual'
+$form.FormBorderStyle = 'None'
+$form.BackColor = 'Black'
+$form.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$form.Add_Click({ $form.FormBorderStyle = 'Sizable'; $form.SetBounds(50, 50, 500, 300) })
+$form.Add_Shown({ $form.Activate() })
 [Windows.Forms.Application]::Run($form)
-'@
-Set-Content full.ps1 $full
-$fullscreen = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PWD\full.ps1" -PassThru -WindowStyle Hidden
-foreach ($step in 1..12) { Start-Sleep 1; Write-Host "$(Get-Date -Format 'HH:mm:ss.fff') $([Desk]::InFront())" }
-Stop-Process $fullscreen
+'@ | Set-Content full.ps1
+$full = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$PWD\full.ps1" -PassThru -NoNewWindow
+Check 'a program in full screen starts' (Wait-Until 20 { [Desk]::Find($full.Id, 'Full') -ne [IntPtr]::Zero })
+Check 'the dock goes away for full screen' (Wait-Until 5 { -not (Test-Shown) }) ([Desk]::InFront())
 Start-Sleep 1
-Show-Log 'one.txt'
+Save-Picture 'full screen'
+[Desk]::Click(500, 300)
+Check 'and comes back after it' (Wait-Until 5 { Test-Shown }) ([Desk]::InFront())
+Stop-Process $full
+Start-Sleep 1
+Check 'the taskbar stayed hidden' (Test-Hidden) ([Tray]::State())
 
-Write-Host '--- the bar is killed'
-Say 'before'
-Stop-Process $bar
+Write-Host '--- the parts of Windows'
+Click-Button 0
+Start-Sleep 1
+Write-Host "Start: $([Desk]::InFront())"
+Check 'Start opens' ([Desk]::InFront() -match 'Windows.UI.Core.CoreWindow') ([Desk]::InFront())
+Save-Picture 'start'
+Click-Button 0
+Check 'and closes with the same button' (Wait-Until 3 { [Desk]::InFront() -notmatch 'Windows.UI.Core.CoreWindow' }) ([Desk]::InFront())
+Click-Button 1
+Check 'the search opens' (Wait-Until 5 { [Desk]::GetForegroundWindow() -eq [Desk]::Find($ui.Id, 'WinFinite') }) ([Desk]::InFront())
+Save-Picture 'search'
+[Desk]::Press(@($Escape))
+Start-Sleep 1
+function Click-Arrow { $bar = Get-Bar; [Desk]::Click(($bar.Left + 15 + 5 * 54 + 28), ($bar.Bottom - 36)) }
+Click-Arrow
+Check 'the arrow shows the taskbar' (Wait-Until 3 { [Tray]::State() -match 'main visible' }) ([Tray]::State())
+Check 'in place of the dock' (Wait-Until 2 { -not (Test-Shown) })
+Start-Sleep 1
+Save-Picture 'taskbar'
+[Desk]::Click(500, 200)
+Check 'which goes away after a click elsewhere' (Wait-Until 4 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
+Click-Arrow
+Wait-Until 3 { [Tray]::State() -match 'main visible' } | Out-Null
+[Desk]::SetCursorPos(500, 200) | Out-Null
+Check 'and by itself' (Wait-Until 9 { (Test-Hidden) -and (Test-Shown) }) ([Tray]::State())
+if ($is11) {
+    $bar = Get-Bar
+    [Desk]::Click(($bar.Right - 50), ($bar.Bottom - 36))
+    Start-Sleep 2
+    Write-Host "the clock: $([Desk]::InFront())"
+    Check 'the clock opens the notifications' ([Desk]::InFront() -match 'CoreWindow|ControlCenter|Xaml') ([Desk]::InFront())
+    Save-Picture 'notifications'
+    [Desk]::Press(@($Escape))
+    Start-Sleep 1
+}
+Get-Process notepad -ErrorAction Ignore | Stop-Process
+Check 'is still running' (-not $ui.HasExited)
+
+Write-Host '--- the settings'
+$bar = Get-Bar
+[Desk]::RightClick(($bar.Left + 6), ($bar.Bottom - 36))
+Check 'the menu beside the buttons opens' (Wait-Until 3 { Test-Menu })
+Send-Text '{DOWN}{ENTER}'
+Check 'and leads to the settings' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero })
+Start-Sleep 1
+$settings = [Desk]::Find($ui.Id, 'WinFinite settings')
+$place = [Desk]::Place($settings)
+[Desk]::Click($place.Left + 280, $place.Top + 69)
+Start-Sleep 1
+Save-Picture 'settings'
+Write-Host "settings at $($place.Left),$($place.Top) to $($place.Right),$($place.Bottom)"
+
+Write-Host '--- switched off'
+$row = 100, 108, 116, 124, 132, 140, 148 | Where-Object {
+    if (Test-Shown) {
+        [Desk]::Click($place.Left + 48, $place.Top + 31 + $_)
+        Wait-Until 2 { -not (Test-Shown) }
+    }
+} | Select-Object -First 1
+Check 'the switch turns it off' ($row -and (Get-Settings) -match '(?s)\[dock\]\s*is_on = false') (Get-Settings)
+Check 'the taskbar comes back at once' (Wait-Until 10 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
+Check 'nothing is left to restore' (-not (Test-Path "$Folder\taskbar.toml"))
+Check 'WinFinite no longer starts with Windows' ($null -eq (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
+Save-Picture 'switched off'
+if ($row) { [Desk]::Click($place.Left + 48, $place.Top + 31 + $row) }
+Wait-Dock 'switched on again'
+Save-Picture 'switched on'
+
+Write-Host '--- killed'
+Stop-Process $ui
+Check-Back 'killed' 20
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'after that'
+& taskkill /F /T /PID $ui.Id | Out-Null
+Check-Back 'killed with its children' 20
+
+Write-Host '--- both processes killed at once'
+Start-WinFinite
+Wait-Dock 'once more'
+Stop-Process -Id (@((Get-Guard)[0].ProcessId) + $ui.Id) -Force
 Start-Sleep 2
-Say 'killed'
-[Desk]::ShowWindow([Tray]::Main, 8) | Out-Null
+Write-Host "nobody is left: $([Tray]::State())"
+Check 'how it was is still known' (Test-Path "$Folder\taskbar.toml")
+Write-Settings 'is_on = false'
+Start-WinFinite
+Check 'the next start without a dock brings it back' (Wait-Until 15 { [Tray]::State() -eq $before }) "$([Tray]::State()) instead of $before"
+Quit-WinFinite | Out-Null
+Check-Back 'start without a dock'
+
+Write-Host '--- the taskbar hid itself before'
+[Tray]::SetAutoHide($true)
+Start-Sleep 1
+$usual, $before = $before, [Tray]::State()
+Write-Host $before
+Write-Settings 'is_on = true'
+Start-WinFinite
+Wait-Dock 'hidden before'
+Check 'quits' ((Quit-WinFinite) -eq 0)
+Check-Back 'hidden before'
 [Tray]::SetAutoHide($false)
+$before = $usual
+Check 'the test puts it back' (Wait-Until 5 { [Tray]::State() -eq $before }) ([Tray]::State())
+
+Write-Host '--- Explorer restarts'
+Start-WinFinite
+Wait-Dock 'before it'
+[Tray]::LeaveExplorer()
+Check 'Explorer ends' (Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero })
+Start-Sleep 2
+Check 'the dock stays' (Test-Shown)
+Start-Process explorer
+Check 'Explorer has a taskbar again' (Wait-Until 30 { [Tray]::Main -ne [IntPtr]::Zero })
+Check 'which is hidden' (Wait-Until 15 { Test-Hidden }) ([Tray]::State())
+Start-Sleep 3
+Check 'and stays hidden' (Test-Hidden) ([Tray]::State())
+Check 'windows make room again' (Wait-Until 5 { [Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height - $Reserved)" }) ([Tray]::Work())
+Save-Picture 'after Explorer'
+[Tray]::LeaveExplorer()
+Wait-Until 20 { [Tray]::Main -eq [IntPtr]::Zero } | Out-Null
+Stop-Process $ui
+Start-Sleep 3
+Write-Host 'killed without Explorer'
+Start-Process explorer
+Check-Back 'Explorer came later' 60
+Save-Picture 'taskbar after Explorer'
+
+Write-Host '--- other styles'
+foreach ($style in @(
+        @('left', @("edge = 'left'")),
+        @('right and attached', @("edge = 'right'", 'is_floating = false', "mark = 'line'")),
+        @('large', @('icon = 72', "color = '#f2f2f2'", 'opacity = 70')))) {
+    Write-Settings (@('is_on = true') + $style[1])
+    Start-WinFinite
+    Wait-Dock $style[0]
+    Write-Host "work $([Tray]::Work())"
+    Save-Picture $style[0]
+    Quit-WinFinite | Out-Null
+    Check-Back $style[0]
+}
+Write-Settings 'is_on = true', 'hides_itself = true'
+Start-WinFinite
+Wait-Dock 'hides itself'
+[Desk]::SetCursorPos(500, 200) | Out-Null
+Check 'it leaves the whole screen' ([Tray]::Work() -eq "0,0,$($screen.Width),$($screen.Height)") ([Tray]::Work())
+Check 'and slides away' (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
+Save-Picture 'slid away'
+[Desk]::SetCursorPos([int]($screen.Width / 2), ($screen.Height - 1)) | Out-Null
+Check 'the edge calls it' (Wait-Until 3 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -gt 60 })
 Start-Sleep 1
-Say 'taskbar back'
-Save-Picture '09 back'
-$bar = Start-Bar 'two.txt' 76
-Start-Sleep 5
-Say 'another bar'
-$window = [IntPtr][long]((Get-Content two.txt -First 1) -replace '.*window ', '')
-Stop-Process $bar
+Save-Picture 'called'
+[Desk]::SetCursorPos(500, 200) | Out-Null
+Check 'and it goes again' (Wait-Until 4 { $c = [Desk]::Covered((Get-Dock)); $c.Bottom - $c.Top -le 3 })
+Measure-Work 'a dock out of sight' 1
+Quit-WinFinite | Out-Null
+Check-Back 'hides itself'
+
+Write-Host '--- growing icons'
+Write-Settings 'is_on = true', "growth = 'lot'", 'icon = 48'
+Start-WinFinite
+Wait-Dock 'growing'
+$bar = [Desk]::Covered((Get-Dock))
+$start = [Desk]::Work($ui.Handle)
+$watch = [Diagnostics.Stopwatch]::StartNew()
+while ($watch.Elapsed.TotalSeconds -lt 5) {
+    $share = [Math]::Abs(($watch.Elapsed.TotalSeconds % 2) - 1)
+    [Desk]::SetCursorPos([int]($bar.Left + 20 + $share * ($bar.Right - $bar.Left - 40)), ($bar.Bottom - 40)) | Out-Null
+    Start-Sleep -Milliseconds 8
+}
+$each = ([Desk]::Work($ui.Handle) - $start) / ($watch.Elapsed.TotalSeconds * 60)
+Save-Picture 'growing'
+Write-Host ('growing: {0:N1} ms of processor time for each picture' -f $each)
+Check 'growing keeps up with the screen' ($each -gt 0 -and $each -lt 12) $each
+[Desk]::SetCursorPos(500, 200) | Out-Null
 Start-Sleep 1
-Say 'killed'
-[Tray]::Remove($window)
+Measure-Work 'grown icons at rest' 1
+
+Write-Host '--- removed'
+Check 'the installer closes it first' ((Quit-WinFinite) -eq 0)
+Check-Back 'uninstalled'
+Start-WinFinite
+Wait-Dock 'before removing'
+Stop-Process -Id (@((Get-Guard)[0].ProcessId) + $ui.Id) -Force
 Start-Sleep 1
-Say 'removed for it'
+$clean = Start-Process $Program -ArgumentList '--clean-up' -PassThru -Wait
+Check 'removes everything' ($clean.ExitCode -eq 0 -and -not (Test-Path $Folder)) $clean.ExitCode
+Check-Back 'removed'
+Check 'nothing starts with Windows' ($null -eq (Get-ItemProperty $Run -Name WinFinite -ErrorAction Ignore))
+if ($script:Failed) { throw "$($script:Failed) checks failed" }

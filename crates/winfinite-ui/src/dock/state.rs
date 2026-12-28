@@ -83,6 +83,7 @@ pub struct State {
     pub hold: Option<Hold>,
     /// A menu keeps the dock on the screen.
     pub has_menu: bool,
+    grows: bool,
     hides_itself: bool,
     is_animated: bool,
     growth: Fade,
@@ -96,6 +97,7 @@ impl State {
             last: Point::ORIGIN,
             hold: None,
             has_menu: false,
+            grows: false,
             hides_itself: false,
             is_animated: true,
             growth: Fade::new(0.0, now),
@@ -103,7 +105,9 @@ impl State {
         }
     }
 
-    pub fn set_up(&mut self, hides_itself: bool, is_animated: bool, now: Instant) {
+    /// Icons only grow, and the dock only hides itself, if that is wanted.
+    pub fn set_up(&mut self, grows: bool, hides_itself: bool, is_animated: bool, now: Instant) {
+        self.grows = grows;
         self.hides_itself = hides_itself;
         self.is_animated = is_animated;
         self.follow(now);
@@ -156,7 +160,11 @@ impl State {
             }
         };
         let (growing, sliding) = (time(GROWING), time(SLIDING));
-        let growth = if self.mouse.is_some() { 1.0 } else { 0.0 };
+        let growth = if self.grows && self.mouse.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         self.growth.go(growth, now, Duration::ZERO, growing);
         if is_wanted || !self.hides_itself {
             self.slide.go(1.0, now, Duration::ZERO, sliding);
@@ -209,6 +217,7 @@ mod tests {
     fn icons_grow_and_shrink_and_then_everything_rests() {
         let now = Instant::now();
         let mut state = State::new(now);
+        state.set_up(true, false, true, now);
         assert_eq!(state.next(now, true), Next::Never);
         state.point_at(Some(SPOT), now);
         assert_eq!(
@@ -230,7 +239,7 @@ mod tests {
     fn a_dock_that_hides_waits_a_moment() {
         let now = Instant::now();
         let mut state = State::new(now);
-        state.set_up(true, true, now);
+        state.set_up(false, true, true, now);
         assert_eq!(state.next(now, true), Next::At(after(now, 400)));
         assert_eq!(state.shown(after(now, 399)), 1.0);
         let hidden = after(now, 600);
@@ -245,7 +254,7 @@ mod tests {
         assert_eq!(state.shown(after(hidden, 5000)), 1.0);
         state.set_menu(false, after(hidden, 5000));
         assert_eq!(state.shown(after(hidden, 6000)), 0.0);
-        state.set_up(false, true, after(hidden, 6000));
+        state.set_up(false, false, true, after(hidden, 6000));
         assert_eq!(state.shown(after(hidden, 7000)), 1.0);
     }
 
@@ -253,12 +262,24 @@ mod tests {
     fn nothing_moves_without_animation() {
         let now = Instant::now();
         let mut state = State::new(now);
-        state.set_up(false, false, now);
+        state.set_up(true, false, false, now);
         state.point_at(Some(SPOT), now);
         assert_eq!(
             (strength(&state, now), state.next(now, false)),
             (1.0, Next::Never)
         );
+    }
+
+    #[test]
+    fn icons_that_never_grow_need_no_pictures() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        state.point_at(Some(SPOT), now);
+        assert_eq!(
+            (state.touch(now), state.next(now, false)),
+            (None, Next::Never)
+        );
+        assert_eq!(state.touch(after(now, 500)), None);
     }
 
     #[test]

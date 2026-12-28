@@ -71,6 +71,8 @@ pub(super) struct Dock {
     asked: Option<Button>,
     is_covered: bool,
     cut: Option<Cut>,
+    /// When the clock shows something else.
+    minute: Instant,
     /// When other windows and the icons follow the options.
     settles: Option<Instant>,
     pacer: Pacer,
@@ -109,6 +111,7 @@ impl Dock {
             asked: None,
             is_covered: false,
             cut: None,
+            minute: now,
             settles: None,
             pacer,
             bar,
@@ -153,6 +156,10 @@ impl Dock {
             date,
             battery: power::battery(),
         };
+        let now = Zoned::now();
+        let past = now.second() as u64 * 1000 + now.millisecond() as u64;
+        let rest = 60_000_u64.saturating_sub(past).max(1);
+        self.minute = Instant::now() + Duration::from_millis(rest);
     }
 
     fn read_wallpaper(&self, mailbox: &Mailbox) {
@@ -256,10 +263,7 @@ impl Dock {
 
     /// Wakes the app up when something that is shown changes next.
     fn sleep(&self, options: &Options) {
-        let past = Zoned::now();
-        let past = past.second() as u64 * 1000 + past.millisecond() as u64;
-        let minute = Duration::from_millis(60_000_u64.saturating_sub(past).max(1));
-        let minute = (!self.is_covered).then(|| Instant::now() + minute);
+        let minute = (!self.is_covered).then_some(self.minute);
         let follows = options.growth != Growth::Off;
         let next = match self.state.next(self.now, follows) {
             Next::Now if !self.is_covered => return self.pacer.set(Pace::Screen),
@@ -442,8 +446,9 @@ impl App {
         };
         dock.now = Instant::now();
         let is_animated = look.resolved.theme.motion.milliseconds > 0;
+        let grows = options.growth != Growth::Off;
         dock.state
-            .set_up(options.hides_itself, is_animated, dock.now);
+            .set_up(grows, options.hides_itself, is_animated, dock.now);
         dock.read();
         dock.sort(options);
         dock.cut(options, look);

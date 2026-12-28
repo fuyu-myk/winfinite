@@ -21,15 +21,37 @@ const MENU_SETTINGS: usize = 1004;
 impl App {
     /// Looks at the mouse again while it is on the dock, and at the clock.
     pub(super) fn follow_mouse(&mut self) {
+        // The end of a drag can get lost, for example when Windows asks for a password.
+        let is_dragged = |app: &App| {
+            let dock = app.dock.as_ref();
+            dock.is_some_and(|dock| dock.state.dragged().is_some())
+        };
+        if is_dragged(self) && !pinned::is_button_down() {
+            self.let_go();
+        }
         let Some(dock) = &self.dock else {
             return;
         };
-        if dock.state.point().is_some() {
-            let mouse = dock.mouse();
-            self.point_at(mouse);
-        } else {
+        let (is_followed, mouse) = (dock.state.point().is_some(), dock.mouse());
+        if !is_followed || dock.minute <= Instant::now() {
             self.refresh_dock();
         }
+        if is_followed {
+            self.point_at(mouse);
+        }
+    }
+
+    /// Keeps the new order if a program was dragged, and returns whether it was.
+    fn let_go(&mut self) -> bool {
+        let Some(dock) = &mut self.dock else {
+            return false;
+        };
+        let was_dragged = dock.state.dragged().is_some();
+        dock.state.hold = None;
+        if was_dragged {
+            self.save_settings();
+        }
+        was_dragged
     }
 
     fn point_at(&mut self, mouse: Option<Point>) {
@@ -65,8 +87,12 @@ impl App {
         let at = |point| dock.at(point, options, look);
         match event {
             MouseEvent::Moved(point) => self.point_at(Some(point)),
-            MouseEvent::Left if dock.state.hold.is_some() => {}
-            MouseEvent::Left => self.point_at(None),
+            // The window still hears of the mouse while a button is held down.
+            MouseEvent::Left if dock.state.hold.is_some() && pinned::is_button_down() => {}
+            MouseEvent::Left => {
+                self.let_go();
+                self.point_at(None);
+            }
             MouseEvent::Pressed(point) => {
                 let program = at(point).and_then(|(_, index)| dock.buttons.get(index?));
                 let key = program.map(Button::key);
@@ -97,20 +123,19 @@ impl App {
     /// The left button was let go.
     fn release(&mut self, point: Point) -> Task<Message> {
         let (options, look) = (&self.settings.dock, &self.look);
-        let Some(dock) = &mut self.dock else {
+        let Some(dock) = &self.dock else {
             return Task::none();
         };
-        let was_dragged = dock.state.dragged().is_some();
-        let Some(hold) = dock.state.hold.take() else {
+        let Some(hold) = &dock.state.hold else {
             return Task::none();
         };
         let (start, end) = (
             dock.at(hold.start, options, look),
             dock.at(point, options, look),
         );
+        let was_dragged = self.let_go();
         self.point_at(Some(point));
         if was_dragged {
-            self.save_settings();
             return Task::none();
         }
         // The mouse went to another button before it was let go.
