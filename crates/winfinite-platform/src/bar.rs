@@ -1,6 +1,6 @@
 //! What a bar in place of Windows' taskbar needs, handled on a thread of its own.
 
-use crate::pinned::{Frame, Room};
+use crate::pinned::Room;
 use crate::programs::Window;
 use crate::window::Handle;
 
@@ -29,44 +29,26 @@ pub enum BarEvent {
     Failed(String),
 }
 
-/// The strip at an edge of the screen.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn strip(screen: Frame, edge: Edge, thickness: i32) -> Frame {
-    match edge {
-        Edge::Bottom => Frame {
-            y: screen.bottom() - thickness,
-            height: thickness,
-            ..screen
-        },
-        Edge::Left => Frame {
-            width: thickness,
-            ..screen
-        },
-        Edge::Right => Frame {
-            x: screen.right() - thickness,
-            width: thickness,
-            ..screen
-        },
-    }
-}
-
 pub use system::{Bar, put};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
-    use super::{BarEvent, Edge, strip};
+    use super::{BarEvent, Edge};
+    use crate::appbar::{AppBar, strip};
     use crate::com::Com;
     use crate::front::{class_of, is_desktop, is_part_of_shell};
+    use crate::guard::{Guard, Losses};
     use crate::hooks::Hooks;
     use crate::menu::{Item, choose};
     use crate::peek::{Peek, give_keyboard, is_up};
     use crate::pinned::{Frame, Room, to_frame};
     use crate::programs::{Window, open, root_owner};
     use crate::screen::{is_full, is_mouse_on_shell, is_on, main_screen, whole};
+    use crate::startup;
     use crate::taskbar::{
-        Guard, hide_windows, is_shutting_down, is_taken_over, is_taskbar, main_taskbar, new_owner,
-        restore, take_over,
+        Before, hide_windows, is_shutting_down, is_taken_over, is_taskbar, main_taskbar, new_owner,
+        restore_for, take_over,
     };
     use crate::window::{Handle, hwnd, work_area};
     use std::cell::{Cell, OnceCell, RefCell};
@@ -75,14 +57,11 @@ mod system {
     use std::rc::Rc;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread;
-    use std::time::Duration;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
-    use windows::Win32::UI::Shell::{
-        ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-        ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
-    };
+    use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
         DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
@@ -90,13 +69,15 @@ mod system {
         OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterShellHookWindow,
         RegisterWindowMessageW, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP, WM_DESTROY,
-        WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        WM_DISPLAYCHANGE, WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
     const CLASS: PCWSTR = w!("WinFiniteBar");
     const WM_COMMANDS: u32 = WM_APP + 1;
     const WM_BAR: u32 = WM_APP + 2;
+    const WM_GUARD: u32 = WM_APP + 3;
     const STOP_TIMEOUT: Duration = Duration::from_secs(8);
     /// Programs open and close several windows at once.
     const LIST: usize = 1;
@@ -114,6 +95,8 @@ mod system {
     const AGAIN_MS: u32 = 1500;
     /// Explorer may refuse something while it is still starting.
     const MOST_REFUSALS: u32 = 3;
+    const GUARD: usize = 6;
+    const GUARD_MS: u32 = 1000;
 
     const WINDOW_CREATED: usize = 1;
     const WINDOW_DESTROYED: usize = 2;
@@ -223,12 +206,14 @@ mod system {
         commands: Receiver<Command>,
         taskbar_created: u32,
         shell_hook: u32,
+        /// How the taskbar was. The file with it can get lost.
+        before: Cell<Option<Before>>,
         guard: RefCell<Option<Guard>>,
+        losses: Cell<Losses>,
         hooks: Hooks,
         edge: Cell<Edge>,
         thickness: Cell<f32>,
-        /// What Windows keeps free for the bar.
-        granted: Cell<Option<Frame>>,
+        appbar: AppBar,
         placed: Cell<Option<Room>>,
         on_top: Cell<Option<Handle>>,
         listed: RefCell<Vec<Window>>,
@@ -300,11 +285,13 @@ mod system {
                 commands,
                 taskbar_created,
                 shell_hook,
+                before: Cell::default(),
                 guard: RefCell::default(),
+                losses: Cell::default(),
                 hooks: Hooks::new(Some(on_window_event)),
                 edge: Cell::default(),
                 thickness: Cell::default(),
-                granted: Cell::default(),
+                appbar: AppBar::new(window, WM_BAR),
                 placed: Cell::default(),
                 on_top: Cell::default(),
                 listed: RefCell::default(),
@@ -329,6 +316,11 @@ mod system {
                     _ => {}
                 },
                 WM_TIMER => self.on_timer(wparam.0),
+                WM_GUARD => self.replace_guard(),
+                WM_ENDSESSION if wparam.0 != 0 => {
+                    self.sign_out();
+                    return false;
+                }
                 // The screens, their size or their free part changed.
                 WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                     self.later(PLACE, PLACE_MS);
@@ -366,6 +358,7 @@ mod system {
                 PEEK => self.look_at_peek(),
                 RISE => self.raise_taskbar(),
                 AGAIN => self.take_over(),
+                GUARD => self.replace_guard(),
                 _ => {}
             }
         }
@@ -404,9 +397,8 @@ mod system {
 
         /// Without the second process nothing would bring the taskbar back after a crash.
         fn begin(&self) {
-            match Guard::start(self.owner) {
-                Ok(guard) => {
-                    self.guard.replace(Some(guard));
+            match self.start_guard() {
+                Ok(()) => {
                     // SAFETY: the window belongs to this thread.
                     unsafe { RegisterShellHookWindow(self.window) }.ok().ok();
                     self.take_over();
@@ -415,8 +407,49 @@ mod system {
             }
         }
 
+        fn start_guard(&self) -> io::Result<()> {
+            let window = self.window.0 as isize;
+            let guard = Guard::start(self.owner, move || {
+                let window = HWND(window as *mut _);
+                // SAFETY: posting to a window that no longer exists only returns an error.
+                unsafe { PostMessageW(Some(window), WM_GUARD, WPARAM(0), LPARAM(0)) }.ok();
+            })?;
+            self.guard.replace(Some(guard));
+            if let Some(before) = self.before.get() {
+                self.remember(before);
+            }
+            Ok(())
+        }
+
+        /// The second process ended too early, or there was none.
+        fn replace_guard(&self) {
+            self.guard.take();
+            if is_shutting_down() {
+                return;
+            }
+            let Some(losses) = self.losses.get().another(Instant::now()) else {
+                let reason = "the process that would bring it back after a crash keeps ending";
+                return (self.events)(BarEvent::Failed(reason.to_owned()));
+            };
+            self.losses.set(losses);
+            if self.start_guard().is_err() {
+                self.later(GUARD, GUARD_MS);
+            }
+        }
+
+        fn remember(&self, before: Before) {
+            self.before.set(Some(before));
+            if let Some(guard) = self.guard.borrow_mut().as_mut() {
+                // If it ended, the next one is told.
+                guard.tell(before).ok();
+            }
+        }
+
         fn hide_taskbar(&self) {
-            match take_over(&self.folder, self.window.0 as isize, self.owner) {
+            let window = self.window.0 as isize;
+            let remember = |before| self.remember(before);
+            let known = self.before.get();
+            match take_over(&self.folder, window, self.owner, known, remember) {
                 Ok(()) => self.refusals.set(0),
                 // Explorer tells everyone as soon as it has a taskbar.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -441,7 +474,7 @@ mod system {
         /// Can be repeated. Everything that an earlier Explorer knew is told again.
         fn take_over(&self) {
             self.hooks.clear();
-            self.granted.set(None);
+            self.appbar.forget();
             self.taskbar.set(main_taskbar());
             self.hide_taskbar();
             for event in [
@@ -459,15 +492,28 @@ mod system {
 
         fn leave(&self) {
             self.hooks.clear();
-            self.free();
+            self.appbar.free();
             // SAFETY: the window belongs to this thread.
             unsafe { DeregisterShellHookWindow(self.window) }.ok().ok();
             // The taskbar would show for a moment at the next start otherwise.
             if !is_shutting_down() {
-                // If this fails, the second process tries it for longer.
-                restore(&self.folder).ok();
+                self.restore();
             }
             self.guard.take();
+        }
+
+        fn restore(&self) {
+            // If this fails, the second process tries it for longer.
+            restore_for(&self.folder, Some(self.owner), self.before.get()).ok();
+        }
+
+        /// Without WinFinite at the next start, the taskbar would hide itself and nothing would be
+        /// in its place.
+        fn sign_out(&self) {
+            if !startup::is_expected().unwrap_or(true) {
+                self.hooks.clear();
+                self.restore();
+            }
         }
 
         /// Asks for a part of the screen, and tells where the bar goes.
@@ -478,63 +524,15 @@ mod system {
             };
             let thickness = (self.thickness.get() * scale).round() as i32;
             let frame = if thickness > 0 {
-                self.ask_for(strip(whole, self.edge.get(), thickness))
+                self.appbar
+                    .ask_for(strip(whole, self.edge.get(), thickness), self.edge.get())
             } else {
-                self.free();
+                self.appbar.free();
                 to_frame(work)
             };
             let room = Room { frame, scale };
             if self.placed.replace(Some(room)) != Some(room) {
                 (self.events)(BarEvent::Placed(room));
-            }
-        }
-
-        fn ask_for(&self, wanted: Frame) -> Frame {
-            let mut data = self.bar_data();
-            if self.granted.get().is_none() {
-                data.uCallbackMessage = WM_BAR;
-                tell(ABM_NEW, &mut data);
-            }
-            let (edge, thickness) = match self.edge.get() {
-                Edge::Bottom => (ABE_BOTTOM, wanted.height),
-                Edge::Left => (ABE_LEFT, wanted.width),
-                Edge::Right => (ABE_RIGHT, wanted.width),
-            };
-            data.uEdge = edge;
-            data.rc = RECT {
-                left: wanted.x,
-                top: wanted.y,
-                right: wanted.right(),
-                bottom: wanted.bottom(),
-            };
-            // Other bars at the same edge move this one away from it.
-            tell(ABM_QUERYPOS, &mut data);
-            let mut granted = strip(to_frame(data.rc), self.edge.get(), thickness);
-            if self.granted.get() != Some(granted) {
-                data.rc = RECT {
-                    left: granted.x,
-                    top: granted.y,
-                    right: granted.right(),
-                    bottom: granted.bottom(),
-                };
-                tell(ABM_SETPOS, &mut data);
-                granted = to_frame(data.rc);
-                self.granted.set(Some(granted));
-            }
-            granted
-        }
-
-        fn free(&self) {
-            if self.granted.take().is_some() {
-                tell(ABM_REMOVE, &mut self.bar_data());
-            }
-        }
-
-        fn bar_data(&self) -> APPBARDATA {
-            APPBARDATA {
-                cbSize: size_of::<APPBARDATA>() as u32,
-                hWnd: self.window,
-                ..Default::default()
             }
         }
 
@@ -659,11 +657,6 @@ mod system {
         }
     }
 
-    fn tell(message: u32, data: &mut APPBARDATA) {
-        // SAFETY: `data` is initialized and writable.
-        unsafe { SHAppBarMessage(message, data) };
-    }
-
     extern "system" fn on_message(
         window: HWND,
         message: u32,
@@ -716,8 +709,9 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use super::{BarEvent, Edge, Frame};
+    use super::{BarEvent, Edge};
     use crate::menu::Item;
+    use crate::pinned::Frame;
     use crate::window::Handle;
     use std::io;
     use std::path::PathBuf;
@@ -740,34 +734,4 @@ mod system {
     }
 
     pub fn put(_: Handle, _: Frame) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SCREEN: Frame = Frame {
-        x: 0,
-        y: 0,
-        width: 1920,
-        height: 1080,
-    };
-
-    #[test]
-    fn strips_lie_at_their_edge() {
-        let cases = [
-            (Edge::Bottom, (0, 1000, 1920, 80)),
-            (Edge::Left, (0, 0, 80, 1080)),
-            (Edge::Right, (1840, 0, 80, 1080)),
-        ];
-        for (edge, (x, y, width, height)) in cases {
-            let expected = Frame {
-                x,
-                y,
-                width,
-                height,
-            };
-            assert_eq!(strip(SCREEN, edge, 80), expected, "{edge:?}");
-        }
-    }
 }

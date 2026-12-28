@@ -1,33 +1,24 @@
-//! Hides Windows' taskbar and puts it back. How it was is kept in a file while it is hidden, and a
-//! second process restores it if this one ends in any other way than planned.
+//! Hides Windows' taskbar and puts it back. How it was is kept in a file while it is hidden, in case
+//! nobody is left who knows it.
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 const FILE: &str = "taskbar.toml";
 const MOST_BYTES: u64 = 4096;
-/// Starts the program as the second process, followed by the number of its owner.
-pub const GUARD_FLAG: &str = "--guard-taskbar";
-/// Tells that the process between the two has done its part.
-const ALONE: &str = "alone";
-const READY: u8 = b'r';
-/// Explorer needs a while to start again after it was closed.
-const PATIENCE: Duration = Duration::from_mins(2);
 
 /// How the taskbar was before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-struct Before {
-    hides_itself: bool,
+pub(crate) struct Before {
+    pub hides_itself: bool,
     /// The window that reserved a part of the screen.
-    bar: i64,
+    pub bar: i64,
     /// Which run of the program hid the taskbar. Zero if nobody knows.
-    owner: i64,
+    pub owner: i64,
 }
 
 /// A number that no other run of the program has.
@@ -38,17 +29,29 @@ pub(crate) fn new_owner() -> i64 {
         .map_or(1, |time| i64::try_from(time.as_nanos()).unwrap_or(1))
 }
 
-/// Hides the taskbar after saving how it was. `bar` is the window that takes its place.
+/// Hides the taskbar after saving how it was. `bar` is the window that takes its place, and `known`
+/// is what this run remembers already. `remember` gets the rest before anything changes.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn take_over(folder: &Path, bar: isize, owner: i64) -> io::Result<()> {
+pub(crate) fn take_over(
+    folder: &Path,
+    bar: isize,
+    owner: i64,
+    known: Option<Before>,
+    remember: impl FnOnce(Before),
+) -> io::Result<()> {
     let _lock = system::Lock::take()?;
     let hides_itself = system::hides_itself()?;
+    // While it is hidden, and after a crash, Windows only knows what this program changed.
+    let earlier = match known {
+        Some(known) => Some(known),
+        None => read(folder)?,
+    };
     let before = Before {
-        // After a crash the file knows better than Windows.
-        hides_itself: read(folder)?.map_or(hides_itself, |saved| saved.hides_itself),
+        hides_itself: earlier.map_or(hides_itself, |earlier| earlier.hides_itself),
         bar: bar as i64,
         owner,
     };
+    remember(before);
     write(folder, before)?;
     system::hide()
 }
@@ -60,24 +63,42 @@ pub(crate) fn is_taken_over(folder: &Path) -> bool {
 
 /// Puts the taskbar back to how it was, if it was hidden. The file stays if that fails.
 pub fn restore(folder: &Path) -> io::Result<()> {
-    restore_for(folder, None)
+    restore_for(folder, None, None)
 }
 
-fn restore_for(folder: &Path, owner: Option<i64>) -> io::Result<()> {
-    if !path(folder).try_exists()? {
+/// As [`restore`], for the run that hid it. `known` helps if somebody deleted the file.
+pub(crate) fn restore_for(
+    folder: &Path,
+    owner: Option<i64>,
+    known: Option<Before>,
+) -> io::Result<()> {
+    if known.is_none() && !path(folder).try_exists()? {
         return Ok(());
     }
     let _lock = system::Lock::take()?;
-    match read(folder)? {
-        Some(before) if is_meant(before, owner) => {
-            system::restore(before)?;
-            fs::remove_file(path(folder))
-        }
+    let Some(before) = what_to_restore(read(folder), owner, known)? else {
+        return Ok(());
+    };
+    system::restore(before)?;
+    match fs::remove_file(path(folder)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-/// Whether the second process of this owner may restore it. Another run may have taken over.
+fn what_to_restore(
+    saved: io::Result<Option<Before>>,
+    owner: Option<i64>,
+    known: Option<Before>,
+) -> io::Result<Option<Before>> {
+    match saved {
+        Ok(Some(saved)) if !is_meant(saved, owner) => Ok(None),
+        Ok(saved) => Ok(known.or(saved)),
+        Err(e) => known.map(Some).ok_or(e),
+    }
+}
+
+/// Whether this owner may restore it. Another run may have taken over.
 fn is_meant(before: Before, owner: Option<i64>) -> bool {
     before.owner == 0 || owner.is_none_or(|owner| owner == before.owner)
 }
@@ -112,79 +133,9 @@ fn write(folder: &Path, before: Before) -> io::Result<()> {
     fs::rename(new, path(folder))
 }
 
-/// The second process. It restores the taskbar once this value is gone, whatever ended it.
-pub(crate) struct Guard {
-    _pipe: ChildStdin,
-}
-
-impl Guard {
-    /// Returns once the second process is ready.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn start(owner: i64) -> io::Result<Guard> {
-        let missing = || io::Error::other("the second process has no pipes");
-        // Task Manager can end a process with everything that it started. So another one in
-        // between starts the second process, and ends.
-        let mut between = Command::new(std::env::current_exe()?)
-            .args([GUARD_FLAG, &owner.to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let pipe = between.stdin.take().ok_or_else(missing)?;
-        let mut answer = [0];
-        between
-            .stdout
-            .take()
-            .ok_or_else(missing)?
-            .read_exact(&mut answer)?;
-        between.wait()?;
-        Ok(Guard { _pipe: pipe })
-    }
-}
-
-/// Runs as the second process, or as the one in between. `arguments` are those of the program.
-pub fn guard(folder: &Path, arguments: &[String]) -> io::Result<()> {
-    let owner = arguments
-        .iter()
-        .skip_while(|argument| *argument != GUARD_FLAG)
-        .nth(1)
-        .and_then(|owner| owner.parse().ok())
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    if !arguments.iter().any(|argument| argument == ALONE) {
-        return Command::new(std::env::current_exe()?)
-            .args([GUARD_FLAG, &i64::to_string(&owner), ALONE])
-            .stderr(Stdio::null())
-            .spawn()
-            .map(drop);
-    }
-    system::be_found()?;
-    let mut answer = io::stdout();
-    answer.write_all(&[READY])?;
-    answer.flush()?;
-    // Nothing is ever sent. The end comes when the first process has closed its side, and an
-    // error means the same.
-    io::copy(&mut io::stdin(), &mut io::sink()).ok();
-    restore_patiently(folder, owner)
-}
-
-fn restore_patiently(folder: &Path, owner: i64) -> io::Result<()> {
-    const PAUSE: Duration = Duration::from_millis(500);
-    // The taskbar would show for a moment at the next start otherwise.
-    while system::is_shutting_down() {
-        thread::sleep(PAUSE);
-    }
-    let end = Instant::now() + PATIENCE;
-    loop {
-        match restore_for(folder, Some(owner)) {
-            Err(_) if Instant::now() < end => thread::sleep(PAUSE),
-            result => return result,
-        }
-    }
-}
-
-pub use system::wait_for_guard;
+pub(crate) use system::is_shutting_down;
 #[cfg(windows)]
-pub(crate) use system::{hide_windows, is_shutting_down, is_taskbar, main_taskbar};
+pub(crate) use system::{hide_windows, is_taskbar, main_taskbar};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -195,29 +146,23 @@ mod system {
     use std::thread;
     use std::time::Duration;
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+        CloseHandle, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0,
     };
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
-    };
+    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
     use windows::Win32::UI::Shell::{
         ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
         SHAppBarMessage,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, FindWindowExW, FindWindowW, GetSystemMetrics,
-        GetWindowThreadProcessId, HWND_MESSAGE, IsWindowVisible, RegisterClassW, SM_SHUTTINGDOWN,
-        SW_HIDE, SW_SHOWNA, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+        FindWindowExW, FindWindowW, GetSystemMetrics, IsWindowVisible, SM_SHUTTINGDOWN, SW_HIDE,
+        SW_SHOWNA, ShowWindow,
     };
     use windows::core::{PCWSTR, w};
 
     const MAIN: PCWSTR = w!("Shell_TrayWnd");
     const SECONDARY: PCWSTR = w!("Shell_SecondaryTrayWnd");
-    const GUARD: PCWSTR = w!("WinFiniteTaskbarGuard");
     const MUTEX: PCWSTR = w!(r"Local\WinFiniteTaskbar");
     const LOCK_TIMEOUT_MS: u32 = 10_000;
-    const GUARD_TIMEOUT_MS: u32 = 15_000;
     /// Windows never has more screens than this.
     const MOST_TASKBARS: usize = 64;
     const TRIES: u32 = 30;
@@ -351,68 +296,6 @@ mod system {
         // SAFETY: takes no pointers.
         unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
     }
-
-    /// Makes a window that marks this process as the second one. It is never shown and gets no
-    /// messages.
-    pub fn be_found() -> io::Result<()> {
-        // SAFETY: the class lives as long as the program, and Windows removes the window with it.
-        unsafe {
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(on_message),
-                hInstance: GetModuleHandleW(None)?.into(),
-                lpszClassName: GUARD,
-                ..Default::default()
-            };
-            RegisterClassW(&raw const class);
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                GUARD,
-                PCWSTR::null(),
-                WINDOW_STYLE::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                Some(class.hInstance),
-                None,
-            )?;
-        }
-        Ok(())
-    }
-
-    extern "system" fn on_message(
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        // SAFETY: passes on exactly what Windows sent.
-        unsafe { DefWindowProcW(window, message, wparam, lparam) }
-    }
-
-    /// Waits until the second process has done its work, so that its file is free.
-    pub fn wait_for_guard() -> io::Result<()> {
-        // SAFETY: the name is a constant, the output is writable, and the handle is closed once.
-        unsafe {
-            let Ok(window) = FindWindowExW(Some(HWND_MESSAGE), None, GUARD, None) else {
-                return Ok(());
-            };
-            let mut process = 0;
-            GetWindowThreadProcessId(window, Some(&raw mut process));
-            // It may have ended in the meantime.
-            let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) else {
-                return Ok(());
-            };
-            let result = WaitForSingleObject(handle, GUARD_TIMEOUT_MS);
-            CloseHandle(handle)?;
-            match result {
-                WAIT_OBJECT_0 => Ok(()),
-                _ => Err(io::ErrorKind::TimedOut.into()),
-            }
-        }
-    }
 }
 
 #[cfg(not(windows))]
@@ -442,14 +325,6 @@ mod system {
 
     pub fn is_shutting_down() -> bool {
         false
-    }
-
-    pub fn be_found() -> io::Result<()> {
-        Ok(())
-    }
-
-    pub fn wait_for_guard() -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -497,12 +372,12 @@ mod tests {
     fn the_file_goes_once_the_taskbar_is_back() {
         let folder = tempfile::tempdir().unwrap();
         restore(folder.path()).unwrap();
-        take_over(folder.path(), 3, 5).unwrap();
-        restore_for(folder.path(), Some(6)).unwrap();
+        take_over(folder.path(), 3, 5, None, drop).unwrap();
+        restore_for(folder.path(), Some(6), None).unwrap();
         assert!(path(folder.path()).exists());
         // Another run keeps what the first one saved.
         write(folder.path(), saved(5)).unwrap();
-        take_over(folder.path(), 4, 6).unwrap();
+        take_over(folder.path(), 4, 6, None, drop).unwrap();
         let expected = Before { bar: 4, ..saved(6) };
         assert_eq!(read(folder.path()).unwrap(), Some(expected));
         restore(folder.path()).unwrap();
@@ -510,12 +385,37 @@ mod tests {
     }
 
     #[test]
-    fn the_second_process_needs_to_know_its_owner() {
+    fn a_lost_file_costs_nothing() {
+        let known = Before { bar: 1, ..saved(5) };
+        let broken = || Err(io::ErrorKind::PermissionDenied.into());
+        let find = |saved, owner, known| what_to_restore(saved, owner, known).unwrap();
+        assert_eq!(find(Ok(None), Some(5), Some(known)), Some(known));
+        assert_eq!(find(broken(), Some(5), Some(known)), Some(known));
+        let damaged = Ok(Some(Before::default()));
+        assert_eq!(find(damaged, Some(5), Some(known)), Some(known));
+        assert_eq!(find(Ok(Some(saved(5))), None, None), Some(saved(5)));
+        assert_eq!(find(Ok(None), None, None), None);
+        assert!(what_to_restore(broken(), None, None).is_err());
+        // Another run needs the taskbar hidden.
+        assert_eq!(find(Ok(Some(saved(6))), Some(5), Some(known)), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_first_state_counts_until_the_end() {
         let folder = tempfile::tempdir().unwrap();
-        for arguments in [&[GUARD_FLAG][..], &[GUARD_FLAG, "x"], &["5"]] {
-            let arguments: Vec<_> = arguments.iter().map(ToString::to_string).collect();
-            let error = guard(folder.path(), &arguments).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        }
+        let mut known = None;
+        take_over(folder.path(), 3, 5, None, |before| known = Some(before)).unwrap();
+        let first = known.unwrap();
+        assert!(!first.hides_itself);
+        // The file is gone, and Windows only knows a taskbar that hides itself.
+        fs::remove_file(path(folder.path())).unwrap();
+        let known = Some(saved(5));
+        take_over(folder.path(), 4, 5, known, |before| {
+            assert!(before.hides_itself)
+        })
+        .unwrap();
+        let expected = Before { bar: 4, ..saved(5) };
+        assert_eq!(read(folder.path()).unwrap(), Some(expected));
     }
 }
