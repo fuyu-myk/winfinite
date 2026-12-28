@@ -9,7 +9,7 @@ on:
         description: What to test
         type: choice
         default: all
-        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, smoothness, installer, everything]
+        options: [all, ntfs, measure, service, tweaks, ui, island, widgets, clipboard, smoothness, installer, everything]
 
 permissions:
   contents: read
@@ -156,6 +156,31 @@ jobs:
         if: always()
         with:
           name: pictures-widgets-${{ matrix.system }}
+          path: pictures
+          retention-days: 7
+
+  clipboard:
+    if: inputs.job == 'all' || inputs.job == 'clipboard'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: system-software
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --example shelf --example probe
+      - name: Copy and drag
+        shell: pwsh
+        run: tests/system/clipboard.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-clipboard-${{ matrix.system }}
           path: pictures
           retention-days: 7
 
