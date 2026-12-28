@@ -1,5 +1,5 @@
-//! Follows the clipboard for a test and writes down what arrives.
-//! Usage: copies <log>, then one command on each line of the input.
+//! Follows the clipboard and drags for a test and writes down what is reported.
+//! Usage: follow <log>, then one command on each line of the input.
 
 use std::fs::File;
 use std::io::{BufRead, Write, stdin};
@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use winfinite_platform::clipboard::{ClipboardWatch, Copied};
+use winfinite_platform::drag::DragWatch;
 use winfinite_platform::seal::{seal, unseal};
 
 #[derive(Clone)]
@@ -71,6 +72,9 @@ fn main() {
     let file = File::create(path).expect("the log can be created");
     let log = Log(Arc::new(Mutex::new((file, None))));
     let mut watch = Some(log.follow());
+    let drags = log.clone();
+    let report = move |is_dragging| drags.write(&format!("drag {is_dragging}"), None);
+    let _drags = DragWatch::start(report).expect("drags can be followed");
     log.write("ready", None);
     for line in stdin().lock().lines() {
         let line = line.expect("commands are text");

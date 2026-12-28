@@ -4,7 +4,7 @@
 use std::marker::PhantomData;
 use std::thread;
 use std::time::Duration;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -12,10 +12,15 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
+};
 use windows::core::{Error, Result};
 
 /// Other programs may use the clipboard in the same moment.
 const WAITS_MS: [u64; 8] = [0, 5, 10, 20, 40, 80, 160, 320];
+/// As long as a program gets to show that it isn't busy.
+const ANSWER_MS: u32 = 50;
 
 /// Nobody else can use the clipboard until this is dropped.
 pub struct Open(PhantomData<*const ()>);
@@ -25,10 +30,15 @@ impl Open {
     pub fn new(window: HWND) -> Option<Open> {
         WAITS_MS.into_iter().find_map(|wait| {
             thread::sleep(Duration::from_millis(wait));
-            // SAFETY: the window belongs to this thread. Closed again by `drop`.
-            let is_open = unsafe { OpenClipboard(Some(window)) }.is_ok();
-            is_open.then_some(Open(PhantomData))
+            Open::at_once(window)
         })
+    }
+
+    /// Nothing if another program uses it in this moment.
+    pub fn at_once(window: HWND) -> Option<Open> {
+        // SAFETY: the window belongs to this thread. Closed again by `drop`.
+        let is_open = unsafe { OpenClipboard(Some(window)) }.is_ok();
+        is_open.then_some(Open(PhantomData))
     }
 
     pub fn is_owned_by(&self, window: HWND) -> bool {
@@ -52,7 +62,8 @@ impl Open {
             .find(|format| wanted.contains(format))
     }
 
-    /// Only for formats that are plain memory. Waits for programs that copy when they are asked.
+    /// Only for formats that are plain memory. Programs may hand out their data only now, and
+    /// until they did, nobody else can use the clipboard. See [`does_owner_answer`].
     pub fn read<T>(&self, format: u32, look: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
         // SAFETY: the clipboard is open, and Windows keeps this memory as it is until it is closed,
         // which can't happen while `self` is borrowed.
@@ -81,6 +92,23 @@ impl Open {
         }
         Ok(())
     }
+}
+
+/// Many programs only promise their data at first, and hand it out when somebody asks. While one of
+/// them is busy, asking would block the clipboard, and with it the program itself if it waits for
+/// just that. .NET does so between the two steps in which it copies.
+pub fn does_owner_answer() -> bool {
+    // SAFETY: takes no arguments.
+    let Ok(owner) = (unsafe { GetClipboardOwner() }) else {
+        // Nobody is left who could be asked.
+        return true;
+    };
+    let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
+    // SAFETY: this message does nothing and carries no pointers.
+    let answer = unsafe {
+        SendMessageTimeoutW(owner, WM_NULL, WPARAM(0), LPARAM(0), flags, ANSWER_MS, None)
+    };
+    answer.0 != 0
 }
 
 impl Drop for Open {

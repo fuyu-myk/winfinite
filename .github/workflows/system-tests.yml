@@ -194,7 +194,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: system-software
-      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --example shelf --example probe
+      - run: cargo build --release --locked -p winfinite-ui -p winfinite-platform --example shelf --example follow
       - name: Copy and drag
         shell: pwsh
         run: tests/system/clipboard.ps1

@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use super::formats::{self, MAX_FILES, Size};
-use super::open::{Memory, Open};
+use super::open::{Memory, Open, does_owner_answer};
 use super::{Copied, CopiedPicture, convert};
 use crate::com::Com;
 use std::cell::{Cell, OnceCell};
@@ -24,14 +24,19 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::UI::Shell::CFSTR_PREFERREDDROPEFFECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_TIMER, WNDCLASSW,
 };
 use windows::core::{PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("WinFiniteClipboard");
 const WM_PUT: u32 = WM_APP + 1;
+const LOOK: usize = 1;
+/// Programs often change the clipboard several times for one copy. This waits for the last one.
+const LOOK_MS: u32 = 200;
+/// Then a program that stays busy is given up. That takes about ten seconds.
+const MOST_LOOKS: u32 = 40;
 
 /// Follows the clipboard until it is dropped.
 pub struct ClipboardWatch {
@@ -118,6 +123,8 @@ struct State {
     puts: Receiver<Copied>,
     /// The number that Windows gave to the last content.
     seen: Cell<u32>,
+    /// How often the current content couldn't be looked at.
+    looks: Cell<u32>,
     names: Names,
 }
 
@@ -153,6 +160,17 @@ enum Raw {
     Bitmap(Vec<u8>),
 }
 
+impl Raw {
+    fn convert(self) -> Option<Copied> {
+        match self {
+            Raw::Text(text) => Some(Copied::Text(text)),
+            Raw::Files(files) => Some(Copied::Files(files)),
+            Raw::Png(bytes, size) => convert::from_png(bytes, size).map(Copied::Picture),
+            Raw::Bitmap(file) => convert::from_bitmap(&file).map(Copied::Picture),
+        }
+    }
+}
+
 impl State {
     fn create(report: Box<dyn Fn(Copied)>, puts: Receiver<Copied>) -> Result<HWND> {
         // SAFETY: the class and its procedure live as long as the program. The window only
@@ -185,8 +203,8 @@ impl State {
             window,
             report,
             puts,
-            // SAFETY: takes no arguments.
-            seen: Cell::new(unsafe { GetClipboardSequenceNumber() }),
+            seen: Cell::new(sequence_number()),
+            looks: Cell::new(0),
             names: Names::register(),
         });
         STATE.with(|slot| slot.set(state)).ok();
@@ -197,7 +215,11 @@ impl State {
 
     fn handle(&self, message: u32) -> bool {
         match message {
-            WM_CLIPBOARDUPDATE => self.follow(),
+            WM_CLIPBOARDUPDATE => {
+                self.looks.set(0);
+                self.look_later();
+            }
+            WM_TIMER => self.look(),
             WM_PUT => {
                 // Only the last of several can stay on the clipboard.
                 if let Some(content) = self.puts.try_iter().last() {
@@ -212,21 +234,29 @@ impl State {
         true
     }
 
-    fn follow(&self) {
-        let raw = Open::new(self.window).and_then(|open| {
-            // SAFETY: takes no arguments.
-            let number = unsafe { GetClipboardSequenceNumber() };
-            let is_known = self.seen.replace(number) == number;
-            let is_wanted = !is_known && !open.is_owned_by(self.window) && !self.is_private(&open);
-            is_wanted.then(|| self.read(&open)).flatten()
-        });
-        let copied = raw.and_then(|raw| match raw {
-            Raw::Text(text) => Some(Copied::Text(text)),
-            Raw::Files(files) => Some(Copied::Files(files)),
-            Raw::Png(bytes, size) => convert::from_png(bytes, size).map(Copied::Picture),
-            Raw::Bitmap(file) => convert::from_bitmap(&file).map(Copied::Picture),
-        });
-        if let Some(copied) = copied {
+    /// Starts to wait again if it waits already.
+    fn look_later(&self) {
+        // SAFETY: the window belongs to this thread. The timer ends with it.
+        unsafe { SetTimer(Some(self.window), LOOK, LOOK_MS, None) };
+    }
+
+    fn look(&self) {
+        // SAFETY: the timer belongs to this window.
+        unsafe { KillTimer(Some(self.window), LOOK) }.ok();
+        let open = does_owner_answer().then(|| Open::at_once(self.window));
+        let Some(open) = open.flatten() else {
+            if self.looks.replace(self.looks.get() + 1) < MOST_LOOKS {
+                self.look_later();
+            }
+            return;
+        };
+        let is_known = self.seen.get() == sequence_number();
+        let is_wanted = !is_known && !open.is_owned_by(self.window) && !self.is_private(&open);
+        let raw = is_wanted.then(|| self.read(&open)).flatten();
+        // Data that was only promised counts as a change once it is there.
+        self.seen.set(sequence_number());
+        drop(open);
+        if let Some(copied) = raw.and_then(Raw::convert) {
             (self.report)(copied);
         }
     }
@@ -305,6 +335,11 @@ impl State {
         let dib = convert::to_dib(&picture.png).map(|dib| (id(CF_DIBV5), dib));
         std::iter::once(png).chain(dib).collect()
     }
+}
+
+fn sequence_number() -> u32 {
+    // SAFETY: takes no arguments.
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 fn id(format: CLIPBOARD_FORMAT) -> u32 {
