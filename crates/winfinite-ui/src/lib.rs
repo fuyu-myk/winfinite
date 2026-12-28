@@ -11,6 +11,7 @@ pub mod keys;
 pub mod launcher;
 pub mod look;
 pub mod page;
+pub mod reminders;
 pub mod searcher;
 pub mod settings;
 pub mod store;

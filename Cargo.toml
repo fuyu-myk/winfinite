@@ -36,7 +36,7 @@ clap = { version = "4.6", features = ["derive"] }
 crc32fast = "1.5"
 criterion = "0.8"
 flate2 = "1"
-jiff = "0.2"
+jiff = { version = "0.2", features = ["serde"] }
 memchr = "2.8"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
