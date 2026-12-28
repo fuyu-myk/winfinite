@@ -11,6 +11,8 @@ const ALERT: Duration = Duration::from_secs(12);
 const NEWS: Duration = Duration::from_secs(6);
 /// The shelf stays open after files were dropped on it for this long.
 const DROPPED: Duration = Duration::from_secs(3);
+/// The end of a drag can be reported before the files arrive.
+const LATE: Duration = Duration::from_millis(400);
 
 /// Something that goes on for a while and can be watched on the island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +85,8 @@ enum Offer {
     #[default]
     None,
     Open,
-    Taken(Instant),
+    /// Nothing is dragged any more, and it closes at this time.
+    Until(Instant),
 }
 
 /// Decides what the island shows. Drawing and Windows are left to others.
@@ -201,14 +204,12 @@ impl Island {
 
     /// The files were let go, on the shelf or somewhere else.
     pub fn end_offer(&mut self, is_taken: bool, now: Instant) {
-        if self.offer == Offer::None {
-            return;
-        }
-        if is_taken {
-            self.offer = Offer::Taken(now);
-        } else if self.offer == Offer::Open {
-            self.close();
-        }
+        let end = now + if is_taken { DROPPED } else { LATE };
+        self.offer = match self.offer {
+            Offer::None => Offer::None,
+            Offer::Open => Offer::Until(end),
+            Offer::Until(known) => Offer::Until(known.max(end)),
+        };
     }
 
     pub fn search(&mut self) {
@@ -320,7 +321,7 @@ impl Island {
         {
             self.notice = None;
         }
-        if matches!(self.offer, Offer::Taken(since) if is_over(since, DROPPED)) {
+        if matches!(self.offer, Offer::Until(end) if end <= now) {
             self.close();
         }
         has_ended
@@ -343,7 +344,7 @@ impl Island {
     /// When something changes by itself next. `minute` is when the clock shows a new time.
     pub fn next_change(&self, now: Instant, minute: Instant, shown: Shown) -> Option<Instant> {
         let dropped = match self.offer {
-            Offer::Taken(since) => Some(since + DROPPED),
+            Offer::Until(end) => Some(end),
             _ => None,
         };
         let mut times = vec![
@@ -558,11 +559,15 @@ mod tests {
         island.set_front(Front::App);
         assert_eq!(island.face(), Face::Open(Tab::Shelf));
         island.end_offer(false, now);
+        island.advance(now + LATE);
         assert!(!island.is_visible());
-        island.offer_shelf();
-        island.end_offer(true, now);
-        island.end_offer(false, now);
-        assert!(island.is_visible());
+        // The files arrive before or after the end of the drag.
+        for order in [[true, false], [false, true]] {
+            island.offer_shelf();
+            order.map(|is_taken| island.end_offer(is_taken, now));
+            island.advance(now + LATE);
+            assert!(island.is_visible());
+        }
         let wake = island.next_change(now, after(now, 40), Shown::default());
         assert_eq!(wake, Some(after(now, 3)));
         island.advance(after(now, 3));

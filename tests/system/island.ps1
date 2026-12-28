@@ -18,10 +18,12 @@ function Get-Island { [Desk]::Covered($window) }
 function Get-Width { $area = Get-Island; $area.Right - $area.Left }
 function Get-Height { $area = Get-Island; $area.Bottom - $area.Top }
 function Test-Shown { [Desk]::IsWindowVisible($window) }
-# The panel is 420 wide. Places in it are measured from its top left corner.
-function Click-Panel($X, $Y) { [Desk]::Click($middle - 210 + $X, $top + 8 + $Y); Start-Sleep -Milliseconds 300 }
+# The pages are 560 wide. Places in them are measured from the top left corner.
+function Click-Page($X, $Y) { [Desk]::Click($middle - 280 + $X, $top + 8 + $Y); Start-Sleep -Milliseconds 300 }
+$Tabs = 'Overview', 'Music', 'Clipboard', 'Shelf', 'Notifications', 'Reminders', 'Timer', 'Search', 'Settings'
+function Open-Tab($Name) { Click-Page (128 + 38 * $Tabs.IndexOf($Name)) 26; Start-Sleep -Milliseconds 500 }
 function Click-Desktop { [Desk]::Click($middle, $screen.Bottom - 60) }
-function Wait-Open { Wait-Until 3 { (Get-Height) -gt 200 } }
+function Wait-Open { Wait-Until 3 { (Get-Height) -gt 120 } }
 function Wait-Closed { Wait-Until 3 { (Get-Height) -lt 60 } }
 function Show-Notepad {
     [Desk]::ShowWindow($notepad.MainWindowHandle, 9) | Out-Null
@@ -95,12 +97,14 @@ Check 'it becomes the pill again' (Wait-Closed)
 Write-Host '--- timer'
 Start-Sleep -Milliseconds 600
 [Desk]::Click($middle, $pill)
-Check 'a click opens the panel' (Wait-Open)
+Check 'a click opens the overview' (Wait-Open)
 Check 'which has the keyboard' ([Desk]::GetForegroundWindow() -eq $window)
 Start-Sleep -Milliseconds 600
+Save-Picture 'overview'
+Open-Tab 'Timer'
 Save-Picture 'timer'
-Click-Panel 64 183
-Click-Panel 381 81
+Click-Page 84 162
+Click-Page 519 80
 $started = Get-Date
 Save-Picture 'timer running'
 Click-Desktop
@@ -120,11 +124,11 @@ Save-Picture 'timer with music beside it'
 Check 'a click on the circle opens the music' (Wait-Open)
 Start-Sleep -Milliseconds 600
 Save-Picture 'music'
-Click-Panel 210 178
+Click-Page 470 78
 Check 'pausing reaches the player' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'pause' })
 Start-Sleep 1
 Save-Picture 'paused'
-Click-Panel 264 178
+Click-Page 519 78
 Check 'so does the next piece' (Wait-Until 3 { (Get-Content player.txt -Raw) -match 'next' }) (Get-Content player.txt -Raw)
 Start-Sleep 1
 Save-Picture 'next piece'
@@ -148,7 +152,7 @@ Start-Sleep -Milliseconds 600
 [Desk]::Click($middle, $pill)
 Check 'the timer opens' (Wait-Open)
 Start-Sleep -Milliseconds 600
-foreach ($minute in 1..4) { Click-Panel 243 81 }
+foreach ($minute in 1..4) { Click-Page 381 80 }
 Save-Picture 'last minute'
 Show-Notepad
 Check 'leaves while the timer runs' (Wait-Until 3 { -not (Test-Shown) })
@@ -167,7 +171,7 @@ Start-Sleep -Milliseconds 600
 [Desk]::Click($middle, $pill)
 Wait-Open | Out-Null
 Start-Sleep -Milliseconds 600
-Click-Panel 151 28
+Open-Tab 'Settings'
 Check 'the settings open' (Wait-Until 5 { [Desk]::Find($ui.Id, 'WinFinite settings') -ne [IntPtr]::Zero })
 Start-Sleep 1
 Check 'the island leaves for them' (Wait-Until 3 { -not (Test-Shown) })
