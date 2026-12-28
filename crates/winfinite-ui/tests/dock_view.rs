@@ -117,13 +117,7 @@ impl Stage {
         spot.unwrap().icon.center()
     }
 
-    /// Draws the dock and returns what the mouse caused.
-    fn show(&self, name: &str, inputs: &[iced::Event], mouse: Option<Point>) -> Vec<Event> {
-        let theme = Library::new("missing").load("midnight").unwrap();
-        let palette = resolve(&theme, &self.environment).palette;
-        let layout = self.layout();
-        let window = layout.sizes.window;
-        let side = layout.sizes.icon as u32;
+    fn icons(&self, side: u32) -> Icons {
         let sides = Sides {
             rest: side,
             grown: (side as f32 * self.options.growth.factor()) as u32,
@@ -138,6 +132,16 @@ impl Stage {
                 name: None,
             });
         }
+        icons
+    }
+
+    /// Draws the dock and returns what the mouse caused.
+    fn show(&self, name: &str, inputs: &[iced::Event], mouse: Option<Point>) -> Vec<Event> {
+        let theme = Library::new("missing").load("midnight").unwrap();
+        let palette = resolve(&theme, &self.environment).palette;
+        let layout = self.layout();
+        let window = layout.sizes.window;
+        let icons = self.icons(layout.sizes.icon as u32);
         let accent = Color {
             red: 45,
             green: 226,
@@ -187,9 +191,8 @@ fn moved(x: f32, y: f32) -> iced::Event {
     iced::Event::Mouse(mouse::Event::CursorMoved { position })
 }
 
-/// Set `WINFINITE_SNAPSHOTS` to a folder to get pictures of the dock.
-#[test]
-fn every_style_is_drawn() {
+/// Names of pictures, how they look and what is under the mouse.
+fn styles() -> [(&'static str, Options, Option<&'static str>); 7] {
     let usual = Options::default;
     let mut calm = Options {
         color: Some(Color::gray(0xf2)),
@@ -220,7 +223,7 @@ fn every_style_is_drawn() {
         icon: 72,
         ..usual()
     };
-    let styles = [
+    [
         ("usual", usual(), None),
         ("label", usual(), Some("Mail")),
         ("grown", grown, Some("Music")),
@@ -228,8 +231,13 @@ fn every_style_is_drawn() {
         ("right", right, Some("Notes")),
         ("attached and light", calm, Some("Photos")),
         ("large", large, None),
-    ];
-    for (name, options, hovered) in styles {
+    ]
+}
+
+/// Set `WINFINITE_SNAPSHOTS` to a folder to get pictures of the dock.
+#[test]
+fn every_style_is_drawn() {
+    for (name, options, hovered) in styles() {
         let mut stage = Stage::new(options);
         stage.hovered = hovered;
         if name == "large" {
@@ -237,7 +245,7 @@ fn every_style_is_drawn() {
         }
         assert_eq!(stage.show(name, &[], None), []);
     }
-    let mut stage = Stage::new(usual());
+    let mut stage = Stage::new(Options::default());
     stage.environment.high_contrast = Some(HighContrast {
         background: Color::BLACK,
         text: Color::WHITE,
@@ -245,7 +253,7 @@ fn every_style_is_drawn() {
         accent: Color::WHITE,
     });
     stage.show("contrast", &[], None);
-    let mut stage = Stage::new(usual());
+    let mut stage = Stage::new(Options::default());
     stage.dragged = Some((3, Point::new(500.0, 70.0)));
     stage.show("dragged", &[], None);
 }

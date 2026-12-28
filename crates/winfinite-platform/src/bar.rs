@@ -260,40 +260,45 @@ mod system {
         }
     }
 
+    /// The hidden window of the thread, and the numbers of the messages that Explorer sends to it.
+    fn make_window() -> io::Result<(HWND, u32, u32)> {
+        // SAFETY: the class and its procedure live as long as the program. The window is
+        // never shown. It isn't message-only, because those don't receive broadcasts.
+        unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(on_message),
+                hInstance: GetModuleHandleW(None)?.into(),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            RegisterClassW(&raw const class);
+            let instance = Some(class.hInstance);
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                CLASS,
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                instance,
+                None,
+            )?;
+            let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            Ok((window, created, RegisterWindowMessageW(w!("SHELLHOOK"))))
+        }
+    }
+
     impl State {
         fn create(
             folder: PathBuf,
             events: Box<dyn Fn(BarEvent)>,
             commands: Receiver<Command>,
         ) -> io::Result<HWND> {
-            // SAFETY: the class and its procedure live as long as the program. The window is
-            // never shown. It isn't message-only, because those don't receive broadcasts.
-            let (window, taskbar_created, shell_hook) = unsafe {
-                let class = WNDCLASSW {
-                    lpfnWndProc: Some(on_message),
-                    hInstance: GetModuleHandleW(None)?.into(),
-                    lpszClassName: CLASS,
-                    ..Default::default()
-                };
-                RegisterClassW(&raw const class);
-                let instance = Some(class.hInstance);
-                let window = CreateWindowExW(
-                    WS_EX_TOOLWINDOW,
-                    CLASS,
-                    PCWSTR::null(),
-                    WS_POPUP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    None,
-                    None,
-                    instance,
-                    None,
-                )?;
-                let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-                (window, created, RegisterWindowMessageW(w!("SHELLHOOK")))
-            };
+            let (window, taskbar_created, shell_hook) = make_window()?;
             let state = State {
                 window,
                 folder,
